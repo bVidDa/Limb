@@ -17,6 +17,7 @@ limb-prove = { path = "../limb-prove" }
 limb-index = { path = "../limb-index" }
 num-bigint = "0.4"
 pyo3 = { version = "0.23.5", features = ["extension-module", "num-bigint", "abi3-py311"] }
+rayon = "1"
 
 [profile.release]
 lto = "thin"
