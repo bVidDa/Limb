@@ -15,5 +15,6 @@ limb-arith.workspace = true
 limb-eval.workspace = true
 limb-prove.workspace = true
 limb-index.workspace = true
+limb-ait.workspace = true
 num-bigint.workspace = true
 rayon.workspace = true

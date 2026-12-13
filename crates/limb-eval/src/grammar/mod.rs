@@ -4,7 +4,7 @@
 //! closures or passive/symbolic iteration towers without unfolding normal forms.
 
 use crate::dag::{Graph, Id, Term};
-use crate::{Engine, Rank};
+use crate::{Engine, Node, Rank};
 use num_bigint::BigUint;
 use std::collections::HashMap;
 
@@ -465,6 +465,26 @@ impl Engine {
     pub fn normalize_compact(&mut self, n: &Rank, context: u64, budget: Budget) -> Option<Normal> {
         self.compact_sequence(n, context, budget.bits, &[budget.work], None)
             .map(|(_, form)| form)
+    }
+
+    /// Normalize a preorder `Node` slice into a compact tree grammar directly without LID encoding.
+    pub fn normalize_compact_tree(
+        &mut self,
+        tree: &[Node],
+        context: u64,
+        budget: Budget,
+    ) -> Option<Normal> {
+        if budget.work == 0 || budget.bits == 0 {
+            return None;
+        }
+        let quotas = [budget.work];
+        let graph = self.graph.get_or_insert_with(Box::default);
+        let root = graph.prepare(tree, context, budget.work);
+        let result = root.and_then(|id| run(graph, id, context, budget.bits, &quotas, 0));
+        if graph.large() {
+            self.graph = None;
+        }
+        result.map(|(_, form)| form)
     }
 
     fn compact_sequence(
