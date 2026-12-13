@@ -73,6 +73,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "limb-index"
+version = "0.1.0"
+dependencies = [
+ "limb-arith",
+ "limb-codec",
+ "limb-eval",
+ "num-bigint",
+ "num-traits",
+ "rayon",
+]
+
+[[package]]
 name = "limb-prove"
 version = "0.1.0"
 dependencies = [

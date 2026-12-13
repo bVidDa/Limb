@@ -5,6 +5,7 @@ members = [
     "crates/limb-arith",
     "crates/limb-eval",
     "crates/limb-prove",
+    "crates/limb-index",
 ]
 
 [workspace.package]
