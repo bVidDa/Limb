@@ -5,6 +5,7 @@ mod bench;
 mod cmd_ait;
 mod cmd_classes;
 mod cmd_close;
+mod cmd_golf;
 mod cmd_prove;
 
 use limb_codec::{blc, lid, Limits, Rank, Status};
@@ -16,14 +17,16 @@ use std::process;
 use std::time::Instant;
 
 fn usage() -> &'static str {
-    "limb v0.3.0 — Exact bijective lambda-calculus engine\n\
+    "limb v0.4.0 — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
        limb eval    (--blc <bits> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
-       limb codec   (--to-lid <bits> | --to-blc <rank>) [--context D]\n\
+       limb codec   (--from-lam <expr|@file> | --to-lid <bits> | --to-blc <rank> | --to-lam <rank> | --to-db <rank>) [--to-lid|--to-blc|--to-lam|--to-db|--diagram [unicode|ascii]] [--context D]\n\
+       limb golf    (--lam <expr|@file> | --blc <bits> | --lid <rank>) [--metric blc|lid|nodes] [--cert <file>] [--au] [--synth-stop N]\n\
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove   (--lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
+       limb prove   (--lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
        limb close   <open.txt> --out-dir <dir> [--signs <bin> --known <bin> --limit <N>] [--fast]\n\
+       limb ait     (census <min> <max> [--certs <f>] | bb <min> <max> | omega [--max-bits N] | solomonoff <max_bits> [--top K])\n\
        limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
        limb bench   (--corpus <path> [trials] | --census [len] | --index)\n"
@@ -188,46 +191,7 @@ fn eval_rank(
 }
 
 fn cmd_codec(args: &[String]) -> Result<(), String> {
-    let mut context = 0u64;
-    let mut i = 0;
-    let mut mode: Option<(&str, &str)> = None;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--to-lid" | "--to-blc" => {
-                let flag = args[i].as_str();
-                i += 1;
-                let val = args.get(i).ok_or("missing codec value")?;
-                mode = Some((flag, val));
-            }
-            "--context" => {
-                i += 1;
-                context = args
-                    .get(i)
-                    .ok_or("missing --context")?
-                    .parse()
-                    .map_err(|_| "invalid --context")?;
-            }
-            other => return Err(format!("unknown codec flag: {other}")),
-        }
-        i += 1;
-    }
-    match mode {
-        Some(("--to-lid", bits)) => {
-            let tree = blc::parse_blc(bits).ok_or("invalid BLC bitstring")?;
-            let rank = lid::encode(&tree, context).ok_or("LID encode overflow")?;
-            println!("{}", format_rank(&rank));
-        }
-        Some(("--to-blc", raw)) => {
-            let rank = parse_rank(raw)?;
-            let mut tree = Vec::new();
-            rank.decode(context, &mut tree)
-                .ok_or("LID decode overflow")?;
-            let bits = blc::format_blc(&tree).ok_or("BLC format error")?;
-            println!("{bits}");
-        }
-        _ => return Err("codec requires --to-lid <bits> or --to-blc <rank>".to_owned()),
-    }
-    Ok(())
+    cmd_golf::cmd_codec(args)
 }
 
 fn cmd_census(args: &[String]) -> Result<(), String> {
@@ -375,6 +339,7 @@ fn run() -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("eval") => cmd_eval(&args[1..]),
         Some("codec") => cmd_codec(&args[1..]),
+        Some("golf") => cmd_golf::cmd_golf(&args[1..]),
         Some("census") => cmd_census(&args[1..]),
         Some("prove") if args.get(1).map(String::as_str) == Some("--close-open") => {
             cmd_close::cmd_close(&args[2..])

@@ -5,11 +5,14 @@
 
 pub mod blc;
 mod blocks;
+pub mod boxchar;
 pub mod edges;
+pub mod lambda;
 pub mod lid;
 pub mod partial;
 
 pub use blc::{format_blc, format_into, parse_blc, parse_into};
+pub use lambda::{ast_nodes, blc_bit_len, format_db, format_lam, parse_lam, LamError};
 pub use lid::{decode, decode_big, encode, encode_dag, prefix, signature};
 
 use num_bigint::{BigInt, BigUint, Sign};
@@ -29,7 +32,7 @@ pub const APP: u64 = u64::MAX;
 /// - `k`: number of λ-abstractions immediately wrapping this node.
 /// - `v == APP`: binary application; left child is at `index + 1`, right child at `right`.
 /// - `v != APP`: bound variable encoded as a 0-based De Bruijn level (`0 <= v < depth`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Node {
     pub k: u64,
     pub v: u64,
