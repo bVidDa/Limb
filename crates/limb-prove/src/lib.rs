@@ -1,16 +1,19 @@
 //! Sound beta-equivalence meets, rigid Ω destinations, large-scale divergence proving
-//! (461 safe marking tables, periodic complete developments, two-tier parallel queue,
-//! and head-descent / structural-recurrence route search), and Lean 4.36.0 certificate emission.
+//! (461 safe marking tables, periodic complete developments, two-tier parallel queue with
+//! three-state `TriSigns` prefixes, head-descent / structural-recurrence route search,
+//! parametric schemes, and WHNF divergence memory), and Lean 4.36.0 certificate emission.
 //!
 //! Pure Rust, `wasm32-unknown-unknown` compatible. Every certificate emitted by this crate
-//! is independently checkable by `lean/{Verify,Links,Routes}.lean`.
+//! is independently checkable by `lean/{Verify,Links,Routes,Theory/Schemes,Theory/Memory}.lean`.
 
 pub mod cert;
 pub mod fast;
 pub mod meet;
+pub mod memory;
 pub mod queue;
 pub mod rigid;
 pub mod routes;
+pub mod schemes;
 pub mod signs;
 pub mod tables;
 pub mod trap;
@@ -21,9 +24,13 @@ pub use cert::{
 };
 pub use fast::{fast_catalog, FastTable, Plan, Scratch, TableProof, TermOp};
 pub use meet::{follow, Groups, Link};
+pub use memory::{DivergenceMemory, MemoryEntry};
 pub use queue::{first_redex_path, pack_signs, ChunkResult, Outcome, Queue, QueueConfig};
 pub use rigid::{rigid_destination, Destination};
 pub use routes::{search_route, RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
+pub use schemes::{
+    find_scheme, find_scheme_with_opts, format_scheme_batch, SchemeCert, SchemeMode,
+};
 pub use signs::{SignState, TriSigns};
 pub use tables::{expand_table, is_safe, RuleRow, Table, CURATED_TABLES, DEFAULT_TABLE_ORDER};
 pub use trap::{prove_divergence, ProofKind};
