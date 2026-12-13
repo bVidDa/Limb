@@ -47,15 +47,28 @@ class DifferentialTests(unittest.TestCase):
 
         comp = native.normalize_compact(90_432_969)
         self.assertIsNotNone(comp)
-        _, _, c_nodes, _, c_height, _, _ = comp
-        self.assertEqual(c_nodes.bit_length(), 34_290)
-        self.assertEqual(c_height, 142_717)
+        self.assertIsInstance(comp, native.CompactNormal)
+        self.assertEqual(comp.nodes.bit_length(), 34_290)
+        self.assertEqual(comp.height, 142_717)
+        self.assertGreater(comp.rule_count, 0)
+        prefix = comp.prefix(16)
+        self.assertIsNotNone(prefix)
+        self.assertEqual(len(prefix), 16)
+        self.assertEqual(comp.token(""), prefix[0])
+        self.assertEqual(comp.subtree(""), (comp.nodes, comp.binders, comp.height))
 
         sym = native.analyze_symbolic(49_893_849)
         self.assertIsNotNone(sym)
-        label, mod7, _ = sym
-        self.assertEqual(label, "N(2^(2^50331648))")
-        self.assertEqual(mod7, 2)
+        self.assertIsInstance(sym, native.Symbolic)
+        self.assertEqual(sym.label, "N(2^(2^50331648))")
+        self.assertTrue(sym.is_church)
+        self.assertIsNone(sym.seed)
+        self.assertEqual(sym.modulo(7), 2)
+        self.assertEqual(sym.measures_mod(7), (5, 2, 5))
+        self.assertEqual(sym.variable_mod(0, 7), 2)
+        self.assertEqual(sym.variable_mod(1, 7), 1)
+        self.assertEqual(sym.token(""), 0)
+        self.assertEqual(sym.token("0"), 0)
 
     def test_prove_and_index(self) -> None:
         for div_lid in (441, 1521, 3033, 735_273):
