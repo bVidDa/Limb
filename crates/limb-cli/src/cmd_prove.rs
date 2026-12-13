@@ -6,8 +6,10 @@ use limb_index::classes::sha256::Sha256;
 use limb_prove::cert::{
     format_one_way_link, format_route_cert, prove_normal, CertBatch, DivergenceCert, NormalCert,
 };
+use limb_prove::memory::DivergenceMemory;
 use limb_prove::queue::{Queue, QueueConfig};
 use limb_prove::routes::{search_route, RouteCert, RouteMode, RouteOutcome};
+use limb_prove::schemes::{find_scheme, format_scheme_batch};
 use limb_prove::signs::TriSigns;
 use limb_prove::tables;
 use limb_prove::trap::{prove_divergence, ProofKind};
@@ -52,6 +54,8 @@ struct ProveOpts<'a> {
     census_limit: Option<u64>,
     dir_path: Option<&'a str>,
     out_path: Option<&'a str>,
+    schemes_in: Option<&'a str>,
+    memory_in: Option<&'a str>,
     links_path: Option<&'a str>,
     routes_path: Option<&'a str>,
     signs_path: Option<&'a str>,
@@ -275,6 +279,8 @@ fn parse_args(args: &[String]) -> Result<ProveOpts<'_>, String> {
             "--census" => o.census_limit = Some(next_num(args, &mut i, "--census")?),
             "--dir" => o.dir_path = Some(next_str(args, &mut i, "--dir")?),
             "--out" => o.out_path = Some(next_str(args, &mut i, "--out")?),
+            "--schemes" => o.schemes_in = Some(next_str(args, &mut i, "--schemes")?),
+            "--memory" => o.memory_in = Some(next_str(args, &mut i, "--memory")?),
             "--links" => o.links_path = Some(next_str(args, &mut i, "--links")?),
             "--routes" => o.routes_path = Some(next_str(args, &mut i, "--routes")?),
             "--signs" => o.signs_path = Some(next_str(args, &mut i, "--signs")?),
@@ -314,6 +320,14 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
     let opts = parse_args(args)?;
     if let Some(lid) = opts.single {
         return prove_single(lid, opts.rounds, opts.max_nodes);
+    }
+    if let Some(path) = opts.schemes_in {
+        let out = opts.out_path.ok_or("--schemes requires --out <file>")?;
+        return prove_schemes_batch(path, out);
+    }
+    if let Some(path) = opts.memory_in {
+        let out = opts.out_path.ok_or("--memory requires --out <file>")?;
+        return prove_memory_batch(path, out, opts.deep);
     }
     let limit = opts
         .census_limit
@@ -579,6 +593,12 @@ fn prove_single(lid: u64, rounds: usize, max_nodes: usize) -> Result<(), String>
                 emit_cert(CertRow::Div(div));
             }
         }
+    } else if let Some(sc) = find_scheme(lid, 64, 1024) {
+        println!(
+            "status=DivergentScheme lid={lid} mode={:?}\n{}",
+            sc.mode,
+            sc.format_lean()
+        );
     } else if let Some(norm) = prove_normal(lid, 4096, max_nodes) {
         println!(
             "status=Normal lid={lid} target={:?} steps={}",
@@ -589,5 +609,58 @@ fn prove_single(lid: u64, rounds: usize, max_nodes: usize) -> Result<(), String>
     } else {
         println!("status=Unknown lid={lid}");
     }
+    Ok(())
+}
+
+fn parse_u64_lids(path: &str) -> Result<Vec<u64>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read '{path}' failed: {e}"))?;
+    let mut lids = Vec::new();
+    for line in text.lines() {
+        let s = line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let tok = s.split_whitespace().next().ok_or("empty line")?;
+        lids.push(
+            tok.parse::<u64>()
+                .map_err(|_| format!("invalid lid: {tok}"))?,
+        );
+    }
+    Ok(lids)
+}
+
+fn prove_schemes_batch(in_path: &str, out_path: &str) -> Result<(), String> {
+    let t0 = Instant::now();
+    let lids = parse_u64_lids(in_path)?;
+    let found: Vec<_> = lids
+        .par_iter()
+        .filter_map(|&lid| find_scheme(lid, 64, 1024))
+        .collect();
+    let text = format_scheme_batch(&found);
+    write_atomic(Path::new(out_path), text.as_bytes())?;
+    println!(
+        "schemes_proved={}/{} time={:.3}s out={out_path}",
+        found.len(),
+        lids.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn prove_memory_batch(in_path: &str, out_path: &str, use_schemes: bool) -> Result<(), String> {
+    let t0 = Instant::now();
+    let lids = parse_u64_lids(in_path)?;
+    let mut mem = DivergenceMemory::default();
+    for &lid in &lids {
+        let _ = mem.propose(lid, 64, 1024, use_schemes);
+    }
+    let text = mem.format_lean();
+    write_atomic(Path::new(out_path), text.as_bytes())?;
+    println!(
+        "memory_proved={}/{} time={:.3}s out={out_path}",
+        mem.entries().len(),
+        lids.len(),
+        t0.elapsed().as_secs_f64()
+    );
     Ok(())
 }

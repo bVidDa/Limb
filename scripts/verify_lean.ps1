@@ -6,6 +6,9 @@ param(
     [int]$LinksExpected = 0,
     [string]$RoutesFile = "",
     [int]$RoutesExpected = 0,
+    [string]$SchemesFile = "",
+    [int]$SchemesExpected = 0,
+    [string]$MemoryFile = "",
     [switch]$Theory
 )
 
@@ -15,7 +18,7 @@ $LeanBin = Join-Path (& lean --print-prefix) "bin"
 $lean = Join-Path $LeanBin "lean.exe"
 $leanc = Join-Path $LeanBin "leanc.exe"
 $OutDir = Join-Path $Root "target\lean"
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "Theory") | Out-Null
 
 $Modules = @(
     "Trap",
@@ -26,6 +29,9 @@ $Modules = @(
     "Recurrence",
     "Height",
     "Routes",
+    "Theory\Common",
+    "Theory\Schemes",
+    "Theory\Memory",
     "Audit"
 )
 
@@ -66,6 +72,16 @@ try {
             & "$OutDir\limb_verify.exe" routes $RoutesFile $Limit
         }
         if ($LASTEXITCODE -ne 0) { throw "Lean routes verification failed" }
+    }
+    if ($SchemesFile) {
+        Write-Host "==> Verifying schemes file: $SchemesFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" schemes $SchemesFile $SchemesExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean schemes verification failed" }
+    }
+    if ($MemoryFile) {
+        Write-Host "==> Verifying memory file: $MemoryFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" memory $MemoryFile
+        if ($LASTEXITCODE -ne 0) { throw "Lean memory verification failed" }
     }
     if ($Theory) {
         Write-Host "==> Verifying Lean 4 engine-theory suite (lean\Theory\*)" -ForegroundColor Cyan

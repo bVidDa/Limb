@@ -14,14 +14,14 @@ use std::process;
 use std::time::Instant;
 
 fn usage() -> &'static str {
-    "limb v0.2.0 — Exact bijective lambda-calculus engine\n\
+    "limb v0.3.0 — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
        limb eval    (--blc <bits> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
        limb codec   (--to-lid <bits> | --to-blc <rank>) [--context D]\n\
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove   (--lid <u64> | --census <limit> --out <certs> [--links <file>] [--routes <file>] [--signs <bin>] [--late <file>]) [--rounds K] [--width W]\n\
-       limb classes (build --limit N --signs <bin> --out <dir> | audit <dir> | query <dir> <lid|--equiv|--range|--stats>)\n\
+       limb prove   (--lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f>)\n\
+       limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
        limb bench   (--corpus <path> [trials] | --census [len] | --index)\n"
 }
