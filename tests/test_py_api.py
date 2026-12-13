@@ -237,6 +237,62 @@ class NativeApiTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native.meetings([5, 2])
 
+    def test_search_route_and_prove_range(self) -> None:
+        # Normalizing terms must never yield a divergence route
+        self.assertIsNone(native.search_route(0))
+        self.assertIsNone(native.search_route(21185))
+        self.assertIsNone(native.search_route(21185, "best", 64, 128))
+
+        # Canonical head (Omega = 441), table (1521), and recurrence (7_349_841) witnesses
+        self.assertEqual(native.search_route(441, "head"), ("H", "H 441 0 r"))
+        self.assertEqual(native.search_route(441, "best", 32, 64), ("H", "H 441 0 r"))
+        self.assertEqual(native.search_route(441, "light"), ("H", "H 441 0 r"))
+        self.assertEqual(native.search_route(441, "full"), ("H", "H 441 0 r"))
+        tbl = native.search_route(1521, "best", 32, 64)
+        self.assertIsNotNone(tbl)
+        self.assertEqual(tbl[0], "C")
+        self.assertTrue(tbl[1].startswith("C 1521 0 "))
+
+        rec = native.search_route(7_349_841, "head", 64, 128)
+        self.assertIsNotNone(rec)
+        self.assertEqual(rec[0], "R")
+        self.assertTrue(rec[1].startswith("R 7349841 "))
+
+        rec_best = native.search_route(7_349_841, "best", 128, 128)
+        self.assertIsNotNone(rec_best)
+        self.assertEqual(rec_best[0], "R")
+        self.assertTrue(rec_best[1].startswith("R 7349841 "))
+
+        # Invalid mode & strict u64 validation
+        with self.assertRaises(ValueError):
+            native.search_route(441, "invalid")
+        with self.assertRaises(TypeError):
+            native.search_route(True)
+        with self.assertRaises(ValueError):
+            native.search_route(-1)
+        with self.assertRaises(OverflowError):
+            native.search_route(1 << 80)
+
+        # prove_range matches counts on [0, 10_000) and accounts for every LID
+        normal_count, certs, pending = native.prove_range(0, 10_000)
+        expected_counts = native.counts(0, 10_000, 256, 4096)
+        self.assertEqual(normal_count, expected_counts[0])
+        self.assertEqual(normal_count + len(certs) + len(pending), 10_000)
+        self.assertGreater(len(certs), 0)
+        cert_lids = {lid for lid, _, _ in certs}
+        self.assertIn(441, cert_lids)
+
+        # Empty range & boundary/validation errors
+        self.assertEqual(native.prove_range(5, 5), (0, [], []))
+        with self.assertRaises(ValueError):
+            native.prove_range(10, 5)
+        with self.assertRaises(ValueError):
+            native.prove_range(0, (1 << 20) + 1)
+        with self.assertRaises(TypeError):
+            native.prove_range(True, 10)
+        with self.assertRaises(ValueError):
+            native.prove_range(-1, 10)
+
     def test_inverse_index_extract_and_synthesis(self) -> None:
         idx = native.InverseIndex(0, 2048)
         self.assertEqual(idx.start, 0)
