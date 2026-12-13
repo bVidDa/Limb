@@ -3,6 +3,7 @@
 
 mod bench;
 mod cmd_classes;
+mod cmd_close;
 mod cmd_prove;
 
 use limb_codec::{blc, lid, Limits, Rank, Status};
@@ -20,7 +21,8 @@ fn usage() -> &'static str {
        limb eval    (--blc <bits> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
        limb codec   (--to-lid <bits> | --to-blc <rank>) [--context D]\n\
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove   (--lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f>)\n\
+       limb prove   (--lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
+       limb close   <open.txt> --out-dir <dir> [--signs <bin> --known <bin> --limit <N>] [--fast]\n\
        limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
        limb bench   (--corpus <path> [trials] | --census [len] | --index)\n"
@@ -373,7 +375,11 @@ fn run() -> Result<(), String> {
         Some("eval") => cmd_eval(&args[1..]),
         Some("codec") => cmd_codec(&args[1..]),
         Some("census") => cmd_census(&args[1..]),
+        Some("prove") if args.get(1).map(String::as_str) == Some("--close-open") => {
+            cmd_close::cmd_close(&args[2..])
+        }
         Some("prove") => cmd_prove::cmd_prove(&args[1..]),
+        Some("close") => cmd_close::cmd_close(&args[1..]),
         Some("classes") => cmd_classes::cmd_classes(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("bench") => cmd_bench(&args[1..]),

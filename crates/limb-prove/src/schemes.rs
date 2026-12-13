@@ -10,7 +10,7 @@ use limb_codec::{lid, APP};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-const MAX_BINDER_RUN: u64 = 128;
+const MAX_BINDER_RUN: u64 = 256;
 const MAX_TERM_DEPTH: usize = 180;
 
 /// Parametric divergence scheme mode verified by `Limb.Theory.Schemes`.
@@ -20,6 +20,15 @@ pub enum SchemeMode {
     H,
     /// Structural recurrence (`R`): `P ->* C[P[b]]` at a strictly deeper required position.
     R,
+}
+
+/// Additional phase in a multi-phase parametric divergence cycle (`lean/Theory/Schemes.lean`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemePhase {
+    pub pattern: String,
+    pub steps: Vec<String>,
+    pub ret: String,
+    pub next: String,
 }
 
 /// Parametric divergence certificate checkable by `Limb.Theory.Schemes.checkLine`.
@@ -35,11 +44,12 @@ pub struct SchemeCert {
     pub steps: Vec<String>,
     pub ret: String,
     pub next: String,
+    pub rest: Vec<SchemePhase>,
 }
 
 impl SchemeCert {
-    /// Format into the canonical 10-field ASCII wire line for `lean/Theory/Schemes.lean`:
-    /// `<H|R> <lid> <pre|-> <required> <spine> <pattern> <initial> <steps> <ret> <next>`.
+    /// Format into the canonical ASCII wire line for `lean/Theory/Schemes.lean`:
+    /// `<H|R> <lid> <pre|-> <required> <spine> <pattern> <initial> <steps> <ret> <next> [pat steps ret next ...]`.
     pub fn format_lean(&self) -> String {
         let tag = if self.mode == SchemeMode::H { "H" } else { "R" };
         let pre = if self.prefix.is_empty() {
@@ -52,10 +62,19 @@ impl SchemeCert {
         } else {
             self.steps.join(",")
         };
-        format!(
+        let mut out = format!(
             "{tag} {} {pre} {} {} {} {} {steps} {} {}",
             self.lid, self.required, self.spine, self.pattern, self.initial, self.ret, self.next
-        )
+        );
+        for ph in &self.rest {
+            let ps = if ph.steps.is_empty() {
+                "-".into()
+            } else {
+                ph.steps.join(",")
+            };
+            out.push_str(&format!(" {} {ps} {} {}", ph.pattern, ph.ret, ph.next));
+        }
+        out
     }
 }
 
@@ -137,7 +156,7 @@ impl SchemeTerm {
         }
     }
 
-    fn subst(&self, arg: &Self, d: usize) -> Self {
+    pub(crate) fn subst(&self, arg: &Self, d: usize) -> Self {
         match self {
             Var(i) if *i == d => arg.lift(d, 0),
             Var(i) if *i > d => Var(i - 1),
@@ -428,6 +447,7 @@ fn symbolic(
             steps: locals,
             ret,
             next: next.format_prefix(),
+            rest: Vec::new(),
         })
     };
 
@@ -484,12 +504,259 @@ fn symbolic(
     None
 }
 
+/// Verify that `path` is a valid left-spine head redex (`Limb.Height.Head`) on `t`.
+fn is_head_step(t: &SchemeTerm, path: &str) -> bool {
+    let Some(bits) = path.as_bytes().strip_prefix(b"r") else {
+        return false;
+    };
+    let mut cur = t;
+    for &bit in bits {
+        let App(f, _) = cur else { return false };
+        if bit != b'0' {
+            return false;
+        }
+        cur = f;
+    }
+    matches!(cur, App(f, _) if matches!(f.as_ref(), Lam(_)))
+}
+
+fn left_spine_len(mut t: &SchemeTerm) -> usize {
+    let mut n = 0;
+    while let App(f, _) = t {
+        n += 1;
+        t = f;
+    }
+    n
+}
+
+#[allow(clippy::too_many_arguments)]
+fn symbolic_multiphase(
+    lid: u64,
+    prefix: &[String],
+    history: &[FocusSite],
+    i: usize,
+    cur: &FocusSite,
+    routes: &[String],
+    allow_fixed: bool,
+) -> Option<SchemeCert> {
+    let (p, f, a) = &history[i];
+    let (q, g, b) = cur;
+    let q_rel = q.strip_prefix(p.as_str())?;
+    let mode = if q_rel.is_empty() {
+        SchemeMode::H
+    } else {
+        SchemeMode::R
+    };
+    if f != g || !f.in_scope(0) || (mode == SchemeMode::R && a.len() != b.len()) {
+        return None;
+    }
+    let steps = &routes[i..];
+    if steps.len() < 2 || !steps.iter().all(|r| r.starts_with(p.as_str())) {
+        return None;
+    }
+
+    // Propose candidate `(pat0, init, sz0)` pairs from `(history[i], cur)`.
+    let mut candidates: Vec<(SchemeTerm, SchemeTerm, String)> = Vec::new();
+    let mut diff: Option<(&SchemeTerm, &SchemeTerm)> = None;
+    let mut pat = f.clone();
+    for (idx, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        let prev = pat.clone();
+        if x != y {
+            if *diff.get_or_insert((x, y)) != (x, y) {
+                break;
+            }
+            pat = app(pat, Var(0));
+        } else if x.in_scope(0) {
+            pat = app(pat, x.clone());
+        } else {
+            break;
+        }
+        let sz = "0".repeat(a.len() - 1 - idx);
+        if let Some((w, nuevo)) = diff {
+            if pat.in_scope(1) && pat.uses(0) {
+                candidates.push((pat.clone(), w.clone(), sz.clone()));
+                if let Ok((common, Some((u, _)))) = difference(w, nuevo, 0) {
+                    if !matches!(common, Var(_)) && common.in_scope(1) && common.subst(&u, 0) == *w
+                    {
+                        let p2 = pat.subst(&common, 0);
+                        if p2.in_scope(1) && p2.uses(0) {
+                            candidates.push((p2, u, sz));
+                        }
+                    }
+                }
+            }
+            break;
+        } else if allow_fixed {
+            let p1 = app(prev, Var(0));
+            if p1.in_scope(1) && p1.uses(0) {
+                candidates.push((p1, x.clone(), sz));
+            }
+        }
+    }
+
+    // Try 2-phase splits at intermediate index `m` (`i < m < history.len()`).
+    for (pat0, init0, sz0) in candidates {
+        let f0 = format!("{p}{sz0}");
+        for m in (i + 1)..history.len() {
+            let s0 = &routes[i..m];
+            let s1 = &routes[m..];
+            if !s0.iter().all(|r| r.starts_with(&f0)) {
+                continue;
+            }
+            let Some(locals0) = s0
+                .iter()
+                .map(|r| Some(format!("r{}", r.strip_prefix(&f0)?)))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            if mode == SchemeMode::H && (locals0.is_empty() || !is_head_step(&pat0, &locals0[0])) {
+                continue;
+            }
+            let mut u0 = pat0.clone();
+            let mut ok0 = true;
+            for r in &locals0 {
+                let Some(nu) = contract(&u0, r) else {
+                    ok0 = false;
+                    break;
+                };
+                u0 = nu;
+            }
+            if !ok0 {
+                continue;
+            }
+
+            let ret0_cands: Vec<String> = match mode {
+                SchemeMode::H => (0..=left_spine_len(&u0))
+                    .map(|d| format!("r{}", "0".repeat(d)))
+                    .collect(),
+                SchemeMode::R => {
+                    let Some(rel) = history[m].0.strip_prefix(p.as_str()) else {
+                        continue;
+                    };
+                    if rel.is_empty() || !q.starts_with(history[m].0.as_str()) {
+                        continue;
+                    }
+                    vec![format!("r{rel}")]
+                }
+            };
+
+            for ret0 in ret0_cands {
+                let Some((v0, depth0)) = project(&u0, &ret0, mode) else {
+                    continue;
+                };
+                let (pat1, arg0) = if depth0 == 0 {
+                    (v0.clone(), Var(0))
+                } else {
+                    let Ok(lowered) = v0.lower(depth0, 0) else {
+                        continue;
+                    };
+                    (lowered, Var(depth0))
+                };
+                if !pat1.in_scope(1)
+                    || !pat1.uses(0)
+                    || !arg0.in_scope(depth0 + 1)
+                    || pat1.subst(&arg0, 0) != v0
+                {
+                    continue;
+                }
+                let f1 = match mode {
+                    SchemeMode::H => format!("{f0}{}", &ret0[1..]),
+                    SchemeMode::R => history[m].0.clone(),
+                };
+                let Some(locals1) = s1
+                    .iter()
+                    .map(|r| Some(format!("r{}", r.strip_prefix(&f1)?)))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                if mode == SchemeMode::H
+                    && (locals1.is_empty() || !is_head_step(&pat1, &locals1[0]))
+                {
+                    continue;
+                }
+                let mut u1 = pat1.clone();
+                let mut ok1 = true;
+                for r in &locals1 {
+                    let Some(nu) = contract(&u1, r) else {
+                        ok1 = false;
+                        break;
+                    };
+                    u1 = nu;
+                }
+                if !ok1 {
+                    continue;
+                }
+                let ret1_cands: Vec<String> = match mode {
+                    SchemeMode::H => (0..=left_spine_len(&u1))
+                        .map(|d| format!("r{}", "0".repeat(d)))
+                        .collect(),
+                    SchemeMode::R => {
+                        let Some(rel) = q.strip_prefix(f1.as_str()) else {
+                            continue;
+                        };
+                        if rel.is_empty() {
+                            continue;
+                        }
+                        vec![format!("r{rel}")]
+                    }
+                };
+                for ret1 in ret1_cands {
+                    let Some((v1, depth1)) = project(&u1, &ret1, mode) else {
+                        continue;
+                    };
+                    let Ok(Some(arg1)) = extract(&pat0, &v1, 0) else {
+                        continue;
+                    };
+                    if !arg1.in_scope(depth1 + 1) || pat0.subst(&arg1, 0) != v1 {
+                        continue;
+                    }
+                    if !allow_fixed && (matches!(arg1, Var(_)) || !arg1.uses(depth1)) {
+                        continue;
+                    }
+                    return Some(SchemeCert {
+                        mode,
+                        lid,
+                        prefix: prefix.to_vec(),
+                        required: p.clone(),
+                        spine: format!("r{sz0}"),
+                        pattern: pat0.format_prefix(),
+                        initial: init0.format_prefix(),
+                        steps: locals0,
+                        ret: ret0,
+                        next: arg0.format_prefix(),
+                        rest: vec![SchemePhase {
+                            pattern: pat1.format_prefix(),
+                            steps: locals1,
+                            ret: ret1,
+                            next: arg1.format_prefix(),
+                        }],
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn find_scheme_from_term(
+    lid_rank: u64,
+    term: SchemeTerm,
+    max_steps: usize,
+    max_nodes: usize,
+    allow_fixed: bool,
+) -> Option<SchemeCert> {
+    find_scheme_from_term_opts(lid_rank, term, max_steps, max_nodes, allow_fixed, false)
+}
+
+fn find_scheme_from_term_opts(
     lid_rank: u64,
     mut term: SchemeTerm,
     max_steps: usize,
     max_nodes: usize,
     allow_fixed: bool,
+    multiphase: bool,
 ) -> Option<SchemeCert> {
     let mut history: Vec<FocusSite> = Vec::new();
     let mut routes: Vec<String> = Vec::new();
@@ -514,6 +781,19 @@ pub(crate) fn find_scheme_from_term(
                 ) {
                     return Some(c);
                 }
+                if multiphase {
+                    if let Some(c) = symbolic_multiphase(
+                        lid_rank,
+                        &routes[..i],
+                        &history,
+                        i,
+                        &cur,
+                        &routes,
+                        allow_fixed,
+                    ) {
+                        return Some(c);
+                    }
+                }
                 if cur.0.starts_with(history[i].0.as_str()) && history[i].2 == cur.2 {
                     return None;
                 }
@@ -536,6 +816,12 @@ pub fn find_scheme(lid: u64, max_steps: usize, max_nodes: usize) -> Option<Schem
     find_scheme_with_opts(lid, max_steps, max_nodes, true)
 }
 
+/// Search for a single- or multi-phase parametric divergence scheme (`H` or `R`)
+/// matching `lean/Theory/Schemes.lean`.
+pub fn find_scheme_multiphase(lid: u64, max_steps: usize, max_nodes: usize) -> Option<SchemeCert> {
+    find_scheme_from_term_opts(lid, decode_term(lid)?, max_steps, max_nodes, true, true)
+}
+
 /// Search for a parametric divergence scheme for closed natural rank `lid`.
 /// When `allow_fixed` is `false`, requires the returned argument to strictly contain
 /// the previous parameter under constructors.
@@ -545,5 +831,12 @@ pub fn find_scheme_with_opts(
     max_nodes: usize,
     allow_fixed: bool,
 ) -> Option<SchemeCert> {
-    find_scheme_from_term(lid, decode_term(lid)?, max_steps, max_nodes, allow_fixed)
+    find_scheme_from_term_opts(
+        lid,
+        decode_term(lid)?,
+        max_steps,
+        max_nodes,
+        allow_fixed,
+        false,
+    )
 }
