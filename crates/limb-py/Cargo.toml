@@ -1,0 +1,23 @@
+[package]
+name = "limb-py"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "limb_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+limb-codec = { path = "../limb-codec" }
+limb-arith = { path = "../limb-arith" }
+limb-eval = { path = "../limb-eval" }
+limb-prove = { path = "../limb-prove" }
+limb-index = { path = "../limb-index" }
+num-bigint = "0.4"
+pyo3 = { version = "0.23.5", features = ["extension-module", "num-bigint", "abi3-py311"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

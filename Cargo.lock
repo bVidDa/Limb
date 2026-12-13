@@ -50,6 +50,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "limb-cli"
+version = "0.1.0"
+dependencies = [
+ "limb-arith",
+ "limb-codec",
+ "limb-eval",
+ "limb-index",
+ "limb-prove",
+ "num-bigint",
+]
+
+[[package]]
 name = "limb-codec"
 version = "0.1.0"
 dependencies = [

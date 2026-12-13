@@ -6,7 +6,9 @@ members = [
     "crates/limb-eval",
     "crates/limb-prove",
     "crates/limb-index",
+    "crates/limb-cli",
 ]
+exclude = ["crates/limb-py"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,6 +25,8 @@ rayon = "1"
 limb-codec = { path = "crates/limb-codec" }
 limb-arith = { path = "crates/limb-arith" }
 limb-eval = { path = "crates/limb-eval" }
+limb-prove = { path = "crates/limb-prove" }
+limb-index = { path = "crates/limb-index" }
 
 [profile.release]
 lto = "thin"

@@ -1,39 +1,10 @@
-"""Independent Python reference tools for limb."""
+"""Python interface and independent reference oracle for `limb`."""
 
-from .oracle import (
-    App,
-    FORMAT_ID,
-    GAMMA,
-    Lam,
-    Var,
-    decode,
-    decode_nat,
-    encode,
-    encode_nat,
-    format_blc,
-    normalize,
-    parse_blc,
-    step,
-    successors,
-    zigzag_decode,
-    zigzag_encode,
-)
+from . import oracle
 
-__all__ = [
-    "App",
-    "FORMAT_ID",
-    "GAMMA",
-    "Lam",
-    "Var",
-    "decode",
-    "decode_nat",
-    "encode",
-    "encode_nat",
-    "format_blc",
-    "normalize",
-    "parse_blc",
-    "step",
-    "successors",
-    "zigzag_decode",
-    "zigzag_encode",
-]
+try:
+    from . import _native as native
+except ImportError:  # pragma: no cover - pure-Python mode before building limb-py
+    native = None
+
+__all__ = ["native", "oracle"]
