@@ -35,4 +35,6 @@ pub use reader::ClassIndex;
 pub use sha256::{digest as sha256_digest, sha256_hex, Sha256};
 
 #[cfg(test)]
+mod bridges_tests;
+#[cfg(test)]
 mod tests;
