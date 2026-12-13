@@ -2,6 +2,8 @@
 //!
 //! Emits the exact wire format verified by `lean/Verify.lean`.
 
+use crate::meet::Link;
+use crate::routes::RouteCert;
 use crate::tables::{self, format_lean_table};
 use crate::trap::ProofKind;
 use limb_codec::{edges, lid, Node, Rank, APP};
@@ -173,6 +175,48 @@ impl CertBatch {
             }
         }
         Some(out)
+    }
+}
+
+/// Format a [`RouteCert`] into a canonical `lean/Routes.lean` line.
+pub fn format_route_cert(cert: &RouteCert) -> String {
+    cert.format_lean()
+}
+
+/// Format a slice of [`RouteCert`]s sorted in strictly ascending LID order for `lean/Routes.lean`.
+/// Returns `None` if duplicate LIDs are present.
+pub fn format_route_batch(certs: &[RouteCert]) -> Option<String> {
+    let mut ordered: Vec<&RouteCert> = certs.iter().collect();
+    ordered.sort_by_key(|c| c.lid);
+    if ordered.windows(2).any(|w| w[0].lid == w[1].lid) {
+        return None;
+    }
+    let mut out = String::new();
+    for cert in ordered {
+        out.push_str(&cert.format_lean());
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Format a compressed-binder confluence [`Link`] for `lean/Links.lean`:
+/// `<left> <right> <path> <other>`.
+pub fn format_link(link: &Link) -> String {
+    format!("{} {} {} {}", link.left, link.right, link.path, link.other)
+}
+
+/// Format a 1-step queue link (`source -> target` along compressed-binder `path`) for `lean/Links.lean`:
+/// `<source> <target> <path> -`.
+pub fn format_one_way_link(source: u64, target: u64, path: &str) -> String {
+    format!("{source} {target} {path} -")
+}
+
+/// Format a rigid destination arrival for `lean/Links.lean --destinations`:
+/// `<source> <dest> <route>`.
+pub fn format_destination(source: u64, dest: &Rank, route: &str) -> String {
+    match dest {
+        Rank::Small(n) => format!("{source} {n} {route}"),
+        Rank::Big(n) => format!("{source} {n} {route}"),
     }
 }
 

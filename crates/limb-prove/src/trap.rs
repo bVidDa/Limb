@@ -6,8 +6,9 @@
 //! 3. Rigid `Ω`-only destinations (`rigid_unitary_paths` followed by `period = 1` check).
 
 use crate::cert::DivergenceCert;
+use crate::fast::{Plan, Scratch};
 use crate::rigid::rigid_unitary_paths;
-use crate::tables::{self, Table};
+use crate::tables::Table;
 use limb_codec::{lid, DagTerm, Node, Rank, APP};
 use std::collections::{hash_map::Entry, HashMap};
 
@@ -15,7 +16,7 @@ type Id = u32;
 use DagTerm::*;
 
 /// Classification of a verified non-termination proof.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofKind {
     Table(usize),
     Periodic(usize),
@@ -307,67 +308,42 @@ pub fn check_table_on_rank(n: u64, table: &Table, max_nodes: usize) -> bool {
 
 /// Search for a Lean-verifiable divergence certificate for closed rank `lid`.
 ///
-/// Tries up to `max_rounds` complete developments against all 134 curated safe marking
-/// tables and periodic development detection (`1 <= period <= max_period`), then falls
-/// back to rigid `Ω`-only beta destinations (`period = 1`).
+/// Delegates the fast path to [`Scratch::find`] over all 461 curated safe marking tables
+/// (using [`crate::tables::DEFAULT_TABLE_ORDER`]) and periodic complete developments, then
+/// falls back to rigid `Ω`-only beta destinations (`period = 1`).
 pub fn prove_divergence(
     lid: u64,
     max_rounds: usize,
     max_period: usize,
     max_nodes: usize,
 ) -> Option<DivergenceCert> {
-    let mut tree = Vec::new();
-    lid::decode(lid, 0, &mut tree)?;
-    let mut arena = Arena::new(max_nodes);
-    let mut cur = arena.load_nodes(&tree)?;
-    let tables = tables::catalog();
-    let mut seen: HashMap<Id, usize> = HashMap::new();
-
-    for round in 0..=max_rounds {
-        if let Some(&prev) = seen.get(&cur) {
-            let period = round - prev;
-            if period > 0 && period <= max_period && arena.reducible[cur as usize] {
-                return Some(DivergenceCert {
-                    lid,
-                    rounds: prev,
-                    kind: ProofKind::Periodic(period),
-                    paths: Vec::new(),
-                });
-            }
-        }
-        seen.insert(cur, round);
-
-        for (idx, table) in tables.iter().enumerate() {
-            if MarkChecker::new(&arena, table).check(cur, 0, 1) {
-                return Some(DivergenceCert {
-                    lid,
-                    rounds: round,
-                    kind: ProofKind::Table(idx),
-                    paths: Vec::new(),
-                });
-            }
-        }
-
-        if round < max_rounds {
-            let Some(next) = arena.dev(cur) else {
-                break;
-            };
-            cur = next;
+    let plan = Plan::catalog_default(max_rounds, 32);
+    let mut scratch = Scratch::default();
+    if let Some(proof) = scratch.find(lid, &plan, false) {
+        let within_budget = match proof.kind {
+            ProofKind::Table(_) => proof.rounds <= max_rounds,
+            ProofKind::Periodic(period) => proof.rounds <= max_rounds && period <= max_period,
+        };
+        if within_budget {
+            return Some(proof.into_cert(lid));
         }
     }
 
     // Fallback: short beta route to a destination whose only redexes are Ω -> dev(u) == u.
-    if let Some((dest, paths, _)) = rigid_unitary_paths(&Rank::Small(lid), 6, 64) {
-        dest.decode(0, &mut tree)?;
-        let mut a2 = Arena::new(max_nodes);
-        let root = a2.load_nodes(&tree)?;
-        if a2.reducible[root as usize] && a2.dev(root) == Some(root) {
-            return Some(DivergenceCert {
-                lid,
-                rounds: 0,
-                kind: ProofKind::Periodic(1),
-                paths,
-            });
+    if max_period >= 1 {
+        let mut tree = Vec::new();
+        if let Some((dest, paths, _)) = rigid_unitary_paths(&Rank::Small(lid), 6, 64) {
+            dest.decode(0, &mut tree)?;
+            let mut arena = Arena::new(max_nodes);
+            let root = arena.load_nodes(&tree)?;
+            if arena.reducible[root as usize] && arena.dev(root) == Some(root) {
+                return Some(DivergenceCert {
+                    lid,
+                    rounds: 0,
+                    kind: ProofKind::Periodic(1),
+                    paths,
+                });
+            }
         }
     }
 
