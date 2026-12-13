@@ -11,6 +11,7 @@ pub mod meet;
 pub mod queue;
 pub mod rigid;
 pub mod routes;
+pub mod signs;
 pub mod tables;
 pub mod trap;
 
@@ -23,5 +24,6 @@ pub use meet::{follow, Groups, Link};
 pub use queue::{first_redex_path, pack_signs, ChunkResult, Outcome, Queue, QueueConfig};
 pub use rigid::{rigid_destination, Destination};
 pub use routes::{search_route, RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
+pub use signs::{SignState, TriSigns};
 pub use tables::{expand_table, is_safe, RuleRow, Table, CURATED_TABLES, DEFAULT_TABLE_ORDER};
 pub use trap::{prove_divergence, ProofKind};
