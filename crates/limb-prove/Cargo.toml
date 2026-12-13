@@ -1,0 +1,14 @@
+[package]
+name = "limb-prove"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+limb-codec.workspace = true
+limb-eval.workspace = true
+smallvec.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon.workspace = true

@@ -4,6 +4,7 @@ members = [
     "crates/limb-codec",
     "crates/limb-arith",
     "crates/limb-eval",
+    "crates/limb-prove",
 ]
 
 [workspace.package]
@@ -20,6 +21,7 @@ smallvec = "1"
 rayon = "1"
 limb-codec = { path = "crates/limb-codec" }
 limb-arith = { path = "crates/limb-arith" }
+limb-eval = { path = "crates/limb-eval" }
 
 [profile.release]
 lto = "thin"

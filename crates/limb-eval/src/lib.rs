@@ -5,6 +5,7 @@
 //! Pure core; compiles cleanly on `wasm32-unknown-unknown` (with sequential batch fallback).
 
 pub mod batch;
+pub mod compiled;
 pub mod dag;
 pub mod grammar;
 pub mod machine;

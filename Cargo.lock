@@ -73,6 +73,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "limb-prove"
+version = "0.1.0"
+dependencies = [
+ "limb-codec",
+ "limb-eval",
+ "rayon",
+ "smallvec",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
