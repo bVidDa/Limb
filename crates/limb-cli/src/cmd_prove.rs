@@ -56,6 +56,7 @@ struct ProveOpts<'a> {
     out_path: Option<&'a str>,
     schemes_in: Option<&'a str>,
     memory_in: Option<&'a str>,
+    routes_deep_in: Option<&'a str>,
     links_path: Option<&'a str>,
     routes_path: Option<&'a str>,
     signs_path: Option<&'a str>,
@@ -160,10 +161,8 @@ fn write_checkpoint(
     tri: &TriSigns,
     final_hash: bool,
 ) -> Result<(), String> {
-    if !final_hash || !dir.join("signos.bin").exists() {
-        write_atomic(&dir.join("signos.bin"), tri.negative_bytes())?;
-        write_atomic(&dir.join("known.bin"), tri.known_bytes())?;
-    }
+    write_atomic(&dir.join("signos.bin"), tri.negative_bytes())?;
+    write_atomic(&dir.join("known.bin"), tri.known_bytes())?;
     let mut out = format!(
         "{{\n  \"format\": \"limb-census-1\",\n  \"limit\": {limit},\n  \"completed_end\": {end},\n  \"certs\": {},\n  \"divergences\": {},\n  \"normals\": {},\n  \"links\": {},\n  \"routes\": {},\n  \"late_pos\": {},\n  \"open\": {}",
         s.divergences + s.normals, s.divergences, s.normals, s.links, s.routes, s.late_pos, s.open,
@@ -281,6 +280,7 @@ fn parse_args(args: &[String]) -> Result<ProveOpts<'_>, String> {
             "--out" => o.out_path = Some(next_str(args, &mut i, "--out")?),
             "--schemes" => o.schemes_in = Some(next_str(args, &mut i, "--schemes")?),
             "--memory" => o.memory_in = Some(next_str(args, &mut i, "--memory")?),
+            "--routes-deep" => o.routes_deep_in = Some(next_str(args, &mut i, "--routes-deep")?),
             "--links" => o.links_path = Some(next_str(args, &mut i, "--links")?),
             "--routes" => o.routes_path = Some(next_str(args, &mut i, "--routes")?),
             "--signs" => o.signs_path = Some(next_str(args, &mut i, "--signs")?),
@@ -328,6 +328,10 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
     if let Some(path) = opts.memory_in {
         let out = opts.out_path.ok_or("--memory requires --out <file>")?;
         return prove_memory_batch(path, out, opts.deep);
+    }
+    if let Some(path) = opts.routes_deep_in {
+        let out = opts.out_path.ok_or("--routes-deep requires --out <file>")?;
+        return prove_routes_deep_batch(path, out);
     }
     let limit = opts
         .census_limit
@@ -398,6 +402,7 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
         chunk_size: opts.chunk_size,
     };
 
+    let mut chunks_done = 0usize;
     while start < limit {
         let end = limit.min(start.saturating_add(opts.chunk_size as u64));
         let q_signs = if use_links {
@@ -529,8 +534,20 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
             &mut [&mut links_w, &mut routes_w, &mut late_w, &mut open_w],
         )?;
         start = end;
-        if let Some(dir) = dir_buf.as_deref() {
-            write_checkpoint(dir, limit, start, stats, &tri_signs, false)?;
+        chunks_done += 1;
+        if chunks_done.is_multiple_of(32) {
+            if let Some(dir) = dir_buf.as_deref() {
+                write_checkpoint(dir, limit, start, stats, &tri_signs, false)?;
+            }
+            eprintln!(
+                "[progress] {start}/{limit} ({:.1}%) certs={} links={} routes={} open={} elapsed={:.1}s",
+                (start as f64 / limit as f64) * 100.0,
+                stats.divergences + stats.normals,
+                stats.links,
+                stats.routes,
+                stats.open,
+                t0.elapsed().as_secs_f64()
+            );
         }
     }
 
@@ -659,6 +676,42 @@ fn prove_memory_batch(in_path: &str, out_path: &str, use_schemes: bool) -> Resul
     println!(
         "memory_proved={}/{} time={:.3}s out={out_path}",
         mem.entries().len(),
+        lids.len(),
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn prove_routes_deep_batch(in_path: &str, out_path: &str) -> Result<(), String> {
+    let t0 = Instant::now();
+    let mut lids = parse_u64_lids(in_path)?;
+    lids.sort_unstable();
+    lids.dedup();
+    let cat = tables::catalog();
+    let mut routes: Vec<RouteCert> = lids
+        .par_iter()
+        .filter_map(|&lid| {
+            for (mode, lim, cap) in [
+                (RouteMode::FullStrategies, 64, 2048),
+                (RouteMode::BestFirst, 96, 2048),
+            ] {
+                if let Some(RouteOutcome::Route(rc)) = search_route(lid, mode, lim, cap, cat) {
+                    return Some(rc);
+                }
+            }
+            None
+        })
+        .collect();
+    routes.sort_by_key(|r| r.lid);
+    let mut text = String::new();
+    for rc in &routes {
+        text.push_str(&format_route_cert(rc));
+        text.push('\n');
+    }
+    write_atomic(Path::new(out_path), text.as_bytes())?;
+    println!(
+        "routes_deep_proved={}/{} time={:.3}s out={out_path}",
+        routes.len(),
         lids.len(),
         t0.elapsed().as_secs_f64()
     );

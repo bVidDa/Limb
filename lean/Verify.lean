@@ -24,9 +24,9 @@ def readTerm : Nat → Nat → Nat → Bool → Nat → Option (Term × Nat)
   | 0, _, _, _, _ => none
   | fuel + 1, n, d, more, run => do
     let (extra, choice, rest) ← if run == 8 then do
-      let (b, s, head) ← gamma 8 (n + 1)
+      let (b, s, head) ← gamma 12 (n + 1)
       let extra := b + s - 1
-      guard (extra ≤ 254)
+      guard (extra ≤ 4088)
       let depth := d + extra
       let x := if more then head % (depth + 1) else min head depth
       let q := if more then head / (depth + 1) else head - x
