@@ -91,6 +91,7 @@ dependencies = [
  "limb-arith",
  "limb-codec",
  "limb-eval",
+ "limb-prove",
  "num-bigint",
  "num-traits",
  "rayon",
