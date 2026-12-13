@@ -3,10 +3,12 @@
 //!
 //! Pure Rust, `wasm32-unknown-unknown` compatible (sequential fallback on `wasm32`).
 
+pub mod classes;
 pub mod extract;
 pub mod inverse;
 pub mod synthesis;
 
+pub use classes::{ClassIndex, ClassesError, Fact, Manifest};
 pub use extract::{best_expansion, best_expansions, Error as ExtractError};
 pub use inverse::InverseIndex;
 pub use synthesis::{routes, search, Search};
