@@ -634,20 +634,24 @@ impl Scratch {
         if let Some(proof) = self.retry_exhausted(plan) {
             return Some(proof);
         }
-        // Catch any prefix table that exhausted PREFIX_CAP during Pass 1.
+        // Catch any prefix table that exhausted PREFIX_CAP during Pass 1 without burning
+        // full FUEL on prefix tables that fail fast.
         for k in 0..depth.min(plan.order.len()) {
             if self.levels[k].len() > MAX_CHECK_OPS {
                 continue;
             }
             let w = plan.width_for(k);
             for &id in &plan.order[k][..w] {
-                if self.test(plan, k, id, FUEL) {
+                if self.test(plan, k, id, PREFIX_CAP) {
                     return Some(TableProof {
                         rounds: k,
                         kind: ProofKind::Table(id),
                     });
                 }
             }
+        }
+        if let Some(proof) = self.retry_exhausted(plan) {
+            return Some(proof);
         }
         if depth != plan.order.len() {
             return None;

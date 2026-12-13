@@ -25,7 +25,9 @@ $TheoryModules = @(
     "Demand",
     "Separation",
     "Schemes",
-    "Memory"
+    "Memory",
+    "Patterns",
+    "Rates"
 )
 
 $AuditTheorems = @(
@@ -89,7 +91,11 @@ $AuditTheorems = @(
     "Limb.Theory.Memory.headFamily",
     "Limb.Theory.Memory.loopHead",
     "Limb.Theory.Memory.Entry.bad",
-    "Limb.Theory.Memory.check"
+    "Limb.Theory.Memory.check",
+    "Limb.Theory.Patterns.verified",
+    "Limb.Theory.Patterns.checkLine",
+    "Limb.Theory.Rates.verified",
+    "Limb.Theory.Rates.checkLine"
 )
 
 $AllowedAxioms = @("propext", "Classical.choice", "Quot.sound")
@@ -116,7 +122,7 @@ try {
         }
     }
 
-    Write-Host "==> Compiling 14 Lean 4 theory modules in lean/Theory/" -ForegroundColor Cyan
+    Write-Host "==> Compiling $($TheoryModules.Count) Lean 4 theory modules in lean/Theory/" -ForegroundColor Cyan
     $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
     foreach ($mod in $TheoryModules) {
         $src = Join-Path $Root "lean\Theory\$mod.lean"

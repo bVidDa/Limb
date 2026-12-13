@@ -37,7 +37,7 @@ impl Default for QueueConfig {
         Self {
             limits: Limits {
                 context: 0,
-                steps: 48,
+                steps: 256,
                 nodes: 4096,
             },
             rounds: 3,

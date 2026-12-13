@@ -9,6 +9,12 @@ param(
     [string]$SchemesFile = "",
     [int]$SchemesExpected = 0,
     [string]$MemoryFile = "",
+    [string]$PatternsFile = "",
+    [int]$PatternsExpected = 0,
+    [string]$RatesFile = "",
+    [int]$RatesExpected = 0,
+    [string]$BlcFile = "",
+    [int]$BlcExpected = 0,
     [switch]$Theory
 )
 
@@ -29,9 +35,12 @@ $Modules = @(
     "Recurrence",
     "Height",
     "Routes",
+    "BlcVerify",
     "Theory\Common",
     "Theory\Schemes",
     "Theory\Memory",
+    "Theory\Patterns",
+    "Theory\Rates",
     "Audit"
 )
 
@@ -82,6 +91,25 @@ try {
         Write-Host "==> Verifying memory file: $MemoryFile" -ForegroundColor Cyan
         & "$OutDir\limb_verify.exe" memory $MemoryFile
         if ($LASTEXITCODE -ne 0) { throw "Lean memory verification failed" }
+    }
+    if ($PatternsFile) {
+        Write-Host "==> Verifying patterns file: $PatternsFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" patterns $PatternsFile $PatternsExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean patterns verification failed" }
+    }
+    if ($RatesFile) {
+        Write-Host "==> Verifying rates file: $RatesFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" rates $RatesFile $RatesExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean rates verification failed" }
+    }
+    if ($BlcFile) {
+        Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan
+        if ($BlcExpected -gt 0) {
+            & "$OutDir\limb_verify.exe" blc $BlcFile $BlcExpected
+        } else {
+            & "$OutDir\limb_verify.exe" blc $BlcFile
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Lean BLC verification failed" }
     }
     if ($Theory) {
         Write-Host "==> Verifying Lean 4 engine-theory suite (lean\Theory\*)" -ForegroundColor Cyan

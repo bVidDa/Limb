@@ -233,7 +233,11 @@ fn resolve_head(
         return Some(Ok(CertRow::Div(div)));
     }
     if want_routes {
-        if let Some(out) = search_route(lid, RouteMode::HeadLinear, 48, 1024, &[]) {
+        let steps: &[(RouteMode, usize, usize)] = &[
+            (RouteMode::HeadLinear, 48, 1024),
+            (RouteMode::LightLinear, 48, 1024),
+        ];
+        if let Some(out) = find_fast_chain(lid, steps, &[]) {
             return Some(match out {
                 RouteOutcome::Route(rc) => Err(rc),
                 RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
@@ -243,26 +247,16 @@ fn resolve_head(
     None
 }
 
-fn resolve_tail(
-    lid: u64,
-    max_nodes: usize,
-    want_routes: bool,
-    deep: bool,
-    cert_normals: bool,
-) -> Option<Result<CertRow, RouteCert>> {
+fn resolve_tail(lid: u64, want_routes: bool, deep: bool) -> Option<Result<CertRow, RouteCert>> {
     if want_routes {
         let cat = tables::catalog();
         let steps: &[(RouteMode, usize, usize)] = if deep {
             &[
-                (RouteMode::LightLinear, 48, 1024),
                 (RouteMode::BestFirst, 32, 512),
                 (RouteMode::FullStrategies, 48, 1024),
             ]
         } else {
-            &[
-                (RouteMode::LightLinear, 48, 1024),
-                (RouteMode::BestFirst, 32, 512),
-            ]
+            &[(RouteMode::BestFirst, 32, 512)]
         };
         if let Some(out) = find_fast_chain(lid, steps, cat) {
             return Some(match out {
@@ -270,9 +264,6 @@ fn resolve_tail(
                 RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
             });
         }
-    }
-    if cert_normals {
-        return prove_normal(lid, 4096, max_nodes).map(|n| Ok(CertRow::Norm(n)));
     }
     None
 }
@@ -420,7 +411,7 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
     let cfg = QueueConfig {
         limits: Limits {
             context: 0,
-            steps: 48,
+            steps: 256,
             nodes: 4096,
         },
         rounds: opts.rounds,
@@ -487,14 +478,14 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
             }
         }
 
-        // Stage 2: first_compact right after HeadLinear (BEFORE BestFirst) so late positives
-        // never burn BestFirst budget. Giant N-cert emission is gated behind --cert-normals.
+        // Stage 2: cheap 16k first_compact probe catches ~95% of late positives BEFORE BestFirst
+        // without burning 320k work on divergent BestFirst terms.
         if !after_head.is_empty() {
             let ranks: Vec<Rank> = after_head.iter().copied().map(Rank::Small).collect();
-            let compact = first_compact(&ranks, COMPACT_QUOTAS.to_vec(), COMPACT_BITS, true);
+            let fast_compact = first_compact(&ranks, vec![COMPACT_QUOTAS[0]], COMPACT_BITS, true);
             let mut rem = Vec::new();
             let mut late_hits = Vec::new();
-            for (lid, hit) in after_head.into_iter().zip(compact) {
+            for (lid, hit) in after_head.into_iter().zip(fast_compact) {
                 if hit.is_some() {
                     if opts.cert_normals {
                         late_hits.push(lid);
@@ -503,6 +494,44 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
                     }
                 } else {
                     rem.push(lid);
+                }
+            }
+            // Stage 3: BestFirst [-> FullStrategies] sharing a single RouteArena.
+            let mut after_tail = Vec::new();
+            if !rem.is_empty() {
+                for (lid, res) in rem
+                    .par_iter()
+                    .map(|&lid| (lid, resolve_tail(lid, want_routes, opts.deep)))
+                    .collect::<Vec<_>>()
+                {
+                    match res {
+                        Some(Ok(row)) => {
+                            chunk_negs.push(lid);
+                            chunk_certs.push(row);
+                        }
+                        Some(Err(rc)) => {
+                            chunk_routes.push(rc);
+                            chunk_negs.push(lid);
+                        }
+                        None => after_tail.push(lid),
+                    }
+                }
+            }
+            // Stage 4: Deep [65k, 320k] first_compact ONLY on the tiny unresolved residual.
+            if !after_tail.is_empty() {
+                let ranks: Vec<Rank> = after_tail.iter().copied().map(Rank::Small).collect();
+                let deep_compact =
+                    first_compact(&ranks, COMPACT_QUOTAS[1..].to_vec(), COMPACT_BITS, true);
+                for (lid, hit) in after_tail.into_iter().zip(deep_compact) {
+                    if hit.is_some() {
+                        if opts.cert_normals {
+                            late_hits.push(lid);
+                        } else {
+                            chunk_late.push(lid);
+                        }
+                    } else {
+                        chunk_open.push(lid);
+                    }
                 }
             }
             if opts.cert_normals && !late_hits.is_empty() {
@@ -515,38 +544,6 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
                         chunk_certs.push(CertRow::Norm(norm));
                     }
                     chunk_late.push(lid);
-                }
-            }
-            // Stage 3: LightLinear -> BestFirst [-> FullStrategies] sharing a single RouteArena.
-            if !rem.is_empty() {
-                let tail_fn = |&lid| {
-                    (
-                        lid,
-                        resolve_tail(
-                            lid,
-                            opts.max_nodes,
-                            want_routes,
-                            opts.deep,
-                            opts.cert_normals,
-                        ),
-                    )
-                };
-                for (lid, res) in rem.par_iter().map(tail_fn).collect::<Vec<_>>() {
-                    match res {
-                        Some(Ok(row)) => {
-                            if matches!(row, CertRow::Div(_)) {
-                                chunk_negs.push(lid);
-                            } else {
-                                chunk_late.push(lid);
-                            }
-                            chunk_certs.push(row);
-                        }
-                        Some(Err(rc)) => {
-                            chunk_routes.push(rc);
-                            chunk_negs.push(lid);
-                        }
-                        None => chunk_open.push(lid),
-                    }
                 }
             }
         }

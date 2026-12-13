@@ -24,8 +24,8 @@ try {
     cargo clippy --workspace --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "==> 4. wasm32-unknown-unknown portability check (5 pure core crates)" -ForegroundColor Cyan
-    cargo check -p limb-codec -p limb-arith -p limb-eval -p limb-prove -p limb-index --lib --target wasm32-unknown-unknown
+    Write-Host "==> 4. wasm32-unknown-unknown portability check (6 pure core crates)" -ForegroundColor Cyan
+    cargo check -p limb-codec -p limb-arith -p limb-eval -p limb-prove -p limb-index -p limb-ait --lib --target wasm32-unknown-unknown
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> 5. cargo test --release --workspace" -ForegroundColor Cyan

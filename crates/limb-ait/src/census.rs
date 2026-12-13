@@ -8,15 +8,13 @@
 //!   `L >= 44`), `Engine::symbolic_tree`, `Engine::normalize_compact_tree`, and `RouteArena`.
 
 use crate::enum_blc::{blc_width, enumerate_prefix, split_prefixes, MAX_BLC_BITS};
-use limb_codec::{blc, lid, Node, Rank, Status};
+use limb_codec::{blc, Node, Status};
 use limb_eval::grammar::Budget;
 use limb_eval::machine::Machine;
 use limb_eval::Engine;
-use limb_prove::fast::{
-    dev, fast_catalog, read_term, FastTable, Plan, Scratch, TableProof, TermOp,
-};
+use limb_prove::fast::{Plan, Scratch, TableProof};
 use limb_prove::routes::{RouteArena, RouteMode, RouteOutcome};
-use limb_prove::tables::{self, format_lean_table, DEFAULT_TABLE_ORDER};
+use limb_prove::tables::{self, format_lean_table};
 use limb_prove::trap::ProofKind;
 use num_bigint::BigUint;
 #[cfg(not(target_arch = "wasm32"))]
@@ -181,49 +179,13 @@ impl CensusReport {
 }
 
 /// Direct `&[Node]` safe-table + periodic complete-development prover for arbitrarily large
-/// BLC bitstrings (`L >= 44` where LIDs may exceed `u64::MAX`).
-///
-/// Mirrors `limb_prove::fast::Scratch::find` directly over preorder `&[Node]` so the
-/// coordinator can seamlessly swap this helper to `Scratch::find_nodes` once merged.
+/// BLC bitstrings (delegates directly to [`limb_prove::fast::Scratch::find_nodes`]).
 #[derive(Default)]
 pub struct NodeProver {
-    levels: Vec<Vec<TermOp>>,
-    env: Vec<i32>,
-    retry: Vec<(usize, usize)>,
+    scratch: Scratch,
 }
 
 impl NodeProver {
-    fn slot(&mut self, k: usize) {
-        if self.levels.len() <= k {
-            self.levels.push(Vec::with_capacity(32));
-        }
-        self.levels[k].clear();
-    }
-
-    fn test(&mut self, tables: &[FastTable], k: usize, id: usize, cap: u32) -> bool {
-        self.env.clear();
-        let mut fuel = cap;
-        let ok = tables[id].has(&self.levels[k], &mut self.env, 1, &mut fuel);
-        if !ok && fuel == 0 && cap < 10_000 {
-            self.retry.push((k, id));
-        }
-        ok
-    }
-
-    fn retry_exhausted(&mut self, tables: &[FastTable]) -> Option<TableProof> {
-        for i in 0..self.retry.len() {
-            let (k, id) = self.retry[i];
-            if self.test(tables, k, id, 10_000) {
-                return Some(TableProof {
-                    rounds: k,
-                    kind: ProofKind::Table(id),
-                });
-            }
-        }
-        self.retry.clear();
-        None
-    }
-
     /// Prove non-termination directly from a closed preorder `Node` slice without LID encoding.
     pub fn find_nodes(
         &mut self,
@@ -232,98 +194,8 @@ impl NodeProver {
         width: usize,
         short: bool,
     ) -> Option<TableProof> {
-        const MAX_DEV_ROUNDS: usize = 64;
-        const MAX_CHECK_OPS: usize = 96;
-        const MAX_CYCLE_OPS: usize = 512;
-        const PREFIX_CAP: u32 = 256;
-        const SUFFIX_CAP: u32 = 128;
-
-        let tables = fast_catalog();
-        let width = width.min(DEFAULT_TABLE_ORDER.len());
-        let max_k = rounds.min(MAX_DEV_ROUNDS);
-        self.retry.clear();
-        self.slot(0);
-        read_term(tree, 0, 0, &mut self.levels[0])?;
-
-        let mut depth = 0;
-        for k in 0..=max_k {
-            let t = &self.levels[k];
-            let has_redex = t
-                .windows(2)
-                .any(|p| matches!(p, [TermOp::App(_), TermOp::Lam]));
-            if t.len() > MAX_CYCLE_OPS || !has_redex {
-                break;
-            }
-            if let Some(i) = self.levels[..k].iter().position(|v| v == t) {
-                return Some(TableProof {
-                    rounds: i,
-                    kind: ProofKind::Periodic(k - i),
-                });
-            }
-            depth = k + 1;
-            if t.len() <= MAX_CHECK_OPS {
-                for &id in &DEFAULT_TABLE_ORDER[..width] {
-                    if self.test(tables, k, id, PREFIX_CAP) {
-                        return Some(TableProof {
-                            rounds: k,
-                            kind: ProofKind::Table(id),
-                        });
-                    }
-                }
-            }
-            if k == max_k {
-                break;
-            }
-            self.slot(k + 1);
-            let (prev, next) = self.levels.split_at_mut(k + 1);
-            if dev(&prev[k], &mut next[0]).is_none() {
-                break;
-            }
-        }
-        if short {
-            return None;
-        }
-        if let Some(proof) = self.retry_exhausted(tables) {
-            return Some(proof);
-        }
-        for k in 0..depth.min(max_k + 1) {
-            if self.levels[k].len() > MAX_CHECK_OPS {
-                continue;
-            }
-            for &id in &DEFAULT_TABLE_ORDER[width..] {
-                if self.test(tables, k, id, SUFFIX_CAP) {
-                    return Some(TableProof {
-                        rounds: k,
-                        kind: ProofKind::Table(id),
-                    });
-                }
-            }
-        }
-        if let Some(proof) = self.retry_exhausted(tables) {
-            return Some(proof);
-        }
-        if depth != max_k + 1 {
-            return None;
-        }
-        for k in depth..=MAX_DEV_ROUNDS {
-            self.slot(k);
-            let (prev, next) = self.levels.split_at_mut(k);
-            dev(&prev[k - 1], &mut next[0])?;
-            let t = &next[0];
-            let has_redex = t
-                .windows(2)
-                .any(|p| matches!(p, [TermOp::App(_), TermOp::Lam]));
-            if t.len() > MAX_CYCLE_OPS || !has_redex {
-                return None;
-            }
-            if let Some(i) = prev.iter().position(|v| v == t) {
-                return Some(TableProof {
-                    rounds: i,
-                    kind: ProofKind::Periodic(k - i),
-                });
-            }
-        }
-        None
+        let plan = Plan::catalog_default(rounds, width);
+        self.scratch.find_nodes(tree, &plan, short)
     }
 }
 
@@ -336,29 +208,13 @@ pub fn prove_blc_divergence(
 ) -> Option<BlcCert> {
     let plan = Plan::catalog_default(dev_rounds, table_width);
     let mut scratch = Scratch::default();
-    let mut prover = NodeProver::default();
-    let proof = find_table_or_periodic(tree, &plan, &mut scratch, &mut prover, false)?;
+    let proof = scratch.find_nodes(tree, &plan, false)?;
     Some(BlcCert {
         blc: blc::format_blc(tree)?,
         rounds: proof.rounds,
         kind: proof.kind,
         paths: Vec::new(),
     })
-}
-
-fn find_table_or_periodic(
-    tree: &[Node],
-    plan: &Plan<'_>,
-    scratch: &mut Scratch,
-    prover: &mut NodeProver,
-    short: bool,
-) -> Option<TableProof> {
-    if blc_width(tree) <= 43 {
-        if let Some(Rank::Small(lid)) = lid::encode(tree, 0) {
-            return scratch.find(lid, plan, short);
-        }
-    }
-    prover.find_nodes(tree, plan.rounds(), plan.width, short)
 }
 
 struct PhaseAChunk {
@@ -412,7 +268,6 @@ struct PhaseBWorker {
     machine: Machine,
     out: Vec<Node>,
     scratch: Scratch,
-    prover: NodeProver,
 }
 
 fn resolve_survivor(
@@ -421,8 +276,8 @@ fn resolve_survivor(
     plan: &Plan<'_>,
     w: &mut PhaseBWorker,
 ) -> PhaseBOutcome {
-    // 1. Tier-1 fast safe-table / periodic check (~98% of divergent survivors in < 1 us).
-    if let Some(proof) = find_table_or_periodic(tree, plan, &mut w.scratch, &mut w.prover, true) {
+    // 1. Tier-1 fast safe-table / periodic check directly on &[Node] (~98% of divergent survivors).
+    if let Some(proof) = w.scratch.find_nodes(tree, plan, true) {
         return make_div_outcome(tree, proof, Vec::new(), cfg.emit_certs);
     }
 
@@ -438,8 +293,8 @@ fn resolve_survivor(
         }
     }
 
-    // 3. Tier-2 full 461-table + 64-round periodic complete-development check.
-    if let Some(proof) = find_table_or_periodic(tree, plan, &mut w.scratch, &mut w.prover, false) {
+    // 3. Tier-2 suffix + full-fuel 461-table + 64-round periodic complete-development check.
+    if let Some(proof) = w.scratch.find_tier2_nodes(tree, plan) {
         return make_div_outcome(tree, proof, Vec::new(), cfg.emit_certs);
     }
 

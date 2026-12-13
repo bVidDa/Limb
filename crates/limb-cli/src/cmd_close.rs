@@ -189,14 +189,16 @@ fn stage2_rates_patterns(
     (rates, patterns, rem)
 }
 
-/// Run Stage 3: Tier-3 extended tables (`Scratch::find`) + `BestFirst` with extended tables
+/// Run Stage 3: Tier-3 extended tables (`Scratch::find_deep`) + `BestFirst` with extended tables
 /// + `FullStrategies`.
 fn stage3_extended(lids: &[u64]) -> (Vec<DivergenceCert>, Vec<RouteCert>, Vec<u64>) {
     let plan = extended_plan(4, 320);
     let ext_hits: Vec<(u64, Option<DivergenceCert>)> = lids
         .par_iter()
         .map_init(Scratch::default, |scratch, &lid| {
-            let hit = scratch.find(lid, &plan, false).map(|p| p.into_cert(lid));
+            let hit = scratch
+                .find_deep(lid, &plan, 192, 4096)
+                .map(|p| p.into_cert(lid));
             (lid, hit)
         })
         .collect();

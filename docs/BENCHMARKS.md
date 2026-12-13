@@ -1,43 +1,34 @@
 # Benchmarks & Performance Targets
 
-All numbers in this document are measured locally on the project workstation (AMD Ryzen 7 9800X3D, Windows 11, Rust `--release` with `lto = "thin"`, `codegen-units = 1`, Lean 4.36.0).
+All numbers in this document are measured locally on the project workstation (AMD Ryzen 7 9800X3D, 8C/16T, 61.6 GB RAM, Windows 11, Rust `--release` with `lto = "thin"`, `codegen-units = 1`, Lean 4.36.0).
 
-## 1. Reference Baselines (`NuevoLambda` & External Evaluators)
-
-Reference measurements from `NuevoLambda` on the `strong-reduction-tests` corpus (`1,197` BLC cases, revision `4ee66cb5`) and large censuses:
+## 1. Reference Baselines (`NuevoLambda`, `a9lim/blam`, `tromp/AIT`)
 
 | Evaluator / Mode | Beta Exact / Coverage | Measured Time | Notes |
 |---|---:|---:|---|
-| `NuevoLambda` `auto` (direct tree) | 1,197 / 1,197 | 17.76 ms | `271,895,000,490,864,801` logical β |
-| `NuevoLambda` `lid` (BLC -> LID -> BLC) | 1,197 / 1,197 | 1,046 ms | Codec dominated (848 ms decode) |
-| `NuevoLambda` 500M sweep + Rust planner (`AVANCE_1000M.md`) | `[500M, 1000M)` | `26.31 s` sweep + `368.50 s` planner | Before Lean verification & route search |
-| `Blam` (external baseline) | 1,182 / 1,197 | ~38.4 ms | 15 timeouts/failures |
+| `NuevoLambda` `auto` (direct tree, `tests` 1,197 cases) | 1,197 / 1,197 | 17.76 ms | `271,895,000,490,864,801` logical β |
+| `a9lim/blam` `lazy` (`tests` 1,197 cases / `4..=32` BLC census) | 1,197 / 1,197 (`1` open at 32b) | 138.82 ms / 448 ms | `blam kn`: 148.07 ms (33 fails) |
+| `tromp/AIT` `nf.exe` (`tests` 1,197 cases) | 1,163 / 1,197 (34 η-diffs) | 74.08 ms | Reduces with η |
+| `NuevoLambda` rev6 1B census (`[0, 1B)` open count) | `37,722` open (`37,456` in `[500M, 1B)`) | `26.31 s` sweep + `368.50 s` planner (`[500M, 1B)`) | Before Lean verification & route search |
 
-## 2. Measured `limb v0.3.0` Results (500M-Scale Streaming Census & Closure)
+## 2. Measured `limb v0.4.0` Results (1B Lean Speedup, Automated Closure, Native AIT & Certified Golf)
 
 | Workload / Mode | Exact Pass / Coverage | Measured Time | Notes / vs Previous |
 |---|---:|---:|---|
-| **`limb prove --census 100_000_000 --dir`** (streaming `TriSigns` + 461 tables + tiered `first_compact`) | **`1,357,319`** certs/links/routes + `1,701` late pos (`805` open = **`99.941 %`** of exceptions closed on pass 1) | **`32.75 s`** | Constant O(chunk) RAM, resumable `census.json` SHA-256 |
-| **Parallel Lean 4.36.0 on `[0, 100_000_000)`** (`verify_lean_parallel.ps1 -Workers 8`) | `1,013,361` certs (21 chunks) + `338,226` links (7 chunks) + `5,732` routes (1 chunk) | **`14.36 s` total** (`12.01 + 0.90 + 1.27 s`) | **100 % kernel-checked** in 14.4 s; **47.1 s total** from 0 to 100M verified! |
-| **`limb prove --schemes`** on 100M `open.txt` (805 LIDs) + `limb_verify schemes` | **`69 / 805`** additional divergences closed & Lean-verified | **`0.096 s`** | `limb_verify memory` also verified `69` entries in `0.538 s` |
-| **`limb classes forest` (`OMIT`)** on `[0, 100_000_000)` | `229,419` neg components, `762` open components, **`21` open LIDs closed** | **`1.942 s`** | Full 100M open-aware forest without waiting for 0 open |
-| **`limb prove --census 10_000_000 --dir --deep`** (`FullStrategies`) + parallel Lean | `114,191` proofs (`89,824` certs + `24,282` links + `85` routes), **`unproved = 2`** (down from 3!) | **`1.383 s`** prove + **`1.15 s`** parallel Lean | `0.94 s` certs + `0.15 s` links + `0.06 s` routes |
-| `limb classes forest` (`OMIT`) + `bridges` on `[0, 10_000_000)` | `25,600` neg components, `2` open, `114,151` anchors scanned | **`0.128 s`** forest / **`0.085 s`** bridges | Zero false positives; verified by `meet::follow` |
-| `limb prove --census 1_000_000` (461 tables + parallel `Queue`) | **9,099 / 9,099** (`0` unproved) | **0.036 s** | **22.9× faster** than `v0.1.0` (`0.824 s`) |
-| `limb classes build --limit 1_000_000` (`NL-classes-1`, self-audited) | `172,495` pos classes, `2,854` neg comp, `6,244` links, `1` late | **0.087 s** build / **0.034 s** audit | Independent `Machine::unshared` + `meet::follow` + SHA-256 |
-| `batch::counts(0, 10_000_000, 256, 4096)` (Parallel) | `[9885792, 97943, 28, 16237]` | **0.101 s** | **98.80 M LID/s** |
-| `strong-reduction-tests` (`tests`, 1,197 cases) — `auto` (direct tree) | **1,197 / 1,197** | **15.15 ms** median (**14.56 ms** min) | `271,895,000,490,864,801` logical β; codec `164.4 / 837.7 ms` |
-| `strong-reduction-tests` (`tests_eal`, 532 cases) — `auto` | **532 / 532** | **0.16 ms** median (**0.14 ms** min) | `3,390` logical β |
-| `limb-index::InverseIndex::new(0, 1_000_000)` + 1M `minimum()` | `1,636,606` edges (`299,419` distinct, `25.0 MiB`) | **35.46 ms** build / **78.52 ms** lookups | `extract::best_expansions [0, 20k)`: `6.18 ms` |
-| **Lean 4.36.0** engine-theory suite (`lean/Theory/`, 14 modules) | **14 / 14** modules, **61** theorems axiom-audited | **~7–14 s** | `0 sorry`, `0` warnings, standard axioms only |
-
-### Projected `[0, 500M)` Scaling (Anchored to Measured `[0, 100M)`)
-- Streaming proving (`limb prove --census 500000000 --dir`): **~2.7 min** (vs `368.5 s` / `6.1 min` in `NuevoLambda`'s planner alone).
-- Parallel Lean 4.36.0 verification (`verify_lean_parallel.ps1 -Workers 8`): **~1.2 min** (all `certs` + `links` + `routes` kernel-checked).
-- Total end-to-end 500M certified pipeline: **< 4 minutes** in constant O(chunk) RAM with full checkpoint/resume support.
+| **1B Lean 4.36.0 `C`-cert audit** (`target/censo_1b/certs_div.txt`, `Verify.lean` + C# chunker, 12 workers) | **`11,284,254 / 11,284,254`** (incl. all 3 formerly hanging depth-25 table-231 LIDs `690384465`, `827226513`, `960942609`) | **`13.71 s` wall** (`13.45 s` Lean) | **27.5× faster** than `v0.3.0` (`377.2 s + 3 hangs`), **0 hangs** |
+| **1B automated open-case closure (`limb close`)** on all `18,175` open 1B LIDs + live Lean 4.36.0 audit | **`15,989 / 18,175` closed (`87.97 %`)**: `4,033` routes, `477` rates, `9,716` patterns, `1,701` Tier-3 tables, `62` late pos; **`2,186` remaining across `[0, 1B)`** (`99.99978 %` closed) | **`112.32 s`** prove + **`23.17 s`** Lean (`15,927 / 15,927` verified, 0 failures) | `[0,100M)`=`22`, `[0,500M)`=`807`, `[500M,1B)`=`1,379` (**17.2× fewer open** than `NuevoLambda` rev6's `37,722`; 0 per-LID hacks) |
+| **`limb prove --census 100_000_000 --dir`** + parallel Lean (`12` workers) | `1,356,402` certs/links/routes + `1,701` late pos (`838` open before `limb close`) | **`34.35 s`** prove + **`3.45 s`** Lean (**`37.8 s` total**) | Lean verification **4.16× faster** than `v0.3.0` (`14.36 s → 3.45 s`); end-to-end **−20 %** faster (`47.1 s → 37.8 s`) |
+| **`limb ait census 4 32 --certs`** + `limb_verify.exe blc` | **`2,148,823`** closed (`2,143,179` normal, `5,644` div, **`0` open**); `5,643` `BlcVerify.lean` certs verified | **`106 ms`** census (`0.68 s` Lean) | **4.2× faster than `blam`** (`448 ms`, `1` open) |
+| **`limb ait census 4 35`** & **`limb ait bb 4 35`** | **`13,177,198`** closed (`1` open); **`BBλ(35) = 5·3²⁷ + 6 = 38,127,987,424,941`** bits (`[N(7625597484987)]`) | **`555–564 ms`** | Resolves `BBλ(35)` inline without unfolding (where `blam` reports `Unknown`) |
+| **`limb ait omega --max-bits 32`** (exact `Q0.128` fixed-point, 0 floats) | **9 certified leading binary digits (`0.001000000`)**, `[0.125106265534, 0.125989481167]` | **`110 ms`** | Rigorous `BigUint::sqrt` $K_{\text{closed}}$ tail bound + monotone fixed-point solver |
+| **`limb ait solomonoff 22`** | `6,069` programs, `1,802` distinct normal forms, exact `m(x)`, `K(x)`, `S_lo(x)` | **`6 ms`** | Zero floating-point error |
+| **`limb golf`** + `limb_verify.exe links` (pure β, 0 η-moves) | `13 → 0` (`16 → 4` bits), `11022 → 6273` (`meet-in-the-middle`), 171b repeated subterm → **71b** (`-100` bits) | **`< 10 ms`** | Every compression verified live by `Links.lean` |
+| `strong-reduction-tests` (`tests`, 1,197 cases) — `auto` (direct tree) | **1,197 / 1,197** exact β | **14.95 ms** median (**14.51 ms** min) | **9.3× faster than `blam`**, **5.0× faster than `tromp/AIT`**; `tests_eal`: **0.16 ms** med (**0.14 ms** min) |
+| `batch::counts(0, 10_000_000, 256, 4096)` (Parallel) | `[9885792, 97943, 28, 16237]` | **0.102 s** | **98.37 M LID/s** |
+| **Lean 4.36.0** engine-theory suite (`lean/Theory/`, 16 modules) | **16 / 16** modules, **65** theorems axiom-audited | **21.79 s** | `0 sorry`, `0` warnings, `[propext, Classical.choice, Quot.sound]` only |
 
 ### Automated Verification Gates (`fast_check.ps1` + `verify_lean.ps1 -Theory`)
 
-- **Rust release test suite:** `103 / 103` passed (`limb-codec`: 14, `limb-arith`: 6, `limb-eval`: 42, `limb-index`: 21, `limb-prove`: 17 unit + 3 live Lean integration tests covering `certs`, `links`, `routes`, `schemes`, `memory`).
-- **Python test suites:** `27 / 27` passed in `0.128 s` (`test_differential`, `test_py_api` covering 36 native symbols, `test_expr`, `test_classes`, `test_synth_tables`).
-- **Portability & Hygiene:** All 5 pure core crates compile cleanly on `wasm32-unknown-unknown` with `0` warnings; `clippy -D warnings` clean across workspace + `limb-py`; every source file strictly `< 1,000 LOC`.
+- **Rust release test suite:** **`131 / 131` passed** (`limb-codec`: 20, `limb-arith`: 6, `limb-eval`: 44, `limb-index`: 25, `limb-prove`: 27 incl. 5 live Lean integration suites, `limb-ait`: 9 incl. `BlcVerify.lean`).
+- **Python test suites:** **`27 / 27` passed** in `0.125 s` (`test_differential`, `test_py_api` covering 36 native symbols, `test_expr`, `test_classes`, `test_synth_tables`).
+- **Portability & Hygiene:** All **6 pure core crates** (`limb-codec`, `limb-arith`, `limb-eval`, `limb-prove`, `limb-index`, `limb-ait`) compile cleanly on `wasm32-unknown-unknown` with `0` warnings; `clippy -D warnings` clean across workspace; every `.rs`, `.py`, and `.lean` file strictly `< 1,000 LOC`.
