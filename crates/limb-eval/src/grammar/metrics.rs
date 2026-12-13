@@ -1,6 +1,6 @@
 //! Exact unfolded tree measurements `(nodes, binders, height)` computed directly over grammar rules.
 
-use super::{Fuel, Id, Rule};
+use super::{Fuel, Id, Normal, Rule};
 use num_bigint::BigUint;
 use smallvec::SmallVec;
 use std::rc::Rc;
@@ -255,6 +255,188 @@ pub(super) fn measure_with(
     ))
 }
 
+#[derive(Clone)]
+struct BlcSlot {
+    copies: Num,
+    lam_depth_sum: Num,
+}
+
+struct BlcRow {
+    bits: Num,
+    free: SmallVec<[(u32, Num); 2]>,
+    total_free: Num,
+    params: SmallVec<[BlcSlot; 1]>,
+}
+
+impl BlcRow {
+    fn new(bits: Num) -> Self {
+        Self {
+            bits,
+            free: SmallVec::new(),
+            total_free: ZERO,
+            params: SmallVec::new(),
+        }
+    }
+
+    fn grow_params(&mut self, n: usize, b: &mut Budget<'_, '_>) -> Option<()> {
+        if n > MAX_PARAMS {
+            return None;
+        }
+        if n > self.params.len() {
+            b.cells(n - self.params.len())?;
+            self.params.resize(
+                n,
+                BlcSlot {
+                    copies: ZERO,
+                    lam_depth_sum: ZERO,
+                },
+            );
+        }
+        Some(())
+    }
+
+    fn add_free(&mut self, idx: u32, count: &Num, b: &mut Budget<'_, '_>) -> Option<()> {
+        if *count == ZERO {
+            return Some(());
+        }
+        self.total_free = self.total_free.add(count, b)?;
+        match self.free.binary_search_by_key(&idx, |&(k, _)| k) {
+            Ok(pos) => {
+                self.free[pos].1 = self.free[pos].1.add(count, b)?;
+            }
+            Err(pos) => {
+                b.cells(1)?;
+                self.free.insert(pos, (idx, count.clone()));
+            }
+        }
+        Some(())
+    }
+
+    fn insert(
+        &mut self,
+        src: &Self,
+        copies: &Num,
+        lam_depth_sum: &Num,
+        b: &mut Budget<'_, '_>,
+    ) -> Option<()> {
+        let base = copies.mul(&src.bits, b)?;
+        let lift = lam_depth_sum.mul(&src.total_free, b)?;
+        self.bits = self.bits.add(&base, b)?.add(&lift, b)?;
+        b.spend(src.free.len())?;
+        for (idx, cnt) in &src.free {
+            let scaled = copies.mul(cnt, b)?;
+            self.add_free(*idx, &scaled, b)?;
+        }
+        self.grow_params(src.params.len(), b)?;
+        b.spend(src.params.len())?;
+        for (dst, slot) in self.params.iter_mut().zip(&src.params) {
+            if slot.copies != ZERO {
+                let c = copies.mul(&slot.copies, b)?;
+                let d1 = copies.mul(&slot.lam_depth_sum, b)?;
+                let d2 = lam_depth_sum.mul(&slot.copies, b)?;
+                dst.copies = dst.copies.add(&c, b)?;
+                dst.lam_depth_sum = dst.lam_depth_sum.add(&d1, b)?.add(&d2, b)?;
+            }
+        }
+        Some(())
+    }
+}
+
+fn eval_blc(rule: &Rule, rows: &[BlcRow], b: &mut Budget<'_, '_>) -> Option<BlcRow> {
+    let get = |id: Id| rows.get(id as usize);
+    let mut row;
+    match rule {
+        Rule::Var(v) => {
+            row = BlcRow::new(b.number(u128::from(*v) + 2)?);
+            row.add_free(*v, &ONE, b)?;
+        }
+        Rule::Param(i) => {
+            row = BlcRow::new(ZERO);
+            row.grow_params((*i as usize).checked_add(1)?, b)?;
+            row.params[*i as usize].copies = ONE;
+        }
+        Rule::Lam(body) => {
+            let src = get(*body)?;
+            row = BlcRow::new(Small(2).add(&src.bits, b)?);
+            b.spend(src.free.len())?;
+            for (idx, cnt) in &src.free {
+                if *idx > 0 {
+                    row.add_free(*idx - 1, cnt, b)?;
+                }
+            }
+            row.grow_params(src.params.len(), b)?;
+            b.spend(src.params.len())?;
+            for (dst, slot) in row.params.iter_mut().zip(&src.params) {
+                if slot.copies != ZERO {
+                    dst.copies = slot.copies.clone();
+                    dst.lam_depth_sum = slot.lam_depth_sum.add(&slot.copies, b)?;
+                }
+            }
+        }
+        Rule::App(f, x) | Rule::Rep(_, f, x) => {
+            let count = match rule {
+                Rule::Rep(0, _, _) => return None,
+                Rule::Rep(k, _, _) => b.number(*k)?,
+                _ => ONE,
+            };
+            row = BlcRow::new(Small(2).mul(&count, b)?);
+            row.insert(get(*f)?, &count, &ZERO, b)?;
+            row.insert(get(*x)?, &ONE, &ZERO, b)?;
+        }
+        Rule::Call(body, args) => {
+            let base = get(*body)?;
+            if !base.free.is_empty() {
+                return None;
+            }
+            row = BlcRow::new(base.bits.clone());
+            b.spend(base.params.len())?;
+            for (j, slot) in base.params.iter().enumerate() {
+                if slot.copies != ZERO {
+                    row.insert(get(*args.get(j)?)?, &slot.copies, &slot.lam_depth_sum, b)?;
+                }
+            }
+        }
+    }
+    Some(row)
+}
+
+pub(super) fn blc_bits_with(rules: &[Rule], max_bits: u64, fuel: &mut Fuel) -> Option<BigUint> {
+    if rules.len() > MAX_ROWS || max_bits == 0 {
+        return None;
+    }
+    let mut b = Budget {
+        fuel,
+        bits: max_bits,
+        cells: MAX_CELLS,
+        words: MAX_WORDS,
+    };
+    b.spend(rules.len())?;
+    let mut rows = Vec::with_capacity(rules.len());
+    for r in rules {
+        rows.push(eval_blc(r, &rows, &mut b)?);
+    }
+    let root = rows.pop()?;
+    if !root.params.is_empty() {
+        return None;
+    }
+    Some(root.bits.into_big())
+}
+
+impl Normal {
+    /// Exact unfolded Binary Lambda Calculus (BLC) bit-length computed directly over grammar rules
+    /// without unfolding the normal form.
+    pub fn blc_bits(&self) -> Option<BigUint> {
+        let max_bits = self
+            .nodes
+            .bits()
+            .saturating_add(self.height.bits())
+            .saturating_add(64)
+            .max(65_536);
+        let mut fuel = Fuel::new(4_000_000);
+        blc_bits_with(&self.rules, max_bits, &mut fuel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +491,52 @@ mod tests {
         assert!(run(&[Lam(0)], 64).is_none());
         assert!(run(&[Var(0), Rep(0, 0, 0)], 64).is_none());
         assert!(run(&[Param(1), Call(0, Box::new([]))], 64).is_none());
+    }
+
+    #[test]
+    fn blc_bits_matches_unfolded_and_nested_calls() {
+        use crate::{grammar::Budget as GrammarBudget, Engine, Limits, Status};
+        use limb_codec::{blc, lid};
+
+        // Nested call capturing free Var(0) under multiple lambda depths:
+        // r7 = λx. (x (λa. x a)) (λb. (x (λa. x a)) b) -> exact BLC length = 38 bits.
+        let rules = [
+            Param(0),
+            Var(0),
+            App(0, 1),
+            Lam(2),
+            App(0, 3),
+            Call(4, Box::new([4])),
+            Call(5, Box::new([1])),
+            Lam(6),
+        ];
+        let mut fuel = Fuel::new(100_000);
+        assert_eq!(blc_bits_with(&rules, 64, &mut fuel), Some(38u32.into()));
+
+        // Differential check against exact unfolded BLC string length on 0..512.
+        let mut engine = Engine::default();
+        let mut tree = Vec::new();
+        let mut out = Vec::new();
+        let limits = Limits {
+            context: 0,
+            steps: 2048,
+            nodes: 8192,
+        };
+        for n in 0..512u64 {
+            lid::decode(n, 0, &mut tree).unwrap();
+            let (status, _) = engine.normalize_tree(&tree, limits, &mut out).unwrap();
+            if status != Status::Normal {
+                continue;
+            }
+            let expected = blc::format_blc(&out).unwrap().len();
+            let normal = engine
+                .normalize_compact_tree(&tree, 0, GrammarBudget::default())
+                .unwrap();
+            assert_eq!(
+                normal.blc_bits(),
+                Some(BigUint::from(expected)),
+                "BLC bits mismatch at LID {n}"
+            );
+        }
     }
 }

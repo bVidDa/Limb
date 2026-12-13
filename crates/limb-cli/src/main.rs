@@ -2,6 +2,7 @@
 //! census scanning, Lean 4 certificate synthesis, inverse indexing, and benchmarking.
 
 mod bench;
+mod cmd_ait;
 mod cmd_classes;
 mod cmd_prove;
 
@@ -375,6 +376,7 @@ fn run() -> Result<(), String> {
         Some("census") => cmd_census(&args[1..]),
         Some("prove") => cmd_prove::cmd_prove(&args[1..]),
         Some("classes") => cmd_classes::cmd_classes(&args[1..]),
+        Some("ait") => cmd_ait::cmd_ait(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("bench") => cmd_bench(&args[1..]),
         Some("-h" | "--help" | "help") | None => {

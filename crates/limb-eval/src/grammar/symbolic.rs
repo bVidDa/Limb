@@ -3,6 +3,7 @@
 //! Never uses η-conversion; unrecognized operations yield to the general evaluator.
 
 use super::{nat::Nat, Budget, Engine, Id, Rank, Term};
+use crate::Node;
 use num_bigint::BigUint;
 use std::{rc::Rc, sync::Arc};
 use Term::*;
@@ -16,6 +17,8 @@ pub struct Template {
     binders: u64,
     height: u64,
     deepest: u64,
+    blc_base: u64,
+    hole_lam_depth_sum: u64,
     seed: Option<u64>,
 }
 
@@ -79,6 +82,8 @@ impl Template {
             binders: 0,
             height: 0,
             deepest: 0,
+            blc_base: 0,
+            hole_lam_depth_sum: 0,
             seed,
         };
         let mut stack = vec![(id, 0u32, 0u64, None::<usize>)];
@@ -100,12 +105,16 @@ impl Template {
                     if j == local {
                         t.holes += 1;
                         t.deepest = t.deepest.max(d);
+                        t.hole_lam_depth_sum += u64::from(local);
+                    } else {
+                        t.blc_base += u64::from(j) + 2;
                     }
                     t.nodes += 1;
                     t.tape.push(j + 2);
                 }
                 Lam(b) => {
                     t.binders += 1;
+                    t.blc_base += 2;
                     t.tape.push(0);
                     stack.push((b, local + 1, d + 1, None));
                 }
@@ -114,6 +123,7 @@ impl Template {
                         return None;
                     }
                     t.nodes += 1;
+                    t.blc_base += 2;
                     t.tape.push(1);
                     stack.push((x, local, d + 1, Some(i)));
                     stack.push((f, local, d + 1, None));
@@ -254,6 +264,77 @@ impl Symbol {
             Self::Iterate(g, _) => n * g.deepest + (1 + g.height - g.deepest),
         })
     }
+
+    /// Exact unfolded Binary Lambda Calculus (BLC) bit-length of this symbolic normal form,
+    /// bounded to `max_bits` binary digits (returns `None` on astronomical towers exceeding `max_bits`).
+    pub fn blc_bits_bounded(&self, max_bits: u64) -> Option<BigUint> {
+        if max_bits == 0 {
+            return None;
+        }
+        match self {
+            Self::Church(n) => {
+                let k = n.value(max_bits)?;
+                let bits = k * 5u8 + 6u8;
+                (bits.bits() <= max_bits).then_some(bits)
+            }
+            Self::Iterate(g, n) => {
+                let h = u64::from(g.holes);
+                if h == 1 {
+                    let k = n.value(max_bits)?;
+                    let step = g.blc_base.checked_add(g.hole_lam_depth_sum)?;
+                    let bits = k * step + 4u8;
+                    return (bits.bits() <= max_bits).then_some(bits);
+                }
+                let k = n.small()?;
+                if k == 0 {
+                    return Some(BigUint::from(4u8));
+                }
+                let h_km1 = bounded_pow(h, k - 1, max_bits)?;
+                let h_k = &h_km1 * h;
+                if h_k.bits() > max_bits {
+                    return None;
+                }
+                let geom = (&h_k - 1u8) / (h - 1);
+                let mut bits = BigUint::from(2u8) + (&h_k << 1usize) + geom * g.blc_base;
+                if g.hole_lam_depth_sum > 0 {
+                    bits += &h_km1 * BigUint::from(k) * g.hole_lam_depth_sum;
+                }
+                (bits.bits() <= max_bits).then_some(bits)
+            }
+        }
+    }
+
+    /// Exact unfolded Binary Lambda Calculus (BLC) bit-length (up to `2^20` binary digits).
+    pub fn blc_bits(&self) -> Option<BigUint> {
+        self.blc_bits_bounded(1 << 20)
+    }
+}
+
+fn bounded_pow(base: u64, mut exp: u64, max_bits: u64) -> Option<BigUint> {
+    let mut out = BigUint::from(1u8);
+    let mut cur = BigUint::from(base);
+    while exp != 0 {
+        if exp & 1 == 1 {
+            if out.bits() + cur.bits() > max_bits + 1 {
+                return None;
+            }
+            out *= &cur;
+            if out.bits() > max_bits {
+                return None;
+            }
+        }
+        exp >>= 1;
+        if exp != 0 {
+            if cur.bits().saturating_mul(2) > max_bits + 1 {
+                return None;
+            }
+            cur = &cur * &cur;
+            if cur.bits() > max_bits {
+                return None;
+            }
+        }
+    }
+    Some(out)
 }
 
 fn literal(ts: &[Term], mut id: Id) -> Option<u64> {
@@ -510,6 +591,29 @@ impl Engine {
         self.prepare_symbol(n, budget)?.1
     }
 
+    /// Analyze a closed preorder `Node` slice into a symbolic Church numeral or iteration tower
+    /// directly without LID encoding.
+    pub fn symbolic_tree(&mut self, tree: &[Node], budget: Budget) -> Option<(Symbol, usize)> {
+        if budget.work == 0 || budget.bits == 0 {
+            return None;
+        }
+        let graph = self.graph.get_or_insert_with(Box::default);
+        let cap = budget.work.min(CAP);
+        let root = graph.prepare(tree, 0, cap)?;
+        let mut ev = Eval {
+            ts: graph.terms(),
+            left: cap.checked_sub(graph.spent())?,
+            probing: false,
+            parameter: false,
+        };
+        let symbol = ev.eval(root, &Rc::default(), 0).and_then(|v| ev.finish(v));
+        let spent = cap - ev.left;
+        if graph.large() {
+            self.graph = None;
+        }
+        symbol.map(|s| (s, spent))
+    }
+
     pub(super) fn prepare_symbol(
         &mut self,
         n: &Rank,
@@ -547,5 +651,37 @@ mod tests {
         assert_eq!(sym.count().modulo(7), Some(2));
         assert_eq!(sym.variable_mod(0, 7), Some(2));
         assert_eq!(sym.variable_mod(1, 7), Some(1));
+        assert_eq!(sym.blc_bits(), None);
+    }
+
+    #[test]
+    fn symbolic_blc_bits_church_3_pow_27_and_iterators() {
+        use limb_codec::blc;
+
+        // BBλ(35) witness: (λa. a a a) 3 = 3^27 = 7,625,597,484,987 -> 5 * 3^27 + 6 bits.
+        let bb35_blc = "01000101101010000001110011100111010";
+        assert_eq!(bb35_blc.len(), 35);
+        let tree = blc::parse_blc(bb35_blc).unwrap();
+        let mut engine = Engine::default();
+        let (sym, _) = engine.symbolic_tree(&tree, Budget::default()).unwrap();
+        assert_eq!(sym.blc_bits(), Some(BigUint::from(38_127_987_424_941u64)));
+
+        // Branching iterator: 2 (λx. x (x 2)) = B(2) -> exact 70 bits.
+        // 2 = 0000011100111010 (16 bits), (λx. x (x 2)) = 00 01 10 01 10 <2> (26 bits)
+        let b2_blc = "01000001110011101000011001100000011100111010";
+        let b2_tree = blc::parse_blc(b2_blc).unwrap();
+        let (b2_sym, _) = engine.symbolic_tree(&b2_tree, Budget::default()).unwrap();
+        let (_, _, nf) = engine
+            .normalize_blc(
+                b2_blc,
+                crate::Limits {
+                    context: 0,
+                    steps: 1000,
+                    nodes: 4096,
+                },
+            )
+            .unwrap();
+        assert_eq!(b2_sym.blc_bits(), Some(BigUint::from(nf.len())));
+        assert_eq!(nf.len(), 70);
     }
 }
