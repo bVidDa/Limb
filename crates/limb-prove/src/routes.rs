@@ -8,7 +8,7 @@
 //! `<H|R> <lid> <k> <r_0 ... r_{k-1}> [p<bits> q<zeros>] <r_k ... r_{m-1}>`.
 
 use crate::cert::DivergenceCert;
-use crate::tables::Table;
+use crate::tables::{Table, DEFAULT_TABLE_ORDER};
 use crate::trap::ProofKind;
 use limb_codec::{lid, Node as CodecNode, APP};
 use std::cmp::Reverse;
@@ -16,6 +16,9 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 type Id = usize;
 const MAX_BINDER_RUN: u64 = 4096;
+const BEST_FIRST_TABLE_FUEL: u32 = 2000;
+const BEST_FIRST_TABLE_MAX_SIZE: usize = 256;
+const BEST_FIRST_TABLE_MAX_LAM_DEPTH: usize = 24;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Term {
@@ -107,6 +110,7 @@ pub struct RouteArena {
     ids: HashMap<Term, Id>,
     size: Vec<usize>,
     width: Vec<usize>,
+    lam_depth: Vec<usize>,
     beta: Vec<bool>,
     memo: Vec<Vec<u32>>,
     big_memo: HashMap<(Id, usize, u32), bool>,
@@ -117,16 +121,18 @@ impl RouteArena {
         if let Some(&v) = self.ids.get(&t) {
             return v;
         }
-        let (size, width, beta) = match t {
-            Var(v) => (1, v + 1, false),
+        let (size, width, lam_depth, beta) = match t {
+            Var(v) => (1, v + 1, 0, false),
             Lam(x) => (
                 self.size[x].saturating_add(1),
                 self.width[x].saturating_sub(1),
+                self.lam_depth[x].saturating_add(1),
                 self.beta[x],
             ),
             App(x, y) => (
                 self.size[x].saturating_add(self.size[y]).saturating_add(1),
                 self.width[x].max(self.width[y]),
+                self.lam_depth[x].max(self.lam_depth[y]),
                 self.beta[x] || self.beta[y] || matches!(self.terms[x], Lam(_)),
             ),
         };
@@ -135,6 +141,7 @@ impl RouteArena {
         self.ids.insert(t, v);
         self.size.push(size);
         self.width.push(width);
+        self.lam_depth.push(lam_depth);
         self.beta.push(beta);
         self.memo.push(Vec::new());
         v
@@ -592,17 +599,38 @@ impl RouteArena {
                     cycle_paths,
                 }));
             }
-            if i > 0 {
-                for (j, tab) in tables.iter().enumerate() {
-                    env.clear();
-                    if self.marked(u, &mut env, 1, j, tab, &mut 6000) {
-                        paths.reverse();
-                        return Some(RouteOutcome::Table(DivergenceCert {
-                            lid,
-                            rounds: 0,
-                            kind: ProofKind::Table(j),
-                            paths,
-                        }));
+            if i > 0
+                && !tables.is_empty()
+                && self.size[u] <= BEST_FIRST_TABLE_MAX_SIZE
+                && self.lam_depth[u] <= BEST_FIRST_TABLE_MAX_LAM_DEPTH
+            {
+                if tables.len() == DEFAULT_TABLE_ORDER.len() {
+                    for &j in DEFAULT_TABLE_ORDER {
+                        env.clear();
+                        let mut fuel = BEST_FIRST_TABLE_FUEL;
+                        if self.marked(u, &mut env, 1, j, &tables[j], &mut fuel) {
+                            paths.reverse();
+                            return Some(RouteOutcome::Table(DivergenceCert {
+                                lid,
+                                rounds: 0,
+                                kind: ProofKind::Table(j),
+                                paths,
+                            }));
+                        }
+                    }
+                } else {
+                    for (j, tab) in tables.iter().enumerate() {
+                        env.clear();
+                        let mut fuel = BEST_FIRST_TABLE_FUEL;
+                        if self.marked(u, &mut env, 1, j, tab, &mut fuel) {
+                            paths.reverse();
+                            return Some(RouteOutcome::Table(DivergenceCert {
+                                lid,
+                                rounds: 0,
+                                kind: ProofKind::Table(j),
+                                paths,
+                            }));
+                        }
                     }
                 }
             }
@@ -685,6 +713,22 @@ impl RouteArena {
                 .map(RouteOutcome::Route),
         }
     }
+    /// Run a sequence of `(RouteMode, limit, cap)` strategies on a previously loaded term `root`
+    /// reusing this single [`RouteArena`] (sharing hash-consed terms and closed-subterm mark caches).
+    pub fn find_chain(
+        &mut self,
+        lid: u64,
+        root: Id,
+        steps: &[(RouteMode, usize, usize)],
+        tables: &[Table],
+    ) -> Option<RouteOutcome> {
+        for &(mode, limit, cap) in steps {
+            if let Some(out) = self.find(lid, root, mode, limit, cap, tables) {
+                return Some(out);
+            }
+        }
+        None
+    }
 }
 
 /// Search for a Lean-verifiable `H`/`R` route (or `C` table witness in [`RouteMode::BestFirst`])
@@ -699,6 +743,18 @@ pub fn search_route(
     let mut arena = RouteArena::default();
     let root = arena.load_lid(lid)?;
     arena.find(lid, root, mode, limit, cap, tables)
+}
+
+/// Run a chain of `(RouteMode, limit, cap)` strategies for closed rank `lid` using a single
+/// shared [`RouteArena`], avoiding repeated LID decoding and arena allocations.
+pub fn find_fast_chain(
+    lid: u64,
+    steps: &[(RouteMode, usize, usize)],
+    tables: &[Table],
+) -> Option<RouteOutcome> {
+    let mut arena = RouteArena::default();
+    let root = arena.load_lid(lid)?;
+    arena.find_chain(lid, root, steps, tables)
 }
 
 #[cfg(test)]
