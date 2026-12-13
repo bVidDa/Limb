@@ -1,7 +1,12 @@
 param(
     [string]$CertFile = "",
     [int]$Limit = 1000000,
-    [int]$Expected = 0
+    [int]$Expected = 0,
+    [string]$LinksFile = "",
+    [int]$LinksExpected = 0,
+    [string]$RoutesFile = "",
+    [int]$RoutesExpected = 0,
+    [switch]$Theory
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,6 +17,18 @@ $leanc = Join-Path $LeanBin "leanc.exe"
 $OutDir = Join-Path $Root "target\lean"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
+$Modules = @(
+    "Trap",
+    "Confluence",
+    "Verify",
+    "Omega",
+    "Links",
+    "Recurrence",
+    "Height",
+    "Routes",
+    "Audit"
+)
+
 $prevPath = $env:PATH
 $prevLeanPath = $env:LEAN_PATH
 Push-Location $Root
@@ -19,21 +36,41 @@ try {
     $env:PATH = "$LeanBin;$env:PATH"
     $env:LEAN_PATH = $OutDir
 
-    Write-Host "==> Compiling Lean 4 trust kernel (Trap, Confluence, Verify, Audit)" -ForegroundColor Cyan
-    foreach ($mod in @("Trap", "Confluence", "Verify", "Audit")) {
+    Write-Host "==> Compiling Lean 4 trust kernel ($($Modules -join ', '))" -ForegroundColor Cyan
+    $cFiles = @()
+    foreach ($mod in $Modules) {
         & $lean -R lean -o "$OutDir\$mod.olean" -c "$OutDir\$mod.c" "lean\$mod.lean"
         if ($LASTEXITCODE -ne 0) { throw "Lean compilation failed on $mod.lean" }
+        $cFiles += "$OutDir\$mod.c"
     }
 
     Write-Host "==> Linking native Lean 4 verifier (target\lean\limb_verify.exe)" -ForegroundColor Cyan
-    & $leanc -O2 -o "$OutDir\limb_verify.exe" `
-        "$OutDir\Trap.c" "$OutDir\Confluence.c" "$OutDir\Verify.c" "$OutDir\Audit.c"
+    & $leanc -O2 -o "$OutDir\limb_verify.exe" @cFiles
     if ($LASTEXITCODE -ne 0) { throw "leanc linking failed" }
 
     if ($CertFile) {
         Write-Host "==> Verifying certificate file: $CertFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" $CertFile $Limit $Expected
+        & "$OutDir\limb_verify.exe" certs $CertFile $Limit $Expected
         if ($LASTEXITCODE -ne 0) { throw "Lean certificate verification failed" }
+    }
+    if ($LinksFile) {
+        Write-Host "==> Verifying links file: $LinksFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" links $LinksFile $LinksExpected $Limit
+        if ($LASTEXITCODE -ne 0) { throw "Lean links verification failed" }
+    }
+    if ($RoutesFile) {
+        Write-Host "==> Verifying routes file: $RoutesFile" -ForegroundColor Cyan
+        if ($RoutesExpected -gt 0) {
+            & "$OutDir\limb_verify.exe" routes $RoutesFile $Limit $RoutesExpected
+        } else {
+            & "$OutDir\limb_verify.exe" routes $RoutesFile $Limit
+        }
+        if ($LASTEXITCODE -ne 0) { throw "Lean routes verification failed" }
+    }
+    if ($Theory) {
+        Write-Host "==> Verifying Lean 4 engine-theory suite (lean\Theory\*)" -ForegroundColor Cyan
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "verify_lean_theory.ps1")
+        if ($LASTEXITCODE -ne 0) { throw "Lean theory suite verification failed" }
     }
     Write-Host "LEAN VERIFICATION PASSED." -ForegroundColor Green
 } finally {

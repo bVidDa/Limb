@@ -2,28 +2,28 @@
 //! census scanning, Lean 4 certificate synthesis, inverse indexing, and benchmarking.
 
 mod bench;
+mod cmd_classes;
+mod cmd_prove;
 
 use limb_codec::{blc, lid, Limits, Rank, Status};
 use limb_eval::{batch, grammar::Budget, Engine};
 use limb_index::{best_expansion, synthesis, InverseIndex};
-use limb_prove::cert::{prove_normal, CertBatch};
-use limb_prove::trap::{prove_divergence, ProofKind};
 use num_bigint::BigUint;
 use std::env;
-use std::fs;
 use std::process;
 use std::time::Instant;
 
 fn usage() -> &'static str {
-    "limb v0.1.0 — Exact bijective lambda-calculus engine\n\
+    "limb v0.2.0 — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
-       limb eval   (--blc <bits> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
-       limb codec  (--to-lid <bits> | --to-blc <rank>) [--context D]\n\
-       limb census <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove  (--lid <u64> | --census <limit> --out <file>) [--rounds K] [--nodes N]\n\
-       limb index  (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
-       limb bench  (--corpus <path> [trials] | --census [len] | --index)\n"
+       limb eval    (--blc <bits> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
+       limb codec   (--to-lid <bits> | --to-blc <rank>) [--context D]\n\
+       limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
+       limb prove   (--lid <u64> | --census <limit> --out <certs> [--links <file>] [--routes <file>] [--signs <bin>] [--late <file>]) [--rounds K] [--width W]\n\
+       limb classes (build --limit N --signs <bin> --out <dir> | audit <dir> | query <dir> <lid|--equiv|--range|--stats>)\n\
+       limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
+       limb bench   (--corpus <path> [trials] | --census [len] | --index)\n"
 }
 
 fn parse_rank(s: &str) -> Result<Rank, String> {
@@ -296,136 +296,6 @@ fn cmd_census(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_prove(args: &[String]) -> Result<(), String> {
-    let mut single: Option<u64> = None;
-    let mut census_limit: Option<usize> = None;
-    let mut out_path: Option<&str> = None;
-    let mut rounds = 4usize;
-    let mut max_nodes = 16_384usize;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--lid" => {
-                i += 1;
-                single = Some(
-                    args.get(i)
-                        .ok_or("missing --lid")?
-                        .parse()
-                        .map_err(|_| "invalid --lid")?,
-                );
-            }
-            "--census" => {
-                i += 1;
-                census_limit = Some(
-                    args.get(i)
-                        .ok_or("missing --census")?
-                        .parse()
-                        .map_err(|_| "invalid --census")?,
-                );
-            }
-            "--out" => {
-                i += 1;
-                out_path = Some(args.get(i).ok_or("missing --out")?);
-            }
-            "--rounds" => {
-                i += 1;
-                rounds = args
-                    .get(i)
-                    .ok_or("missing --rounds")?
-                    .parse()
-                    .map_err(|_| "invalid --rounds")?;
-            }
-            "--nodes" => {
-                i += 1;
-                max_nodes = args
-                    .get(i)
-                    .ok_or("missing --nodes")?
-                    .parse()
-                    .map_err(|_| "invalid --nodes")?;
-            }
-            other => return Err(format!("unknown prove flag: {other}")),
-        }
-        i += 1;
-    }
-
-    if let Some(lid) = single {
-        if let Some(div) = prove_divergence(lid, rounds, 8, max_nodes) {
-            let kind = match div.kind {
-                ProofKind::Table(idx) => format!("table:{idx}"),
-                ProofKind::Periodic(p) => format!("periodic:{p}"),
-            };
-            println!(
-                "status=Divergent lid={lid} rounds={} proof={kind} paths={:?}",
-                div.rounds, div.paths
-            );
-            let mut batch = CertBatch::default();
-            batch.divergences.push(div);
-            if let Some(cert) = batch.format_lean() {
-                print!("{cert}");
-            }
-        } else if let Some(norm) = prove_normal(lid, 4096, max_nodes) {
-            println!(
-                "status=Normal lid={lid} target={:?} steps={}",
-                norm.target,
-                norm.paths.len()
-            );
-            let mut batch = CertBatch::default();
-            batch.normals.push(norm);
-            if let Some(cert) = batch.format_lean() {
-                print!("{cert}");
-            }
-        } else {
-            println!("status=Unknown lid={lid}");
-        }
-        return Ok(());
-    }
-
-    let limit =
-        census_limit.ok_or("prove requires --lid <u64> or --census <limit> --out <file>")?;
-    let out = out_path.ok_or("--census requires --out <file>")?;
-    let t0 = Instant::now();
-    let scan = batch::scan(
-        0,
-        limit,
-        Limits {
-            context: 0,
-            steps: 256,
-            nodes: 4096,
-        },
-        true,
-    )
-    .ok_or("scan failed")?;
-    let mut cert_batch = CertBatch::default();
-    let mut unproved = 0usize;
-    for (lid, _) in &scan.exceptions {
-        if let Some(div) = prove_divergence(*lid, rounds, 8, max_nodes) {
-            cert_batch.divergences.push(div);
-        } else if let Some(norm) = prove_normal(*lid, 4096, max_nodes) {
-            cert_batch.normals.push(norm);
-        } else {
-            unproved += 1;
-        }
-    }
-    let text = cert_batch
-        .format_lean()
-        .ok_or("failed to format Lean certificates")?;
-    if let Some(parent) = std::path::Path::new(out).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
-        }
-    }
-    fs::write(out, &text).map_err(|e| format!("write failed: {e}"))?;
-    println!(
-        "proved={} divergence={} normal={} unproved={} time={:.3}s out={out}",
-        cert_batch.total(),
-        cert_batch.divergences.len(),
-        cert_batch.normals.len(),
-        unproved,
-        t0.elapsed().as_secs_f64()
-    );
-    Ok(())
-}
-
 fn cmd_index(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("inverse") => {
@@ -503,7 +373,8 @@ fn run() -> Result<(), String> {
         Some("eval") => cmd_eval(&args[1..]),
         Some("codec") => cmd_codec(&args[1..]),
         Some("census") => cmd_census(&args[1..]),
-        Some("prove") => cmd_prove(&args[1..]),
+        Some("prove") => cmd_prove::cmd_prove(&args[1..]),
+        Some("classes") => cmd_classes::cmd_classes(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
         Some("bench") => cmd_bench(&args[1..]),
         Some("-h" | "--help" | "help") | None => {

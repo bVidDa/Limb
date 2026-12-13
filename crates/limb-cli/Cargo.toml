@@ -16,3 +16,4 @@ limb-eval.workspace = true
 limb-prove.workspace = true
 limb-index.workspace = true
 num-bigint.workspace = true
+rayon.workspace = true
