@@ -26,7 +26,7 @@ def readTerm : Nat → Nat → Nat → Bool → Nat → Option (Term × Nat)
     let (extra, choice, rest) ← if run == 8 then do
       let (b, s, head) ← gamma 8 (n + 1)
       let extra := b + s - 1
-      guard (extra ≤ 120)
+      guard (extra ≤ 254)
       let depth := d + extra
       let x := if more then head % (depth + 1) else min head depth
       let q := if more then head / (depth + 1) else head - x
@@ -329,6 +329,8 @@ theorem periodic735273 : ∃ t, decode 735273 = some t ∧ ¬ HasNormalForm t :=
 #guard verifyNormal 21185 (some 0) [[]] = true
 #guard verifyNormal 21185 (some 1) [[]] = false
 #guard verifyNormal 441 none [[]] = false
+#guard (decode 397160083).isSome
+#guard (decode 400134825).isSome
 
 def parseRows : List String → Option (List Row)
   | [] => some []
@@ -481,12 +483,18 @@ theorem verified (h : verifyTable n k p paths = true) :
 
 end Batch
 
-def audit (text : String) (limit := 1000000) (expected := 0) : IO Unit := do
+def openStream (path : String) : IO IO.FS.Stream :=
+  if path == "-" then IO.getStdin
+  else IO.FS.Stream.ofHandle <$> IO.FS.Handle.mk path .read
+
+def audit (stream : IO.FS.Stream) (limit := 1000000) (expected := 0) : IO Unit := do
   let mut tables : Array Batch.Table := #[]
   let mut lower := 0
   let mut count := 0
   let mut normals := 0
-  for line in text.splitOn "\n" do
+  repeat
+    let line ← stream.getLine
+    if line.isEmpty then break
     match line.trimAscii.toString.splitOn " " with
     | [""] => continue
     | "T" :: data =>
@@ -528,9 +536,12 @@ end Limb.Verify
 
 def verifyMain (args : List String) : IO Unit := do
   match args with
-  | [path] => Limb.Verify.audit (← IO.FS.readFile path)
+  | [path] => Limb.Verify.audit (← Limb.Verify.openStream path)
+  | [path, bound] =>
+    let some limit := bound.toNat? | throw (IO.userError bound)
+    Limb.Verify.audit (← Limb.Verify.openStream path) limit
   | [path, bound, total] =>
     let some limit := bound.toNat? | throw (IO.userError bound)
     let some expected := total.toNat? | throw (IO.userError total)
-    Limb.Verify.audit (← IO.FS.readFile path) limit expected
-  | _ => throw (IO.userError "Usage: limb_verify <cert-file> [limit expected]")
+    Limb.Verify.audit (← Limb.Verify.openStream path) limit expected
+  | _ => throw (IO.userError "Usage: limb_verify [certs] <cert-file|-> [limit [expected]]")
