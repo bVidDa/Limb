@@ -132,6 +132,7 @@ dependencies = [
  "limb-prove",
  "num-bigint",
  "pyo3",
+ "rayon",
 ]
 
 [[package]]
