@@ -9,6 +9,7 @@
 //! Parallelizes via Rayon on native targets and falls back seamlessly to sequential on `wasm32`.
 
 use crate::fast::{Plan, Scratch, TableProof};
+use crate::signs::{SignState, TriSigns};
 use limb_codec::{edges, lid, Limits, Node, Rank, Status, APP};
 use limb_eval::{batch, Engine};
 #[cfg(not(target_arch = "wasm32"))]
@@ -137,22 +138,30 @@ struct Worker {
 }
 
 impl Worker {
-    /// Closed terms only, targeting strictly earlier LIDs covered by `signs`.
+    /// Closed terms only, targeting strictly earlier resolved LIDs covered by `signs`.
     /// Records the exact 1-step compressed-binder beta path verifiable by `Links.lean`.
-    fn known(&mut self, n: u64, signs: &[u8]) -> Option<Outcome> {
-        if signs.is_empty() {
+    /// Never links through an open (`SignState::Open`) or out-of-prefix LID.
+    fn known(&mut self, n: u64, signs: &TriSigns) -> Option<Outcome> {
+        if signs.limit() == 0 {
             return None;
         }
         let Rank::Small(target) = self.engine.step(&Rank::Small(n), 0)?? else {
             return None;
         };
-        let byte = *signs.get(usize::try_from(target / 8).ok()?)?;
+        if target >= n {
+            return None;
+        }
+        let negative = match signs.state(target)? {
+            SignState::Negative => true,
+            SignState::Positive => false,
+            SignState::Open => return None,
+        };
         lid::decode(n, 0, &mut self.tree)?;
         let path = first_redex_path(&self.tree)?;
         Some(Outcome::Link {
             target,
             path,
-            negative: byte & (1 << (target % 8)) != 0,
+            negative,
         })
     }
 
@@ -162,7 +171,7 @@ impl Worker {
         cause: Status,
         config: &QueueConfig,
         plan: &Plan<'_>,
-        signs: &[u8],
+        signs: &TriSigns,
     ) -> Outcome {
         if let Some(link) = self.known(n, signs) {
             return link;
@@ -196,12 +205,25 @@ impl Worker {
 pub struct Queue<'a> {
     pub plan: Plan<'a>,
     pub config: QueueConfig,
-    pub signs: Vec<u8>,
+    pub signs: TriSigns,
 }
 
 impl<'a> Queue<'a> {
-    /// Construct a queue with a caller-provided search [`Plan`], [`QueueConfig`], and `signs`.
-    pub fn new(mut plan: Plan<'a>, config: QueueConfig, signs: Vec<u8>) -> Self {
+    /// Construct a queue with a caller-provided search [`Plan`], [`QueueConfig`], and 1-bit `signs`.
+    pub fn new(plan: Plan<'a>, config: QueueConfig, signs: Vec<u8>) -> Self {
+        let limit = (signs.len() as u64).saturating_mul(8);
+        Self::with_tri_signs(plan, config, TriSigns::from_known_signs(limit, signs))
+    }
+
+    /// Construct a queue over the embedded 461-table catalog using [`crate::tables::DEFAULT_TABLE_ORDER`]
+    /// and a 1-bit closed `signs` prefix.
+    pub fn with_default_plan(config: QueueConfig, signs: Vec<u8>) -> Queue<'static> {
+        let limit = (signs.len() as u64).saturating_mul(8);
+        Self::with_default_plan_tri(config, TriSigns::from_known_signs(limit, signs))
+    }
+
+    /// Construct a queue with a caller-provided search [`Plan`], [`QueueConfig`], and 3-state [`TriSigns`].
+    pub fn with_tri_signs(mut plan: Plan<'a>, config: QueueConfig, signs: TriSigns) -> Self {
         plan.priority = config.priority;
         Self {
             plan,
@@ -210,8 +232,9 @@ impl<'a> Queue<'a> {
         }
     }
 
-    /// Construct a queue over the embedded 461-table catalog using [`crate::tables::DEFAULT_TABLE_ORDER`].
-    pub fn with_default_plan(config: QueueConfig, signs: Vec<u8>) -> Queue<'static> {
+    /// Construct a queue over the embedded 461-table catalog using [`crate::tables::DEFAULT_TABLE_ORDER`]
+    /// and a 3-state [`TriSigns`] prefix.
+    pub fn with_default_plan_tri(config: QueueConfig, signs: TriSigns) -> Queue<'static> {
         let mut plan = Plan::catalog_default(config.rounds, config.width);
         plan.priority = config.priority;
         Queue {
@@ -269,10 +292,10 @@ impl<'a> Queue<'a> {
 
     /// Scan and classify the closed LID interval `[start, end)`.
     ///
-    /// Enforces the frozen `signs` contract: returns `None` if `start > end`,
-    /// `self.config.limits.context != 0`, or `(self.signs.len() as u64) > start / 8`.
+    /// Enforces the sound prefix guard: returns `None` if `start > end`,
+    /// `self.config.limits.context != 0`, or `self.signs.limit() > start`.
     pub fn process_range(&self, start: u64, end: u64) -> Option<ChunkResult> {
-        if start > end || self.config.limits.context != 0 || (self.signs.len() as u64) > start / 8 {
+        if start > end || self.config.limits.context != 0 || self.signs.limit() > start {
             return None;
         }
         let total_len = usize::try_from(end - start).ok()?;
@@ -336,9 +359,11 @@ mod tests {
     fn links_recovery_and_signs_invariant() {
         let signs = pack_signs(512, &[441]);
         assert_eq!(signs.len(), 64);
+        let tri = TriSigns::from_known_signs(512, signs.clone());
+        let empty = TriSigns::new();
         let mut w = Worker::default();
         assert!(matches!(
-            w.known(5293, &signs),
+            w.known(5293, &tri),
             Some(Outcome::Link {
                 target: 441,
                 ref path,
@@ -346,20 +371,20 @@ mod tests {
             }) if path == "r"
         ));
         assert!(matches!(
-            w.known(8, &signs),
+            w.known(8, &tri),
             Some(Outcome::Link {
                 target: 0,
                 ref path,
                 negative: false
             }) if path == "r"
         ));
-        assert!(w.known(5293, &[]).is_none());
-        assert!(w.known(0, &signs).is_none());
+        assert!(w.known(5293, &empty).is_none());
+        assert!(w.known(0, &tri).is_none());
 
-        // Enforce frozen invariant: signs.len() as u64 <= start / 8.
+        // Enforce sound prefix invariant: signs.limit() <= start.
         let q_bad = Queue::with_default_plan(QueueConfig::default(), signs.clone());
-        assert!(q_bad.process_range(504, 600).is_none()); // 64 > 504 / 8 = 63
-        assert!(q_bad.process_range(512, 600).is_some()); // 64 <= 512 / 8 = 64
+        assert!(q_bad.process_range(504, 600).is_none()); // 512 > 504
+        assert!(q_bad.process_range(512, 600).is_some()); // 512 <= 512
 
         // Empty-table queue recovers normal form & detects periodic dev.
         let config = QueueConfig {
@@ -387,6 +412,57 @@ mod tests {
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn tri_signs_skips_open_targets_while_linking_resolved() {
+        // Prefix [0, 512) with 441 marked Open, 0 resolved Positive, and 500 resolved Negative.
+        let mut tri = TriSigns::new();
+        tri.extend_chunk(0, 512, &[441], &[441]);
+        assert_eq!(tri.state(0), Some(SignState::Positive));
+        assert_eq!(tri.state(441), Some(SignState::Open));
+
+        let mut w = Worker::default();
+        // 5293 steps to 441 in 1 step, which is Open -> MUST NOT link!
+        assert!(w.known(5293, &tri).is_none());
+        // 8 steps to 0 in 1 step, which is resolved Positive -> links cleanly!
+        assert!(matches!(
+            w.known(8, &tri),
+            Some(Outcome::Link {
+                target: 0,
+                ref path,
+                negative: false
+            }) if path == "r"
+        ));
+
+        // End-to-end via Queue: 5293 falls through link to certificate, while 8 links to 0.
+        let q = Queue::with_default_plan_tri(QueueConfig::default(), tri.clone());
+        assert!(q.process_range(511, 600).is_none());
+        let (outcomes, _) = q.process_exceptions(&[(8, Status::Steps), (5293, Status::Cycle)]);
+        assert!(matches!(
+            outcomes[0],
+            Outcome::Link {
+                target: 0,
+                negative: false,
+                ..
+            }
+        ));
+        assert!(matches!(outcomes[1], Outcome::Certificate(_)));
+
+        // Mark 441 resolved Negative in a fresh prefix -> 5293 links negatively as expected.
+        let mut closed = TriSigns::new();
+        closed.extend_chunk(0, 512, &[441], &[]);
+        let q_closed = Queue::with_default_plan_tri(QueueConfig::default(), closed);
+        let (outcomes2, _) =
+            q_closed.process_exceptions(&[(8, Status::Steps), (5293, Status::Cycle)]);
+        assert!(matches!(
+            outcomes2[1],
+            Outcome::Link {
+                target: 441,
+                negative: true,
+                ..
+            }
+        ));
     }
 
     #[test]
