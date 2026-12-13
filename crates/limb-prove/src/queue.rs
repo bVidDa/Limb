@@ -37,7 +37,7 @@ impl Default for QueueConfig {
         Self {
             limits: Limits {
                 context: 0,
-                steps: 64,
+                steps: 48,
                 nodes: 4096,
             },
             rounds: 3,
@@ -104,11 +104,7 @@ pub fn pack_signs(limit: u64, divergent_lids: &[u64]) -> Vec<u8> {
     signs
 }
 
-/// Return the compressed-binder path (`"r"` for root, or `"[01]+"`) to the
-/// leftmost-outermost beta-redex in `tree`, matching `edges::positions` and `Links.lean`
-/// without allocating all redex positions.
-pub fn first_redex_path(tree: &[Node]) -> Option<String> {
-    let pos = edges::first_redex(tree)?;
+fn redex_path_at(tree: &[Node], pos: usize) -> Option<String> {
     if pos == 0 {
         return Some(String::from("r"));
     }
@@ -130,22 +126,32 @@ pub fn first_redex_path(tree: &[Node]) -> Option<String> {
     Some(path)
 }
 
+/// Return the compressed-binder path (`"r"` for root, or `"[01]+"`) to the
+/// leftmost-outermost beta-redex in `tree`, matching `edges::positions` and `Links.lean`
+/// without allocating all redex positions.
+pub fn first_redex_path(tree: &[Node]) -> Option<String> {
+    let pos = edges::first_redex(tree)?;
+    redex_path_at(tree, pos)
+}
+
 #[derive(Default)]
 struct Worker {
     engine: Engine,
     tree: Vec<Node>,
+    out: Vec<Node>,
     search: Scratch,
 }
 
 impl Worker {
     /// Closed terms only, targeting strictly earlier resolved LIDs covered by `signs`.
-    /// Records the exact 1-step compressed-binder beta path verifiable by `Links.lean`.
-    /// Never links through an open (`SignState::Open`) or out-of-prefix LID.
-    fn known(&mut self, n: u64, signs: &TriSigns) -> Option<Outcome> {
+    /// Uses the already-decoded `self.tree` to avoid decoding `n` more than once.
+    fn known_decoded(&mut self, n: u64, signs: &TriSigns) -> Option<Outcome> {
         if signs.limit() == 0 {
             return None;
         }
-        let Rank::Small(target) = self.engine.step(&Rank::Small(n), 0)?? else {
+        let pos = edges::first_redex(&self.tree)?;
+        edges::contract(&self.tree, 0, pos, &mut self.out)?;
+        let Rank::Small(target) = lid::encode(&self.out, 0)? else {
             return None;
         };
         if target >= n {
@@ -156,13 +162,21 @@ impl Worker {
             SignState::Positive => false,
             SignState::Open => return None,
         };
-        lid::decode(n, 0, &mut self.tree)?;
-        let path = first_redex_path(&self.tree)?;
+        let path = redex_path_at(&self.tree, pos)?;
         Some(Outcome::Link {
             target,
             path,
             negative,
         })
+    }
+
+    #[cfg(test)]
+    fn known(&mut self, n: u64, signs: &TriSigns) -> Option<Outcome> {
+        if signs.limit() == 0 {
+            return None;
+        }
+        lid::decode(n, 0, &mut self.tree)?;
+        self.known_decoded(n, signs)
     }
 
     fn cheap(
@@ -173,12 +187,14 @@ impl Worker {
         plan: &Plan<'_>,
         signs: &TriSigns,
     ) -> Outcome {
-        if let Some(link) = self.known(n, signs) {
-            return link;
-        }
-        if plan.width != 0 {
-            if let Some(proof) = self.search.find(n, plan, true) {
-                return Outcome::Certificate(proof);
+        if lid::decode(n, 0, &mut self.tree).is_some() {
+            if let Some(link) = self.known_decoded(n, signs) {
+                return link;
+            }
+            if plan.width != 0 {
+                if let Some(proof) = self.search.find_nodes(&self.tree, plan, true) {
+                    return Outcome::Certificate(proof);
+                }
             }
         }
         // A node-budget cutoff already exceeded output size; more steps alone cannot help.
@@ -261,12 +277,16 @@ impl<'a> Queue<'a> {
                 .filter(|(_, r)| matches!(r, Outcome::Pending))
                 .collect();
             let retried = slow.len();
-            slow.par_iter_mut()
-                .for_each_init(Scratch::default, |work, (i, r)| {
-                    if let Some(proof) = work.find(exceptions[*i].0, &self.plan, false) {
-                        **r = Outcome::Certificate(proof);
+            slow.par_iter_mut().for_each_init(
+                || (Scratch::default(), Vec::<Node>::new()),
+                |(work, tree), (i, r)| {
+                    if lid::decode(exceptions[*i].0, 0, tree).is_some() {
+                        if let Some(proof) = work.find_tier2_nodes(tree, &self.plan) {
+                            **r = Outcome::Certificate(proof);
+                        }
                     }
-                });
+                },
+            );
             (results, retried)
         }
         #[cfg(target_arch = "wasm32")]
@@ -277,12 +297,15 @@ impl<'a> Queue<'a> {
                 .map(|&(n, cause)| worker.cheap(n, cause, &self.config, &self.plan, &self.signs))
                 .collect();
             let mut scratch = Scratch::default();
+            let mut tree = Vec::new();
             let mut retried = 0;
             for (i, r) in results.iter_mut().enumerate() {
                 if matches!(r, Outcome::Pending) {
                     retried += 1;
-                    if let Some(proof) = scratch.find(exceptions[i].0, &self.plan, false) {
-                        *r = Outcome::Certificate(proof);
+                    if lid::decode(exceptions[i].0, 0, &mut tree).is_some() {
+                        if let Some(proof) = scratch.find_tier2_nodes(&tree, &self.plan) {
+                            *r = Outcome::Certificate(proof);
+                        }
                     }
                 }
             }

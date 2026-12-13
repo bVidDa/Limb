@@ -8,11 +8,11 @@ use limb_prove::cert::{
 };
 use limb_prove::memory::DivergenceMemory;
 use limb_prove::queue::{Queue, QueueConfig};
-use limb_prove::routes::{search_route, RouteCert, RouteMode, RouteOutcome};
+use limb_prove::routes::{find_fast_chain, search_route, RouteCert, RouteMode, RouteOutcome};
 use limb_prove::schemes::{find_scheme, format_scheme_batch};
 use limb_prove::signs::TriSigns;
 use limb_prove::tables;
-use limb_prove::trap::{prove_divergence, ProofKind};
+use limb_prove::trap::{prove_divergence, prove_rigid_divergence, ProofKind};
 use rayon::prelude::*;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -63,6 +63,7 @@ struct ProveOpts<'a> {
     late_path: Option<&'a str>,
     resume: bool,
     deep: bool,
+    cert_normals: bool,
     rounds: usize,
     width: usize,
     max_nodes: usize,
@@ -223,31 +224,57 @@ fn load_checkpoint(dir: &Path, limit: u64) -> Result<(u64, CensusStats, TriSigns
     Ok((end, stats, tri))
 }
 
-fn resolve_fast(
+fn resolve_head(
     lid: u64,
-    rounds: usize,
     max_nodes: usize,
     want_routes: bool,
 ) -> Option<Result<CertRow, RouteCert>> {
-    let cat = tables::catalog();
-    if let Some(div) = prove_divergence(lid, rounds, 8, max_nodes) {
+    if let Some(div) = prove_rigid_divergence(lid, 6, max_nodes) {
         return Some(Ok(CertRow::Div(div)));
     }
     if want_routes {
-        for (mode, lim, cap) in [
-            (RouteMode::HeadLinear, 48, 1024),
-            (RouteMode::LightLinear, 48, 1024),
-            (RouteMode::BestFirst, 32, 512),
-        ] {
-            if let Some(out) = search_route(lid, mode, lim, cap, cat) {
-                return Some(match out {
-                    RouteOutcome::Route(rc) => Err(rc),
-                    RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
-                });
-            }
+        if let Some(out) = search_route(lid, RouteMode::HeadLinear, 48, 1024, &[]) {
+            return Some(match out {
+                RouteOutcome::Route(rc) => Err(rc),
+                RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
+            });
         }
     }
-    prove_normal(lid, 4096, max_nodes).map(|n| Ok(CertRow::Norm(n)))
+    None
+}
+
+fn resolve_tail(
+    lid: u64,
+    max_nodes: usize,
+    want_routes: bool,
+    deep: bool,
+    cert_normals: bool,
+) -> Option<Result<CertRow, RouteCert>> {
+    if want_routes {
+        let cat = tables::catalog();
+        let steps: &[(RouteMode, usize, usize)] = if deep {
+            &[
+                (RouteMode::LightLinear, 48, 1024),
+                (RouteMode::BestFirst, 32, 512),
+                (RouteMode::FullStrategies, 48, 1024),
+            ]
+        } else {
+            &[
+                (RouteMode::LightLinear, 48, 1024),
+                (RouteMode::BestFirst, 32, 512),
+            ]
+        };
+        if let Some(out) = find_fast_chain(lid, steps, cat) {
+            return Some(match out {
+                RouteOutcome::Route(rc) => Err(rc),
+                RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
+            });
+        }
+    }
+    if cert_normals {
+        return prove_normal(lid, 4096, max_nodes).map(|n| Ok(CertRow::Norm(n)));
+    }
+    None
 }
 
 fn next_str<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
@@ -287,6 +314,7 @@ fn parse_args(args: &[String]) -> Result<ProveOpts<'_>, String> {
             "--late" => o.late_path = Some(next_str(args, &mut i, "--late")?),
             "--resume" => o.resume = true,
             "--deep" => o.deep = true,
+            "--cert-normals" => o.cert_normals = true,
             "--rounds" => o.rounds = next_num(args, &mut i, "--rounds")?,
             "--width" => o.width = next_num(args, &mut i, "--width")?,
             "--nodes" => o.max_nodes = next_num(args, &mut i, "--nodes")?,
@@ -392,7 +420,7 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
     let cfg = QueueConfig {
         limits: Limits {
             context: 0,
-            steps: 256,
+            steps: 48,
             nodes: 4096,
         },
         rounds: opts.rounds,
@@ -402,21 +430,19 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
         chunk_size: opts.chunk_size,
     };
 
+    let q_signs = if use_links {
+        std::mem::take(&mut tri_signs)
+    } else {
+        TriSigns::new()
+    };
+    let mut queue = Queue::with_default_plan_tri(cfg, q_signs);
+
     let mut chunks_done = 0usize;
     while start < limit {
         let end = limit.min(start.saturating_add(opts.chunk_size as u64));
-        let q_signs = if use_links {
-            std::mem::take(&mut tri_signs)
-        } else {
-            TriSigns::new()
-        };
-        let queue = Queue::with_default_plan_tri(cfg, q_signs);
         let chunk = queue
             .process_range(start, end)
             .ok_or("queue scan overflow")?;
-        if use_links {
-            tri_signs = queue.signs;
-        }
 
         let mut chunk_certs = Vec::with_capacity(chunk.certificates.len());
         let mut chunk_negs = Vec::with_capacity(chunk.certificates.len());
@@ -440,65 +466,88 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
             }
         }
 
-        let fast_fn = |&lid| {
-            (
-                lid,
-                resolve_fast(lid, opts.rounds, opts.max_nodes, want_routes),
-            )
-        };
-        let mut unresolved = Vec::new();
-        for (lid, res) in chunk.pending.par_iter().map(fast_fn).collect::<Vec<_>>() {
+        // Stage 1: rigid Ω + HeadLinear BEFORE first_compact.
+        let mut after_head = Vec::new();
+        for (lid, res) in chunk
+            .pending
+            .par_iter()
+            .map(|&lid| (lid, resolve_head(lid, opts.max_nodes, want_routes)))
+            .collect::<Vec<_>>()
+        {
             match res {
                 Some(Ok(row)) => {
-                    if matches!(row, CertRow::Div(_)) {
-                        chunk_negs.push(lid);
-                    } else {
-                        chunk_late.push(lid);
-                    }
+                    chunk_negs.push(lid);
                     chunk_certs.push(row);
                 }
                 Some(Err(rc)) => {
                     chunk_routes.push(rc);
                     chunk_negs.push(lid);
                 }
-                None => unresolved.push(lid),
+                None => after_head.push(lid),
             }
         }
 
-        if !unresolved.is_empty() {
-            let ranks: Vec<Rank> = unresolved.iter().copied().map(Rank::Small).collect();
+        // Stage 2: first_compact right after HeadLinear (BEFORE BestFirst) so late positives
+        // never burn BestFirst budget. Giant N-cert emission is gated behind --cert-normals.
+        if !after_head.is_empty() {
+            let ranks: Vec<Rank> = after_head.iter().copied().map(Rank::Small).collect();
             let compact = first_compact(&ranks, COMPACT_QUOTAS.to_vec(), COMPACT_BITS, true);
             let mut rem = Vec::new();
-            for (lid, hit) in unresolved.into_iter().zip(compact) {
+            let mut late_hits = Vec::new();
+            for (lid, hit) in after_head.into_iter().zip(compact) {
                 if hit.is_some() {
-                    chunk_late.push(lid);
+                    if opts.cert_normals {
+                        late_hits.push(lid);
+                    } else {
+                        chunk_late.push(lid);
+                    }
                 } else {
                     rem.push(lid);
                 }
             }
-            if opts.deep && want_routes && !rem.is_empty() {
-                let cat = tables::catalog();
-                let deep_fn = |&lid| {
+            if opts.cert_normals && !late_hits.is_empty() {
+                for (lid, nc) in late_hits
+                    .par_iter()
+                    .map(|&lid| (lid, prove_normal(lid, 4096, opts.max_nodes)))
+                    .collect::<Vec<_>>()
+                {
+                    if let Some(norm) = nc {
+                        chunk_certs.push(CertRow::Norm(norm));
+                    }
+                    chunk_late.push(lid);
+                }
+            }
+            // Stage 3: LightLinear -> BestFirst [-> FullStrategies] sharing a single RouteArena.
+            if !rem.is_empty() {
+                let tail_fn = |&lid| {
                     (
                         lid,
-                        search_route(lid, RouteMode::FullStrategies, 48, 1024, cat),
+                        resolve_tail(
+                            lid,
+                            opts.max_nodes,
+                            want_routes,
+                            opts.deep,
+                            opts.cert_normals,
+                        ),
                     )
                 };
-                for (lid, out) in rem.par_iter().map(deep_fn).collect::<Vec<_>>() {
-                    match out {
-                        Some(RouteOutcome::Route(rc)) => {
-                            chunk_routes.push(rc);
-                            chunk_negs.push(lid);
+                for (lid, res) in rem.par_iter().map(tail_fn).collect::<Vec<_>>() {
+                    match res {
+                        Some(Ok(row)) => {
+                            if matches!(row, CertRow::Div(_)) {
+                                chunk_negs.push(lid);
+                            } else {
+                                chunk_late.push(lid);
+                            }
+                            chunk_certs.push(row);
                         }
-                        Some(RouteOutcome::Table(d)) => {
-                            chunk_certs.push(CertRow::Div(d));
+                        Some(Err(rc)) => {
+                            chunk_routes.push(rc);
                             chunk_negs.push(lid);
                         }
                         None => chunk_open.push(lid),
                     }
                 }
-            } else {
-                chunk_open.extend(rem);
             }
         }
 
@@ -528,7 +577,12 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
 
         stats.late_pos += write_ids(&mut late_w, &mut chunk_late, "late_pos")?;
         stats.open += write_ids(&mut open_w, &mut chunk_open, "open")?;
-        tri_signs.extend_chunk(start, end, &chunk_negs, &chunk_open);
+        let active_signs = if use_links {
+            &mut queue.signs
+        } else {
+            &mut tri_signs
+        };
+        active_signs.extend_chunk(start, end, &chunk_negs, &chunk_open);
         flush_all(
             &mut certs_w,
             &mut [&mut links_w, &mut routes_w, &mut late_w, &mut open_w],
@@ -537,7 +591,7 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
         chunks_done += 1;
         if chunks_done.is_multiple_of(32) {
             if let Some(dir) = dir_buf.as_deref() {
-                write_checkpoint(dir, limit, start, stats, &tri_signs, false)?;
+                write_checkpoint(dir, limit, start, stats, active_signs, false)?;
             }
             eprintln!(
                 "[progress] {start}/{limit} ({:.1}%) certs={} links={} routes={} open={} elapsed={:.1}s",
@@ -549,6 +603,10 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
                 t0.elapsed().as_secs_f64()
             );
         }
+    }
+
+    if use_links {
+        tri_signs = queue.signs;
     }
 
     flush_all(
@@ -688,20 +746,22 @@ fn prove_routes_deep_batch(in_path: &str, out_path: &str) -> Result<(), String> 
     lids.sort_unstable();
     lids.dedup();
     let cat = tables::catalog();
-    let mut routes: Vec<RouteCert> = lids
+    let steps = [
+        (RouteMode::FullStrategies, 64, 2048),
+        (RouteMode::BestFirst, 96, 2048),
+    ];
+    let outcomes: Vec<RouteOutcome> = lids
         .par_iter()
-        .filter_map(|&lid| {
-            for (mode, lim, cap) in [
-                (RouteMode::FullStrategies, 64, 2048),
-                (RouteMode::BestFirst, 96, 2048),
-            ] {
-                if let Some(RouteOutcome::Route(rc)) = search_route(lid, mode, lim, cap, cat) {
-                    return Some(rc);
-                }
-            }
-            None
-        })
+        .filter_map(|&lid| find_fast_chain(lid, &steps, cat))
         .collect();
+    let mut routes: Vec<RouteCert> = Vec::new();
+    let mut cert_batch = CertBatch::default();
+    for out in outcomes {
+        match out {
+            RouteOutcome::Route(rc) => routes.push(rc),
+            RouteOutcome::Table(dc) => cert_batch.divergences.push(dc),
+        }
+    }
     routes.sort_by_key(|r| r.lid);
     let mut text = String::new();
     for rc in &routes {
@@ -709,11 +769,29 @@ fn prove_routes_deep_batch(in_path: &str, out_path: &str) -> Result<(), String> 
         text.push('\n');
     }
     write_atomic(Path::new(out_path), text.as_bytes())?;
-    println!(
-        "routes_deep_proved={}/{} time={:.3}s out={out_path}",
-        routes.len(),
-        lids.len(),
-        t0.elapsed().as_secs_f64()
-    );
+    let table_count = cert_batch.divergences.len();
+    if table_count > 0 {
+        let cert_text = cert_batch
+            .format_lean()
+            .ok_or("duplicate LID in routes-deep table certificates")?;
+        let certs_out = Path::new(out_path).with_extension("certs.txt");
+        write_atomic(&certs_out, cert_text.as_bytes())?;
+        println!(
+            "routes_deep_proved={} (routes={} table_certs={})/{} time={:.3}s out={out_path} certs={}",
+            routes.len() + table_count,
+            routes.len(),
+            table_count,
+            lids.len(),
+            t0.elapsed().as_secs_f64(),
+            certs_out.display()
+        );
+    } else {
+        println!(
+            "routes_deep_proved={}/{} time={:.3}s out={out_path}",
+            routes.len(),
+            lids.len(),
+            t0.elapsed().as_secs_f64()
+        );
+    }
     Ok(())
 }

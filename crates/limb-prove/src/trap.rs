@@ -306,6 +306,32 @@ pub fn check_table_on_rank(n: u64, table: &Table, max_nodes: usize) -> bool {
     MarkChecker::new(&arena, table).check(root, 0, 1)
 }
 
+/// Fast rigid-`Ω` divergence proof without running safe-table search.
+///
+/// Finds a short beta route (`<= max_steps`, `<= max_nodes`) to a destination whose only
+/// redexes are `Ω`, verifies `dev(u) == u` with `reducible(u)`, and emits a `period = 1`
+/// [`DivergenceCert`].
+pub fn prove_rigid_divergence(
+    lid: u64,
+    max_steps: usize,
+    max_nodes: usize,
+) -> Option<DivergenceCert> {
+    let mut tree = Vec::new();
+    let (dest, paths, _) = rigid_unitary_paths(&Rank::Small(lid), max_steps, max_nodes.min(64))?;
+    dest.decode(0, &mut tree)?;
+    let mut arena = Arena::new(max_nodes);
+    let root = arena.load_nodes(&tree)?;
+    if arena.reducible[root as usize] && arena.dev(root) == Some(root) {
+        return Some(DivergenceCert {
+            lid,
+            rounds: 0,
+            kind: ProofKind::Periodic(1),
+            paths,
+        });
+    }
+    None
+}
+
 /// Search for a Lean-verifiable divergence certificate for closed rank `lid`.
 ///
 /// Delegates the fast path to [`Scratch::find`] over all 461 curated safe marking tables
@@ -331,20 +357,7 @@ pub fn prove_divergence(
 
     // Fallback: short beta route to a destination whose only redexes are Ω -> dev(u) == u.
     if max_period >= 1 {
-        let mut tree = Vec::new();
-        if let Some((dest, paths, _)) = rigid_unitary_paths(&Rank::Small(lid), 6, 64) {
-            dest.decode(0, &mut tree)?;
-            let mut arena = Arena::new(max_nodes);
-            let root = arena.load_nodes(&tree)?;
-            if arena.reducible[root as usize] && arena.dev(root) == Some(root) {
-                return Some(DivergenceCert {
-                    lid,
-                    rounds: 0,
-                    kind: ProofKind::Periodic(1),
-                    paths,
-                });
-            }
-        }
+        return prove_rigid_divergence(lid, 6, max_nodes);
     }
 
     None

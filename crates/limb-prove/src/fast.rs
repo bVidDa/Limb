@@ -169,8 +169,32 @@ impl FastTable {
                         }
                         _ => self.has(&t[1..i], env, f, fuel),
                     };
-                    if left && (a < 0 || self.has(&t[i..], env, a, fuel)) {
-                        return true;
+                    if left {
+                        if a < 0 {
+                            return true;
+                        }
+                        if *fuel == 0 {
+                            break;
+                        }
+                        let right = match t[i] {
+                            Var(v) => {
+                                *fuel -= 1;
+                                let mark = if v < env.len() {
+                                    env[env.len() - 1 - v]
+                                } else {
+                                    0
+                                };
+                                mark == a
+                            }
+                            Lam if a == 0 => {
+                                *fuel -= 1;
+                                false
+                            }
+                            _ => self.has(&t[i..], env, a, fuel),
+                        };
+                        if right {
+                            return true;
+                        }
                     }
                 }
                 false
@@ -212,69 +236,81 @@ pub fn read_term(tree: &[Node], pos: usize, mut depth: u64, out: &mut Vec<TermOp
     Some(())
 }
 
-fn sub(
-    t: &[TermOp],
+fn sub_pool(
+    pool: &mut Vec<TermOp>,
+    pos: usize,
     i: usize,
-    arg: Option<&[TermOp]>,
+    arg: Option<usize>,
     lift: usize,
-    out: &mut Vec<TermOp>,
+    base: usize,
+    max_dev_ops: usize,
 ) -> Option<()> {
-    if out.len() >= MAX_DEV_OPS || i > 256 {
+    if pool.len() - base >= max_dev_ops || i > 256 {
         return None;
     }
-    match t[0] {
+    match pool[pos] {
         Var(v) => {
             if let Some(a) = arg {
                 if v == i {
-                    return sub(a, 0, None, i, out);
+                    return sub_pool(pool, a, 0, None, i, base, max_dev_ops);
                 }
-                out.push(Var(v - usize::from(v > i)));
+                pool.push(Var(v - usize::from(v > i)));
             } else {
-                out.push(Var(if v >= i { v + lift } else { v }));
+                pool.push(Var(if v >= i { v + lift } else { v }));
             }
         }
         Lam => {
-            out.push(Lam);
-            sub(&t[1..], i + 1, arg, lift, out)?;
+            pool.push(Lam);
+            sub_pool(pool, pos + 1, i + 1, arg, lift, base, max_dev_ops)?;
         }
         App(j) => {
-            let p = out.len();
-            out.push(App(0));
-            sub(&t[1..j], i, arg, lift, out)?;
-            out[p] = App(out.len() - p);
-            sub(&t[j..], i, arg, lift, out)?;
+            let p = pool.len();
+            pool.push(App(0));
+            sub_pool(pool, pos + 1, i, arg, lift, base, max_dev_ops)?;
+            pool[p] = App(pool.len() - p);
+            sub_pool(pool, pos + j, i, arg, lift, base, max_dev_ops)?;
         }
     }
     Some(())
 }
 
-/// Compute one complete development (`dev`) over flat preorder [`TermOp`] tokens.
-pub fn dev(t: &[TermOp], out: &mut Vec<TermOp>) -> Option<()> {
-    if out.len() >= MAX_DEV_OPS {
+fn dev_pool(t: &[TermOp], out: &mut Vec<TermOp>, base: usize, max_dev_ops: usize) -> Option<()> {
+    if out.len() - base >= max_dev_ops {
         return None;
     }
     match t[0] {
         Var(v) => out.push(Var(v)),
         Lam => {
             out.push(Lam);
-            dev(&t[1..], out)?;
+            dev_pool(&t[1..], out, base, max_dev_ops)?;
         }
         App(i) if t[1] == Lam => {
-            let mut l = Vec::new();
-            let mut r = Vec::new();
-            dev(&t[2..i], &mut l)?;
-            dev(&t[i..], &mut r)?;
-            sub(&l, 0, Some(&r), 0, out)?;
+            let l_start = out.len();
+            dev_pool(&t[2..i], out, l_start, max_dev_ops)?;
+            let r_start = out.len();
+            dev_pool(&t[i..], out, r_start, max_dev_ops)?;
+            let res_start = out.len();
+            sub_pool(out, l_start, 0, Some(r_start), 0, res_start, max_dev_ops)?;
+            let res_len = out.len() - res_start;
+            out.copy_within(res_start.., l_start);
+            out.truncate(l_start + res_len);
         }
         App(i) => {
             let p = out.len();
             out.push(App(0));
-            dev(&t[1..i], out)?;
+            dev_pool(&t[1..i], out, base, max_dev_ops)?;
             out[p] = App(out.len() - p);
-            dev(&t[i..], out)?;
+            dev_pool(&t[i..], out, base, max_dev_ops)?;
         }
     }
     Some(())
+}
+
+/// Compute one complete development (`dev`) over flat preorder [`TermOp`] tokens
+/// without per-redex heap allocations.
+pub fn dev(t: &[TermOp], out: &mut Vec<TermOp>) -> Option<()> {
+    let base = out.len();
+    dev_pool(t, out, base, MAX_DEV_OPS)
 }
 
 #[inline]
@@ -286,12 +322,16 @@ fn has_redex(t: &[TermOp]) -> bool {
 pub struct Plan<'a> {
     tables: &'a [FastTable],
     order: Vec<Vec<usize>>,
+    widths: Vec<usize>,
     pub width: usize,
     pub priority: bool,
 }
 
 impl<'a> Plan<'a> {
     /// Build a search plan using the built-in 1B-census frequency-ranked [`DEFAULT_TABLE_ORDER`].
+    ///
+    /// For 4-round (`rounds == 3`) default plans with `width == 32`, uses adaptive per-round
+    /// Tier-1 widths `[32, 32, 16, 16]` (clamped to `tables.len()`).
     pub fn with_default_order(tables: &'a [FastTable], rounds: usize, width: usize) -> Self {
         let len = tables.len();
         let mut base = Vec::with_capacity(len);
@@ -308,10 +348,17 @@ impl<'a> Plan<'a> {
             }
         }
         let levels = rounds.min(MAX_DEV_ROUNDS) + 1;
+        let w0 = width.min(len);
+        let widths = if levels == 4 && width == 32 {
+            vec![32.min(len), 32.min(len), 16.min(len), 16.min(len)]
+        } else {
+            vec![w0; levels]
+        };
         Self {
             tables,
             order: vec![base; levels],
-            width: width.min(len),
+            widths,
+            width: w0,
             priority: true,
         }
     }
@@ -319,6 +366,28 @@ impl<'a> Plan<'a> {
     /// Build a search plan over the embedded 461-table catalog using [`DEFAULT_TABLE_ORDER`].
     pub fn catalog_default(rounds: usize, width: usize) -> Plan<'static> {
         Plan::with_default_order(fast_catalog(), rounds, width)
+    }
+
+    /// Override per-round Tier-1 prefix widths (clamped to `tables.len()`).
+    pub fn with_widths(mut self, widths: &[usize]) -> Self {
+        let len = self.tables.len();
+        for (slot, &w) in self.widths.iter_mut().zip(widths.iter()) {
+            *slot = w.min(len);
+        }
+        if let Some(&first) = self.widths.first() {
+            self.width = first;
+        }
+        self
+    }
+
+    /// Tier-1 prefix width for complete-development round `k`.
+    #[inline]
+    pub fn width_for(&self, round: usize) -> usize {
+        self.widths
+            .get(round)
+            .copied()
+            .unwrap_or(self.width)
+            .min(self.tables.len())
     }
 
     /// Build a per-round frequency-ranked search plan from historical `C <lid> <k> <idx>` lines.
@@ -339,7 +408,7 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        let order = freq
+        let order: Vec<Vec<usize>> = freq
             .into_iter()
             .map(|counts| {
                 let mut ids: Vec<_> = (0..tables.len()).collect();
@@ -347,10 +416,13 @@ impl<'a> Plan<'a> {
                 ids
             })
             .collect();
+        let w = width.min(tables.len());
+        let widths = vec![w; order.len()];
         Self {
             tables,
             order,
-            width: width.min(tables.len()),
+            widths,
+            width: w,
             priority: true,
         }
     }
@@ -373,7 +445,7 @@ pub struct Scratch {
 impl Scratch {
     fn slot(&mut self, k: usize) {
         if self.levels.len() <= k {
-            self.levels.push(Vec::with_capacity(32));
+            self.levels.push(Vec::with_capacity(64));
         }
         self.levels[k].clear();
     }
@@ -402,19 +474,19 @@ impl Scratch {
         None
     }
 
-    /// Search for a safe-table or periodic-development divergence proof for closed `lid`.
-    ///
-    /// When `short` is `true`, only Tier 1 (the `plan.width` prefix tables with `cap = 256`
-    /// and early development cycles) is attempted. Returning `None` never implies normalization.
-    pub fn find(&mut self, lid: u64, plan: &Plan<'_>, short: bool) -> Option<TableProof> {
+    fn find_loaded(
+        &mut self,
+        plan: &Plan<'_>,
+        short: bool,
+        max_check_ops: usize,
+        max_dev_ops: usize,
+    ) -> Option<TableProof> {
         self.retry.clear();
-        lid::decode(lid, 0, &mut self.raw)?;
-        self.slot(0);
-        read_term(&self.raw, 0, 0, &mut self.levels[0])?;
+        let max_cycle_ops = MAX_CYCLE_OPS.max(max_check_ops);
         let mut depth = 0;
         for k in 0..plan.order.len() {
             let t = &self.levels[k];
-            if t.len() > MAX_CYCLE_OPS || !has_redex(t) {
+            if t.len() > max_cycle_ops || !has_redex(t) {
                 break;
             }
             if let Some(i) = self.levels[..k].iter().position(|v| v == t) {
@@ -424,8 +496,9 @@ impl Scratch {
                 });
             }
             depth = k + 1;
-            if t.len() <= MAX_CHECK_OPS {
-                for &id in &plan.order[k][..plan.width] {
+            let w = plan.width_for(k);
+            if t.len() <= max_check_ops {
+                for &id in &plan.order[k][..w] {
                     if self.test(plan, k, id, PREFIX_CAP) {
                         return Some(TableProof {
                             rounds: k,
@@ -439,7 +512,7 @@ impl Scratch {
             }
             self.slot(k + 1);
             let (prev, next) = self.levels.split_at_mut(k + 1);
-            if dev(&prev[k], &mut next[0]).is_none() {
+            if dev_pool(&prev[k], &mut next[0], 0, max_dev_ops).is_none() {
                 break;
             }
         }
@@ -452,10 +525,11 @@ impl Scratch {
             }
         }
         for k in 0..depth.min(plan.order.len()) {
-            if self.levels[k].len() > MAX_CHECK_OPS {
+            if self.levels[k].len() > max_check_ops {
                 continue;
             }
-            for &id in &plan.order[k][plan.width..] {
+            let w = plan.width_for(k);
+            for &id in &plan.order[k][w..] {
                 if self.test(plan, k, id, SUFFIX_CAP) {
                     return Some(TableProof {
                         rounds: k,
@@ -470,12 +544,21 @@ impl Scratch {
         if depth != plan.order.len() {
             return None;
         }
+        self.find_cycles(depth, max_cycle_ops, max_dev_ops)
+    }
+
+    fn find_cycles(
+        &mut self,
+        depth: usize,
+        max_cycle_ops: usize,
+        max_dev_ops: usize,
+    ) -> Option<TableProof> {
         for k in depth..=MAX_DEV_ROUNDS {
             self.slot(k);
             let (prev, next) = self.levels.split_at_mut(k);
-            dev(&prev[k - 1], &mut next[0])?;
+            dev_pool(&prev[k - 1], &mut next[0], 0, max_dev_ops)?;
             let t = &next[0];
-            if t.len() > MAX_CYCLE_OPS || !has_redex(t) {
+            if t.len() > max_cycle_ops || !has_redex(t) {
                 return None;
             }
             if let Some(i) = prev.iter().position(|v| v == t) {
@@ -486,6 +569,116 @@ impl Scratch {
             }
         }
         None
+    }
+
+    /// Search for a safe-table or periodic-development divergence proof directly from a
+    /// pre-decoded preorder `tree` slice without decoding a LID.
+    ///
+    /// When `short` is `true`, only Tier 1 (the per-round prefix tables with `cap = 256`
+    /// and early development cycles) is attempted.
+    pub fn find_nodes(
+        &mut self,
+        tree: &[Node],
+        plan: &Plan<'_>,
+        short: bool,
+    ) -> Option<TableProof> {
+        self.slot(0);
+        read_term(tree, 0, 0, &mut self.levels[0])?;
+        self.find_loaded(plan, short, MAX_CHECK_OPS, MAX_DEV_OPS)
+    }
+
+    /// Pass-2 search from a pre-decoded preorder `tree` slice when Tier-1 (`short = true`)
+    /// already ran and returned `None`: skips redoing the Pass-1 prefix at `PREFIX_CAP`,
+    /// checks suffix tables first, retries fuel-exhausted tables (including prefix at full
+    /// `FUEL`), and finishes periodic development cycle detection.
+    pub fn find_tier2_nodes(&mut self, tree: &[Node], plan: &Plan<'_>) -> Option<TableProof> {
+        self.retry.clear();
+        self.slot(0);
+        read_term(tree, 0, 0, &mut self.levels[0])?;
+        let mut depth = 0;
+        for k in 0..plan.order.len() {
+            let t = &self.levels[k];
+            if t.len() > MAX_CYCLE_OPS || !has_redex(t) {
+                break;
+            }
+            if let Some(i) = self.levels[..k].iter().position(|v| v == t) {
+                return Some(TableProof {
+                    rounds: i,
+                    kind: ProofKind::Periodic(k - i),
+                });
+            }
+            depth = k + 1;
+            if k + 1 >= plan.order.len() {
+                break;
+            }
+            self.slot(k + 1);
+            let (prev, next) = self.levels.split_at_mut(k + 1);
+            if dev_pool(&prev[k], &mut next[0], 0, MAX_DEV_OPS).is_none() {
+                break;
+            }
+        }
+        for k in 0..depth.min(plan.order.len()) {
+            if self.levels[k].len() > MAX_CHECK_OPS {
+                continue;
+            }
+            let w = plan.width_for(k);
+            for &id in &plan.order[k][w..] {
+                if self.test(plan, k, id, SUFFIX_CAP) {
+                    return Some(TableProof {
+                        rounds: k,
+                        kind: ProofKind::Table(id),
+                    });
+                }
+            }
+        }
+        if let Some(proof) = self.retry_exhausted(plan) {
+            return Some(proof);
+        }
+        // Catch any prefix table that exhausted PREFIX_CAP during Pass 1.
+        for k in 0..depth.min(plan.order.len()) {
+            if self.levels[k].len() > MAX_CHECK_OPS {
+                continue;
+            }
+            let w = plan.width_for(k);
+            for &id in &plan.order[k][..w] {
+                if self.test(plan, k, id, FUEL) {
+                    return Some(TableProof {
+                        rounds: k,
+                        kind: ProofKind::Table(id),
+                    });
+                }
+            }
+        }
+        if depth != plan.order.len() {
+            return None;
+        }
+        self.find_cycles(depth, MAX_CYCLE_OPS, MAX_DEV_OPS)
+    }
+
+    /// Search for a safe-table or periodic-development divergence proof for closed `lid`
+    /// with custom deep `max_check_ops` and `max_dev_ops` budgets.
+    pub fn find_deep(
+        &mut self,
+        lid: u64,
+        plan: &Plan<'_>,
+        max_check_ops: usize,
+        max_dev_ops: usize,
+    ) -> Option<TableProof> {
+        lid::decode(lid, 0, &mut self.raw)?;
+        self.slot(0);
+        read_term(&self.raw, 0, 0, &mut self.levels[0])?;
+        self.find_loaded(plan, false, max_check_ops, max_dev_ops)
+    }
+
+    /// Search for a safe-table or periodic-development divergence proof for closed `lid`.
+    ///
+    /// When `short` is `true`, only Tier 1 (the per-round prefix tables with `cap = 256`
+    /// and early development cycles) is attempted. Returning `None` never implies normalization.
+    pub fn find(&mut self, lid: u64, plan: &Plan<'_>, short: bool) -> Option<TableProof> {
+        lid::decode(lid, 0, &mut self.raw)?;
+        self.slot(0);
+        read_term(&self.raw, 0, 0, &mut self.levels[0])?;
+        self.find_loaded(plan, short, MAX_CHECK_OPS, MAX_DEV_OPS)
     }
 }
 
