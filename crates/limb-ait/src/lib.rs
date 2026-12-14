@@ -15,6 +15,8 @@ pub mod bb;
 pub mod census;
 pub mod enum_blc;
 pub mod omega;
+mod omega_div;
+mod omega_norm;
 pub mod solomonoff;
 
 pub use bb::{bb_range, eval_bb_witness, BbEntry, BB35_EXPECTED_BITS, BB35_WITNESS};
