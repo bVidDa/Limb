@@ -3,18 +3,20 @@
 //! Operates directly on closed preorder `limb_codec::Node` slices with zero `u64` LID
 //! ceiling (supporting `> 43`-bit and `> 200`-bit BLC / `.lam` terms), and formats
 //! self-contained `lean/BlcVerify.lean` certificate payloads (`T`+`B`, `BN`, `BH`/`BR`,
-//! `BP`, `BA`, `BS`). Pure core; compiles cleanly on `wasm32-unknown-unknown`.
+//! `BP`, `BA`, `BU`/`BNR`, `BS`, `BI`). Pure core; compiles cleanly on `wasm32-unknown-unknown`.
 
 use crate::cert::unitary_path;
+use crate::demand_pos;
 use crate::extended_tables::{extended_fast_catalog, extended_plan, extended_tables};
 use crate::fast::{self, fast_catalog, FastTable, Plan, Scratch, TermOp};
 use crate::patterns::{self, PatternCert, PatternKind};
 use crate::rates::{self, RateCert};
 use crate::routes::{RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
 use crate::schemes::{self, SchemeCert, SchemeMode};
-use crate::synth_safe::{self, SynthCert};
+use crate::synth_safe::{self, InterCert, SynthCert};
 use crate::tables::{self, format_lean_table, Table, DEFAULT_TABLE_ORDER};
 use crate::trap::ProofKind;
+use crate::unitaries::{self, UnitaryCert, UnitaryKind};
 use limb_codec::{blc, edges, Limits, Node, Status};
 use limb_eval::grammar::{Budget, Normal as CompactNormal, Symbol};
 use limb_eval::Engine;
@@ -26,6 +28,7 @@ const WIDE_PRIORITY_FUEL: u32 = 4_096;
 const WIDE_SUFFIX_FUEL: u32 = 1_024;
 const NORMAL_CERT_MAX_STEPS: u64 = 4_096;
 const NORMAL_CERT_MAX_NODES: usize = 16_384;
+const DEEP_DEMAND_WORK: usize = 400_000;
 
 /// Configuration for [`prove_tree`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,11 +77,13 @@ pub enum TreeCert {
     Route(RouteCert),
     Pattern(PatternCert),
     Rate(RateCert),
+    Unitary(UnitaryCert),
     Scheme(SchemeCert),
     SynthTable {
         table: Table,
         paths: Vec<String>,
     },
+    Inter(InterCert),
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -131,9 +136,12 @@ impl TreeCert {
             Self::Pattern(p) if p.kind == PatternKind::Head => "pattern(H)",
             Self::Pattern(_) => "pattern(R)",
             Self::Rate(_) => "rate",
+            Self::Unitary(u) if u.kind == UnitaryKind::Unitary => "unitary",
+            Self::Unitary(_) => "nested_rate",
             Self::Scheme(s) if s.mode == SchemeMode::H => "scheme(H)",
             Self::Scheme(_) => "scheme(R)",
             Self::SynthTable { .. } => "table(synth)",
+            Self::Inter(_) => "intersection",
         }
     }
 
@@ -207,6 +215,20 @@ impl TreeCert {
                 rate.a,
                 rate.b
             ),
+            Self::Unitary(u) => match u.kind {
+                UnitaryKind::Unitary => format!(
+                    "BU {blc_bits} {} {} {}",
+                    join_or_dash(&u.pre),
+                    u.lams,
+                    u.extra
+                ),
+                UnitaryKind::NestedRate { p, a, b } => format!(
+                    "BNR {blc_bits} {} {} {} {p} {a} {b}",
+                    join_or_dash(&u.pre),
+                    u.lams,
+                    u.extra
+                ),
+            },
             Self::Scheme(sc) => {
                 let tag = if sc.mode == SchemeMode::H { "H" } else { "R" };
                 let mut out = format!(
@@ -234,6 +256,18 @@ impl TreeCert {
             Self::SynthTable { table, paths } => {
                 let mut out = format!("{}\nB {blc_bits} 0 0", format_lean_table(table));
                 append_paths(&mut out, paths);
+                out
+            }
+            Self::Inter(ic) => {
+                let mut out = format!("BI {blc_bits} {}", join_or_dash(&ic.paths));
+                for (f, a, b) in &ic.rows {
+                    let args = if a.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        a.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+                    };
+                    out.push_str(&format!(" {f}:{args}:{b}"));
+                }
                 out
             }
         }
@@ -315,8 +349,8 @@ fn build_normal_cert(tree: &[Node], max_steps: usize, max_nodes: usize) -> Optio
     })
 }
 
-/// Safe-table fallback for wide terms (`96 < ops.len() <= 1024`) skipped by `Scratch::find_nodes`.
-fn wide_table_fallback(
+/// Safe-table search for wide terms (`96 < ops.len() <= 1024`) skipped by `Scratch::find_nodes`.
+pub fn wide_table_search(
     tree: &[Node],
     tables: &[FastTable],
     catalog: TableCatalog,
@@ -397,14 +431,14 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         };
     }
 
-    // Stage 1: Curated 461 safe tables + 64-round periodic complete developments + wide fallback.
+    // Stage 1: Curated 461 safe tables + 64-round periodic complete developments + wide search.
     let mut scratch = Scratch::default();
     let curated_plan = Plan::catalog_default(opts.dev_rounds, 32);
     if let Some(tp) = scratch.find_nodes(tree, &curated_plan, false) {
         return table_div(TableCatalog::Curated, tp.rounds, tp.kind);
     }
     if let Some(cert) =
-        wide_table_fallback(tree, fast_catalog(), TableCatalog::Curated, opts.dev_rounds)
+        wide_table_search(tree, fast_catalog(), TableCatalog::Curated, opts.dev_rounds)
     {
         return TreeProof::Divergent { cert };
     }
@@ -445,10 +479,15 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         }
     }
 
-    // Stage 5: Affine-rate wrappers and hash-consed DAG pattern recurrences directly on &[Node].
+    // Stage 5: Affine-rate wrappers, unitaries/nested-λ rates, and DAG pattern recurrences.
     if let Some(cert) = rates::find_rate_nodes(tree, if opts.deep { 12 } else { 6 }) {
         return TreeProof::Divergent {
             cert: TreeCert::Rate(cert),
+        };
+    }
+    if let Some(cert) = unitaries::find_unitary_nodes(tree, if opts.deep { 8 } else { 4 }) {
+        return TreeProof::Divergent {
+            cert: TreeCert::Unitary(cert),
         };
     }
     if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
@@ -463,7 +502,7 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         return table_div(TableCatalog::Extended, tp.rounds, tp.kind);
     }
     if opts.deep {
-        if let Some(cert) = wide_table_fallback(
+        if let Some(cert) = wide_table_search(
             tree,
             &extended_fast_catalog()[..320],
             TableCatalog::Extended,
@@ -487,7 +526,7 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         }
     }
 
-    // Stage 7: Parametric divergence schemes (single- and multi-phase on `--deep`) + CDCL SAT safe tables.
+    // Stage 7: Parametric divergence schemes (single-/multi-phase) + deep CDCL SAT safe/inter tables.
     let (limit, cap) = if opts.deep { (128, 4096) } else { (64, 2048) };
     if let Some(cert) = schemes::find_scheme_nodes(tree, limit, cap, opts.deep) {
         return TreeProof::Divergent {
@@ -495,17 +534,39 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         };
     }
     if opts.deep {
-        if let Some(SynthCert::Safe { paths, table, .. }) = synth_safe::synth_safe_nodes(tree, 2) {
-            return TreeProof::Divergent {
-                cert: TreeCert::SynthTable { table, paths },
-            };
+        match synth_safe::synth_safe_nodes_deep(tree, 3) {
+            Some(SynthCert::Safe { paths, table, .. }) => {
+                return TreeProof::Divergent {
+                    cert: TreeCert::SynthTable { table, paths },
+                };
+            }
+            Some(SynthCert::Inter(ic)) => {
+                return TreeProof::Divergent {
+                    cert: TreeCert::Inter(ic),
+                };
+            }
+            None => {}
         }
     }
 
-    // Stage 8: Full compact tree grammar normalization.
+    // Stage 8: Full compact tree grammar normalization + deep closure-interned demand normalizer.
     if opts.grammar_work > cheap_work {
         if let Some(form) = engine.normalize_compact_tree(tree, 0, full_budget) {
             return compact_proof(form);
+        }
+    }
+    if opts.deep {
+        if let Some(bits) = demand_pos::prove_normal_demand_nodes_with_bits(tree, DEEP_DEMAND_WORK)
+        {
+            return TreeProof::NormalCompact {
+                method: "demand",
+                rules: 0,
+                nodes: bits.unwrap_or_default(),
+                binders: BigUint::from(0u8),
+                height: BigUint::from(0u8),
+                steps: None,
+                work: DEEP_DEMAND_WORK,
+            };
         }
     }
 
@@ -520,5 +581,54 @@ fn table_div(catalog: TableCatalog, rounds: usize, kind: ProofKind) -> TreeProof
             kind,
             paths: Vec::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use limb_codec::lid;
+
+    #[test]
+    fn formats_unitary_nested_rate_and_inter_blc_certs() {
+        let u = UnitaryCert {
+            lid: 0,
+            pre: Vec::new(),
+            lams: 0,
+            extra: 0,
+            kind: UnitaryKind::Unitary,
+        };
+        assert_eq!(TreeCert::Unitary(u).kind_name(), "unitary");
+        let nr = UnitaryCert {
+            lid: 0,
+            pre: vec!["r".to_owned()],
+            lams: 2,
+            extra: 1,
+            kind: UnitaryKind::NestedRate { p: 0, a: 1, b: 0 },
+        };
+        assert_eq!(TreeCert::Unitary(nr.clone()).kind_name(), "nested_rate");
+        assert_eq!(
+            TreeCert::Unitary(nr).format_blc("0010"),
+            "BNR 0010 r 2 1 0 1 0"
+        );
+
+        let ic = InterCert {
+            lid: 0,
+            paths: vec!["r0".to_owned()],
+            rows: vec![(1, vec![0], 1), (0, vec![], 0), (2, vec![2, 3], 1)],
+        };
+        assert_eq!(TreeCert::Inter(ic.clone()).kind_name(), "intersection");
+        assert_eq!(
+            TreeCert::Inter(ic).format_blc("0010"),
+            "BI 0010 r0 1:0:1 0:-:0 2:2,3:1"
+        );
+
+        // Unitary LID 31_818_537 proves divergent cleanly via prove_tree.
+        let mut tree = Vec::new();
+        lid::decode(31_818_537, 0, &mut tree).unwrap();
+        assert!(matches!(
+            prove_tree(&tree, &TreeProveOpts::default()),
+            TreeProof::Divergent { .. }
+        ));
     }
 }

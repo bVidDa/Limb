@@ -6,6 +6,7 @@
 //! Pure Rust, `wasm32-unknown-unknown` compatible. Every certificate emitted by this crate
 //! is independently checkable by `lean/{Verify,Links,Routes,Theory/Schemes,Theory/Memory}.lean`.
 
+pub(crate) mod cdcl;
 pub mod cert;
 pub mod counter_ir;
 pub mod demand_pos;
@@ -14,6 +15,7 @@ pub mod fast;
 pub mod meet;
 pub mod memory;
 pub mod patterns;
+mod patterns_gen;
 pub mod queue;
 pub mod rates;
 pub mod rigid;
@@ -36,7 +38,8 @@ pub use counter_ir::{
     Transition,
 };
 pub use demand_pos::{
-    demand_eval_nodes, prove_normal_demand, prove_normal_demand_nodes, DemandStatus,
+    demand_eval_nodes, prove_normal_demand, prove_normal_demand_nodes,
+    prove_normal_demand_nodes_with_bits, DemandStatus,
 };
 pub use extended_tables::{
     extended_fast_catalog, extended_plan, extended_tables, format_lean_certs, EXTENDED_TABLES,
@@ -60,11 +63,12 @@ pub use schemes::{
 };
 pub use signs::{SignState, TriSigns};
 pub use synth_safe::{
-    format_inter_batch, format_synth_safe_batch, synth_safe, synth_safe_nodes, InterCert, SynthCert,
+    format_inter_batch, format_synth_safe_batch, synth_safe, synth_safe_deep, synth_safe_nodes,
+    synth_safe_nodes_deep, InterCert, SynthCert,
 };
 pub use tables::{expand_table, is_safe, RuleRow, Table, CURATED_TABLES, DEFAULT_TABLE_ORDER};
 pub use trap::{prove_divergence, prove_rigid_divergence, ProofKind};
-pub use tree::{prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts};
+pub use tree::{prove_tree, wide_table_search, TableCatalog, TreeCert, TreeProof, TreeProveOpts};
 pub use unitaries::{
     find_unitary, find_unitary_nodes, format_unitary_batch, UnitaryCert, UnitaryKind,
 };
