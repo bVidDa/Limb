@@ -10,13 +10,13 @@ use crate::schemes::SchemeTerm;
 use limb_codec::{lid, Node};
 use std::collections::{HashMap, HashSet};
 
-const HOLE: i32 = -10_000;
-const NO_CHILD: i32 = i32::MIN;
+pub(crate) const HOLE: i32 = -10_000;
+pub(crate) const NO_CHILD: i32 = i32::MIN;
 const MAX_SIZE: u64 = 1_000_000_000_000;
 const LEAN_SIZE_LIMIT: u64 = 200_000;
-const MAX_NODES: usize = 30_000;
-const MAX_RULES: usize = 200_000;
-const MAX_GEN_CACHE: usize = 110_000;
+pub(crate) const MAX_NODES: usize = 30_000;
+pub(crate) const MAX_RULES: usize = 200_000;
+pub(crate) const MAX_GEN_CACHE: usize = 110_000;
 const MAX_DEPTH: u16 = 400;
 
 /// Pattern recurrence kind verified by `Limb.Theory.Patterns`.
@@ -85,19 +85,20 @@ pub fn format_pattern_batch(certs: &[PatternCert]) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Rw {
+pub(crate) enum Rw {
     Lift,
     Sub(i32),
     Expose,
 }
 
 #[derive(Default)]
-struct Arena {
-    nodes: Vec<(i32, i32)>,
+pub(crate) struct Arena {
+    pub(crate) nodes: Vec<(i32, i32)>,
     node_map: HashMap<(i32, i32), i32>,
     meta: Vec<(usize, bool, u64, u16)>, // (free, neu, size, height)
-    aborted: bool,
-    rules: Vec<(u8, usize, usize)>,
+    pub(crate) aborted: bool,
+    pub(crate) rules: Vec<(u8, usize, usize)>,
+    pub(crate) rule_io: Vec<(i32, i32)>,
     rule_map: HashMap<(u8, usize, usize), usize>,
     rw_c: HashMap<(i32, usize, Rw), i32>,
     occ_c: HashMap<(i32, usize), u8>,
@@ -105,17 +106,17 @@ struct Arena {
     cap_c: HashMap<(i32, usize), (i32, usize)>,
     trim_c: HashMap<(i32, u8), (i32, usize)>,
     simp_c: HashMap<i32, (i32, usize)>,
-    wh: HashMap<i32, (i32, usize)>,
-    proj_c: HashMap<(i32, usize), Option<(i32, usize)>>,
-    meet_c: HashMap<(i32, i32), i32>,
-    forget_c: HashMap<(i32, i32), Option<usize>>,
-    sig_c: HashMap<(i32, u8), u64>,
-    prior: HashMap<(bool, u64), Vec<(usize, i32)>>,
+    pub(crate) wh: HashMap<i32, (i32, usize)>,
+    pub(crate) proj_c: HashMap<(i32, usize), Option<(i32, usize)>>,
+    pub(crate) meet_c: HashMap<(i32, i32), i32>,
+    pub(crate) forget_c: HashMap<(i32, i32), Option<usize>>,
+    pub(crate) sig_c: HashMap<(i32, u8), u64>,
+    pub(crate) prior: HashMap<(bool, u64), Vec<(usize, i32)>>,
     simple: Option<i32>,
     mode: u32,
     depth: usize,
     strategy: u32,
-    size_limit: u64,
+    pub(crate) size_limit: u64,
 }
 
 impl Arena {
@@ -144,10 +145,10 @@ impl Arena {
             _ => self.meta[t as usize].0,
         }
     }
-    fn neu(&self, t: i32) -> bool {
+    pub(crate) fn neu(&self, t: i32) -> bool {
         t == 0 || (t > 0 && self.meta[t as usize].1)
     }
-    fn size(&self, t: i32) -> u64 {
+    pub(crate) fn size(&self, t: i32) -> u64 {
         if t > 0 {
             self.meta[t as usize].2
         } else {
@@ -162,7 +163,7 @@ impl Arena {
         }
     }
 
-    fn mk(&mut self, a: i32, b: i32) -> i32 {
+    pub(crate) fn mk(&mut self, a: i32, b: i32) -> i32 {
         if let Some(&id) = self.node_map.get(&(a, b)) {
             return id;
         }
@@ -205,7 +206,7 @@ impl Arena {
         }
     }
 
-    fn rw(&mut self, t: i32, d: usize, k: Rw) -> i32 {
+    pub(crate) fn rw(&mut self, t: i32, d: usize, k: Rw) -> i32 {
         if self.aborted || self.free(t) <= d {
             return t;
         }
@@ -262,24 +263,46 @@ impl Arena {
         v
     }
 
-    fn add(&mut self, op: u8, i: usize, j: usize) -> usize {
+    pub(crate) fn add(&mut self, op: u8, i: usize, j: usize) -> usize {
         if let Some(&id) = self.rule_map.get(&(op, i, j)) {
             return id;
         }
+        let io = match op {
+            0 => (0, 0),
+            1 => (-1 - i as i32, -1 - i as i32),
+            2 => {
+                let (si, di) = self.rule_io[i];
+                (self.mk(si, NO_CHILD), self.mk(di, NO_CHILD))
+            }
+            3 => {
+                let ((si, di), (sj, dj)) = (self.rule_io[i], self.rule_io[j]);
+                (self.mk(si, sj), self.mk(di, dj))
+            }
+            4 => (self.rule_io[i].0, self.rule_io[j].1),
+            5 => {
+                let (si, di) = self.rule_io[i];
+                (si, self.contract(di).unwrap_or(di))
+            }
+            6 => (self.rule_io[i].0, 0),
+            7 => (HOLE, HOLE),
+            8 => (self.rule_io[i].0, HOLE),
+            _ => (0, 0),
+        };
         let id = self.rules.len();
         self.rules.push((op, i, j));
+        self.rule_io.push(io);
         self.rule_map.insert((op, i, j), id);
         id
     }
     fn seq(&mut self, i: usize, j: usize) -> usize {
         self.add(4, i, j)
     }
-    fn add_id(&mut self, op: u8, x: i32) -> usize {
+    pub(crate) fn add_id(&mut self, op: u8, x: i32) -> usize {
         let id = self.ident(x);
         self.add(op, id, 0)
     }
 
-    fn ident(&mut self, x: i32) -> usize {
+    pub(crate) fn ident(&mut self, x: i32) -> usize {
         if self.aborted || self.height(x) > MAX_DEPTH {
             self.aborted = true;
             return 0;
@@ -442,7 +465,7 @@ impl Arena {
         res
     }
 
-    fn contract(&mut self, x: i32) -> Option<i32> {
+    pub(crate) fn contract(&mut self, x: i32) -> Option<i32> {
         let &(f, a) = (x > 0).then(|| &self.nodes[x as usize])?;
         let &(body, NO_CHILD) = (f > 0 && a != NO_CHILD).then(|| &self.nodes[f as usize])? else {
             return None;
@@ -450,7 +473,7 @@ impl Arena {
         Some(self.rw(body, 0, Rw::Sub(a)))
     }
 
-    fn project(&mut self, x: i32, r: usize, rec: u16) -> Option<(i32, usize)> {
+    pub(crate) fn project(&mut self, x: i32, r: usize, rec: u16) -> Option<(i32, usize)> {
         if self.aborted || rec > 256 || self.height(x) > MAX_DEPTH {
             return None;
         }
@@ -496,253 +519,6 @@ impl Arena {
         };
         self.proj_c.insert((x, r), res);
         res
-    }
-
-    fn meet(&mut self, x: i32, y: i32) -> i32 {
-        if x == y {
-            return x;
-        }
-        if self.neu(x) && self.neu(y) && (x == 0 || y == 0) {
-            return 0;
-        }
-        if x <= 0 || y <= 0 {
-            return HOLE;
-        }
-        if let Some(&v) = self.meet_c.get(&(x, y)) {
-            return v;
-        }
-        let ((a, b), (c, d)) = (self.nodes[x as usize], self.nodes[y as usize]);
-        let v = match (b == NO_CHILD, d == NO_CHILD) {
-            (true, true) => {
-                let m = self.meet(a, c);
-                self.mk(m, NO_CHILD)
-            }
-            (false, false) => {
-                let (m1, m2) = (self.meet(a, c), self.meet(b, d));
-                self.mk(m1, m2)
-            }
-            _ => HOLE,
-        };
-        self.meet_c.insert((x, y), v);
-        v
-    }
-
-    fn forget(&mut self, x: i32, y: i32) -> Option<usize> {
-        if let Some(&v) = self.forget_c.get(&(x, y)) {
-            return v;
-        }
-        let res = match (x, y) {
-            (x, y) if x == y => Some(self.ident(x)),
-            (_, HOLE) => Some(self.add_id(8, x)),
-            (_, 0) if self.neu(x) => Some(self.add_id(6, x)),
-            (x, y) if x > 0 && y > 0 => {
-                let ((a, b), (c, d)) = (self.nodes[x as usize], self.nodes[y as usize]);
-                let u = self.forget(a, c)?;
-                match (b == NO_CHILD, d == NO_CHILD) {
-                    (true, true) => Some(self.add(2, u, 0)),
-                    (false, false) => {
-                        let v = self.forget(b, d)?;
-                        Some(self.add(3, u, v))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        self.forget_c.insert((x, y), res);
-        res
-    }
-
-    fn sig(&mut self, x: i32, d: u8) -> u64 {
-        if x <= 0 || d == 0 {
-            return u64::from(x > 0);
-        }
-        if let Some(&h) = self.sig_c.get(&(x, d)) {
-            return h;
-        }
-        let (a, b) = self.nodes[x as usize];
-        let (ha, hb) = (
-            self.sig(a, d - 1),
-            if b == NO_CHILD {
-                u64::MAX
-            } else {
-                self.sig(b, d - 1)
-            },
-        );
-        let h = ha.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(17)
-            ^ hb.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        self.sig_c.insert((x, d), h);
-        h
-    }
-
-    fn tryloop(
-        &mut self,
-        lid: u64,
-        wh: bool,
-        x: i32,
-        y: i32,
-        path: &[usize],
-        h: usize,
-    ) -> Option<PatternCert> {
-        let ops = &path[h..];
-        let prog = if wh {
-            ops.contains(&0)
-        } else {
-            ops.iter().any(|&i| matches!(i, 1..=3))
-        };
-        let mut t = prog.then(|| self.meet(x, y))?;
-        for _ in 0..6 {
-            let (mut z, mut instr) = ((t > 0).then_some(t)?, Vec::with_capacity(ops.len()));
-            for &j in ops {
-                if j >= 5 {
-                    let (nz, ri) = self.project(z, j - 5, 0)?;
-                    z = nz;
-                    instr.push(5 + ri);
-                    continue;
-                }
-                let &(a, b) = (z > 0).then(|| &self.nodes[z as usize])?;
-                z = match j {
-                    0 => self.contract(z)?,
-                    1 if b == NO_CHILD => self.rw(a, 0, Rw::Expose),
-                    4 if b != NO_CHILD => a,
-                    2 if b != NO_CHILD && self.neu(a) => a,
-                    3 if b != NO_CHILD && self.neu(a) => b,
-                    _ => return None,
-                };
-                instr.push(j);
-            }
-            let s = self.meet(t, z);
-            if s == t {
-                let (fx, fz) = (self.forget(x, t)?, self.forget(z, t)?);
-                let mut full = path[..h].to_vec();
-                full.push(fx + 5);
-                let start = full.len();
-                full.extend(instr);
-                full.push(fz + 5);
-                let kind = if wh {
-                    PatternKind::Head
-                } else {
-                    PatternKind::Recurrence
-                };
-                return self.serialize(lid, kind, start, &full);
-            }
-            t = s;
-        }
-        None
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn explore_gen(
-        &mut self,
-        lid: u64,
-        wh: bool,
-        x: i32,
-        path: &[usize],
-        gen: Generalize,
-        active: &HashMap<(bool, i32), usize>,
-        done: &HashSet<i32>,
-    ) -> Option<PatternCert> {
-        let (depth, win, dist) = match gen {
-            Generalize::Standard => (3, 4, 100),
-            Generalize::Wide => (1, 12, 256),
-            Generalize::Off => return None,
-        };
-        if x <= 0 || self.proj_c.len() + self.meet_c.len() > MAX_GEN_CACHE {
-            return None;
-        }
-        let key = (wh, self.sig(x, depth));
-        let cands: Vec<_> = self
-            .prior
-            .get(&key)
-            .map(|v| v[v.len().saturating_sub(win)..].to_vec())
-            .unwrap_or_default();
-        for &(h, y) in cands.iter().rev() {
-            let live = active.contains_key(&(wh, y))
-                && !if wh {
-                    self.wh.contains_key(&y)
-                } else {
-                    done.contains(&y)
-                };
-            if h < path.len() && path.len() - h <= dist && live {
-                if let Some(c) = self.tryloop(lid, wh, y, x, path, h) {
-                    return Some(c);
-                }
-            }
-        }
-        self.prior.entry(key).or_default().push((path.len(), x));
-        None
-    }
-
-    fn emit_rule(
-        &self,
-        root: usize,
-        ids: &mut HashMap<usize, usize>,
-        out: &mut Vec<(u8, usize, usize)>,
-    ) -> usize {
-        let mut stack = vec![(root, false)];
-        while let Some((i, exp)) = stack.pop() {
-            if ids.contains_key(&i) {
-                continue;
-            }
-            let (op, a, b) = self.rules[i];
-            if exp {
-                let na = if matches!(op, 2..=6 | 8) { ids[&a] } else { a };
-                let nb = if matches!(op, 3 | 4) { ids[&b] } else { b };
-                ids.insert(i, out.len());
-                out.push((op, na, nb));
-            } else {
-                stack.push((i, true));
-                if matches!(op, 3 | 4) && !ids.contains_key(&b) {
-                    stack.push((b, false));
-                }
-                if matches!(op, 2..=6 | 8) && !ids.contains_key(&a) {
-                    stack.push((a, false));
-                }
-            }
-        }
-        ids[&root]
-    }
-
-    fn serialize(
-        &self,
-        lid: u64,
-        kind: PatternKind,
-        start: usize,
-        path: &[usize],
-    ) -> Option<PatternCert> {
-        if self.aborted || self.meta.iter().map(|m| m.2).max().unwrap_or(1) > self.size_limit {
-            return None;
-        }
-        let cyc = &path[start..];
-        let prog = if kind == PatternKind::Head {
-            cyc.contains(&0)
-        } else {
-            cyc.iter().any(|&k| matches!(k, 1..=3))
-        };
-        if !prog {
-            return None;
-        }
-        let cut = path[..start].iter().position(|&k| k == 4).unwrap_or(start);
-        let (mut ids, mut rules) = (HashMap::new(), Vec::new());
-        let mut enc = |xs: &[usize]| -> Vec<usize> {
-            xs.iter()
-                .map(|&k| {
-                    if k < 5 {
-                        k
-                    } else {
-                        self.emit_rule(k - 5, &mut ids, &mut rules) + 5
-                    }
-                })
-                .collect()
-        };
-        Some(PatternCert {
-            lid,
-            kind,
-            before: enc(&path[..cut]),
-            stem: enc(&path[cut..start]),
-            cycle: enc(cyc),
-            rules,
-        })
     }
 
     fn apply_rewrite(
@@ -855,8 +631,8 @@ fn solve_pattern_term(
             {
                 if let Some(c) = active
                     .get(&(true, x))
-                    .and_then(|&s| a.serialize(lid_rank, PatternKind::Head, s, &path))
-                    .or_else(|| a.explore_gen(lid_rank, true, x, &path, gen, &active, &done))
+                    .and_then(|&s| a.serialize(lid_rank, root, PatternKind::Head, s, &path))
+                    .or_else(|| a.explore_gen(lid_rank, root, true, x, &path, gen, &active, &done))
                 {
                     return Some(c);
                 }
@@ -873,8 +649,8 @@ fn solve_pattern_term(
             Task::Nf(x, path) if x > 0 && !done.contains(&x) => {
                 if let Some(c) = active
                     .get(&(false, x))
-                    .and_then(|&s| a.serialize(lid_rank, PatternKind::Recurrence, s, &path))
-                    .or_else(|| a.explore_gen(lid_rank, false, x, &path, gen, &active, &done))
+                    .and_then(|&s| a.serialize(lid_rank, root, PatternKind::Recurrence, s, &path))
+                    .or_else(|| a.explore_gen(lid_rank, root, false, x, &path, gen, &active, &done))
                 {
                     return Some(c);
                 }
@@ -962,6 +738,14 @@ fn find_pattern_term(lid_rank: u64, term: &SchemeTerm, deep: bool) -> Option<Pat
         (112, 3500, Off),
         (2080, 3500, Off),
         (6176, 3500, Off),
+        (-3, 3500, Standard),
+        (-2, 3500, Standard),
+        (-1, 3500, Standard),
+        (112, 3500, Standard),
+        (8192, 3500, Wide),
+        (-3, 6000, Standard),
+        (-2, 6000, Wide),
+        (112, 6000, Wide),
     ];
     let slice = if deep { MODES } else { &MODES[..6] };
     slice
@@ -994,5 +778,24 @@ mod tests {
         for n in [0u64, 1, 2, 13, 17, 21_185, 951_705] {
             assert!(find_pattern(n, true).is_none(), "must not prove LID {n}");
         }
+    }
+
+    #[test]
+    fn dead_branch_oversized_node_does_not_reject_small_cycle() {
+        let mut a = Arena::new(-1, 12);
+        let mut tree = Vec::new();
+        lid::decode(441, 0, &mut tree).unwrap();
+        let root = a.encode(&nodes_to_term(&tree).unwrap()).unwrap();
+        // Inject an unreachable oversized node in the arena (> size_limit = 12).
+        let mut big = root;
+        for _ in 0..4 {
+            big = a.mk(big, big);
+        }
+        assert!(a.size(big) > a.size_limit);
+        let cert = a.serialize(441, root, PatternKind::Head, 0, &[0]);
+        assert!(
+            cert.is_some(),
+            "dead oversized node must not poison reachable small cycle"
+        );
     }
 }

@@ -4,16 +4,20 @@
 use limb_codec::{edges, lid, Node, Rank};
 use limb_prove::cert::{format_route_batch, DivergenceCert};
 use limb_prove::demand_pos::prove_normal_demand;
-use limb_prove::extended_tables::{extended_plan, extended_tables, format_lean_certs};
-use limb_prove::fast::Scratch;
+use limb_prove::extended_tables::{
+    extended_fast_catalog, extended_plan, extended_tables, format_lean_certs,
+};
+use limb_prove::fast::{fast_catalog, Scratch};
+use limb_prove::memory::DivergenceMemory;
 use limb_prove::patterns::{find_pattern, format_pattern_batch, PatternCert};
 use limb_prove::rates::{find_rate, format_rate_batch, RateCert};
-use limb_prove::routes::{search_route, RouteCert, RouteMode, RouteOutcome};
+use limb_prove::routes::{find_fast_chain, search_route, RouteCert, RouteMode, RouteOutcome};
 use limb_prove::schemes::{find_scheme_multiphase, format_scheme_batch, SchemeCert};
 use limb_prove::synth_safe::{
-    format_inter_batch, format_synth_safe_batch, synth_safe, InterCert, SynthCert,
+    format_inter_batch, format_synth_safe_batch, synth_safe, synth_safe_deep, InterCert, SynthCert,
 };
 use limb_prove::tables::{self, Table};
+use limb_prove::tree::{wide_table_search, TableCatalog, TreeCert};
 use limb_prove::unitaries::{find_unitary, format_unitary_batch, UnitaryCert};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -48,6 +52,7 @@ struct StageCounts {
     certs_synth: usize,
     intersections: usize,
     schemes_ext: usize,
+    memory_ext: usize,
     bridges_ext: usize,
     late_pos_ext: usize,
     remaining: usize,
@@ -141,16 +146,17 @@ fn format_lids(lids: &[u64]) -> String {
     out
 }
 
-/// Stage 1: `HeadLinear(1500, 10000)` + `LightLinear(256, 2048)` against curated 461 tables.
+/// Stage 1: `HeadLinear(1500, 10000)` + `LightLinear(256, 2048)` against curated 461 tables
+/// using a single shared `RouteArena` (`find_fast_chain`).
 fn stage1_routes(lids: &[u64]) -> (Vec<RouteCert>, Vec<DivergenceCert>, Vec<u64>) {
+    const CHAIN: &[(RouteMode, usize, usize)] = &[
+        (RouteMode::HeadLinear, 1500, 10_000),
+        (RouteMode::LightLinear, 256, 2048),
+    ];
     let curated = tables::catalog();
     let results: Vec<(u64, Option<RouteOutcome>)> = lids
         .par_iter()
-        .map(|&lid| {
-            let out = search_route(lid, RouteMode::HeadLinear, 1500, 10_000, curated)
-                .or_else(|| search_route(lid, RouteMode::LightLinear, 256, 2048, curated));
-            (lid, out)
-        })
+        .map(|&lid| (lid, find_fast_chain(lid, CHAIN, curated)))
         .collect();
     let (mut routes, mut certs, mut rem) = (Vec::new(), Vec::new(), Vec::new());
     for (lid, out) in results {
@@ -218,9 +224,13 @@ struct Stage3Out {
     remaining: Vec<u64>,
 }
 
-/// Stage 3: ALL 2,000 extended tables (`Scratch::find_deep`) + curated `BestFirst(160, 2048)` /
-/// `FullStrategies(160, 2048)` + extended `BestFirst` / `FullStrategies`.
+/// Stage 3: ALL 2,000 extended tables (`Scratch::find_deep`) + wide-term table fallback +
+/// curated `BestFirst`/`FullStrategies` (`find_fast_chain`) + extended `BestFirst`.
 fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
+    const CUR_CHAIN: &[(RouteMode, usize, usize)] = &[
+        (RouteMode::BestFirst, 256, 4096),
+        (RouteMode::FullStrategies, 256, 4096),
+    ];
     let all_ext = extended_tables();
     let plan = extended_plan(4, all_ext.len());
     let ext_hits: Vec<(u64, Option<DivergenceCert>)> = lids
@@ -232,7 +242,7 @@ fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
             (lid, hit)
         })
         .collect();
-    let (mut ext_certs, mut after_ext) = (Vec::new(), Vec::new());
+    let (mut curated_certs, mut ext_certs, mut after_ext) = (Vec::new(), Vec::new(), Vec::new());
     for (lid, hit) in ext_hits {
         match hit {
             Some(c) => ext_certs.push(c),
@@ -240,17 +250,54 @@ fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
         }
     }
 
-    // Curated 461-table BestFirst + FullStrategies (closes 73411305, 76441575, 79095783, 84157737...).
-    let curated = tables::catalog();
-    let cur_hits: Vec<(u64, Option<RouteOutcome>)> = after_ext
+    // Wide-term safe-table fallback (`96 < ops.len() <= 1024`) skipped by `Scratch::find_deep`.
+    let curated_fast = fast_catalog();
+    let ext_fast = extended_fast_catalog();
+    let wide_hits: Vec<(u64, Option<(TableCatalog, DivergenceCert)>)> = after_ext
         .par_iter()
-        .map(|&lid| {
-            let out = search_route(lid, RouteMode::BestFirst, 256, 4096, curated)
-                .or_else(|| search_route(lid, RouteMode::FullStrategies, 256, 4096, curated));
-            (lid, out)
+        .map(|&n| {
+            let mut tree = Vec::new();
+            if lid::decode(n, 0, &mut tree).is_none() {
+                return (n, None);
+            }
+            let found = wide_table_search(&tree, curated_fast, TableCatalog::Curated, 4)
+                .or_else(|| wide_table_search(&tree, ext_fast, TableCatalog::Extended, 4));
+            let hit = match found {
+                Some(TreeCert::TableOrPeriodic {
+                    catalog,
+                    rounds,
+                    kind,
+                    paths,
+                }) => Some((
+                    catalog,
+                    DivergenceCert {
+                        lid: n,
+                        rounds,
+                        kind,
+                        paths,
+                    },
+                )),
+                _ => None,
+            };
+            (n, hit)
         })
         .collect();
-    let (mut curated_certs, mut routes, mut after_cur) = (Vec::new(), Vec::new(), Vec::new());
+    let mut after_wide = Vec::new();
+    for (lid, hit) in wide_hits {
+        match hit {
+            Some((TableCatalog::Curated, dc)) => curated_certs.push(dc),
+            Some((TableCatalog::Extended, dc)) => ext_certs.push(dc),
+            None => after_wide.push(lid),
+        }
+    }
+
+    // Curated 461-table BestFirst + FullStrategies via shared RouteArena (`find_fast_chain`).
+    let curated = tables::catalog();
+    let cur_hits: Vec<(u64, Option<RouteOutcome>)> = after_wide
+        .par_iter()
+        .map(|&lid| (lid, find_fast_chain(lid, CUR_CHAIN, curated)))
+        .collect();
+    let (mut routes, mut after_cur) = (Vec::new(), Vec::new());
     for (lid, out) in cur_hits {
         match out {
             Some(RouteOutcome::Table(dc)) => curated_certs.push(dc),
@@ -259,14 +306,15 @@ fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
         }
     }
 
-    // Extended BestFirst + FullStrategies against top 320 extended tables.
+    // Extended BestFirst against top 320 extended tables (FullStrategies already ran above).
     let ext_slice = &all_ext[..320.min(all_ext.len())];
     let bf_hits: Vec<(u64, Option<RouteOutcome>)> = after_cur
         .par_iter()
         .map(|&lid| {
-            let out = search_route(lid, RouteMode::BestFirst, 96, 2048, ext_slice)
-                .or_else(|| search_route(lid, RouteMode::FullStrategies, 128, 2048, ext_slice));
-            (lid, out)
+            (
+                lid,
+                search_route(lid, RouteMode::BestFirst, 96, 2048, ext_slice),
+            )
         })
         .collect();
     let mut rem = Vec::new();
@@ -413,22 +461,32 @@ struct Stage4Out {
     synth_safe: Vec<(u64, Vec<String>, Table)>,
     intersections: Vec<InterCert>,
     schemes: Vec<SchemeCert>,
+    memory_text: String,
+    memory_count: usize,
     bridges_text: String,
     bridges_count: usize,
     late_pos: Vec<u64>,
     remaining: Vec<u64>,
 }
 
-/// Stage 4: `synth_safe` (`Trap.Safe` + `Marcas501`) + multi-phase schemes + bitset bridges +
-/// `demand_pos` (`positivos501` + `5.12M` compact + `Machine::run`).
+/// Stage 4: `synth_safe` (`synth_safe_deep` when not `--fast`) + multi-phase schemes +
+/// `DivergenceMemory` (`memory.txt`) + bitset bridges + `demand_pos`.
 fn stage4_synth_schemes_bridges_demand(
     lids: &[u64],
     closed_so_far: &HashSet<u64>,
     opts: &CloseOpts<'_>,
 ) -> Result<Stage4Out, String> {
+    let deep = opts.deep_patterns;
     let synth_hits: Vec<(u64, Option<SynthCert>)> = lids
         .par_iter()
-        .map(|&lid| (lid, synth_safe(lid, 3)))
+        .map(|&lid| {
+            let hit = if deep {
+                synth_safe_deep(lid, 3)
+            } else {
+                synth_safe(lid, 3)
+            };
+            (lid, hit)
+        })
         .collect();
     let (mut synth_safe_vec, mut intersections, mut rem) = (Vec::new(), Vec::new(), Vec::new());
     let mut closed_now = closed_so_far.clone();
@@ -464,6 +522,27 @@ fn stage4_synth_schemes_bridges_demand(
     }
     schemes.sort_by_key(|c| c.lid);
     rem = after_sc;
+
+    // Closed-subtree WHNF / non-normalization divergence memory (`memory.txt`).
+    let mut mem = DivergenceMemory::new();
+    mem.seed_canonical();
+    for sc in &schemes {
+        mem.seed_scheme(sc);
+    }
+    let mut mem_closed: HashSet<u64> = HashSet::new();
+    for &lid in &rem {
+        if mem.propose(lid, 32, 2048, true).is_some() {
+            mem_closed.insert(lid);
+            closed_now.insert(lid);
+        }
+    }
+    let memory_count = mem_closed.len();
+    let memory_text = if memory_count > 0 {
+        mem.format_lean_for(&mem_closed)
+    } else {
+        String::new()
+    };
+    rem.retain(|n| !mem_closed.contains(n));
 
     let mut bridges_text = String::new();
     let mut bridges_count = 0usize;
@@ -503,6 +582,8 @@ fn stage4_synth_schemes_bridges_demand(
         synth_safe: synth_safe_vec,
         intersections,
         schemes,
+        memory_text,
+        memory_count,
         bridges_text,
         bridges_count,
         late_pos,
@@ -518,10 +599,10 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
         c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
         c.certs_ext, c.routes_ext, c.certs_synth, c.intersections, c.schemes_ext,
-        c.bridges_ext, c.late_pos_ext
+        c.memory_ext, c.bridges_ext, c.late_pos_ext
     )
 }
 
@@ -589,6 +670,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     counts.certs_synth = s4.synth_safe.len();
     counts.intersections = s4.intersections.len();
     counts.schemes_ext = s4.schemes.len();
+    counts.memory_ext = s4.memory_count;
     counts.bridges_ext = s4.bridges_count;
     counts.late_pos_ext = s4.late_pos.len();
     counts.remaining = s4.remaining.len();
@@ -608,6 +690,9 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         "schemes_ext.txt",
         &format_scheme_batch(&s4.schemes),
     )?;
+    if !s4.memory_text.is_empty() {
+        write_text(out_dir, "memory.txt", &s4.memory_text)?;
+    }
     if !s4.bridges_text.is_empty() {
         write_text(out_dir, "bridges_ext.txt", &s4.bridges_text)?;
     }
@@ -625,11 +710,11 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} certs_synth={} inter={} schemes={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} certs_synth={} inter={} schemes={} memory={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
         counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
         counts.patterns, counts.certs_ext, counts.routes_ext, counts.certs_synth,
-        counts.intersections, counts.schemes_ext, counts.bridges_ext, counts.late_pos_ext,
-        counts.remaining, opts.out_dir
+        counts.intersections, counts.schemes_ext, counts.memory_ext, counts.bridges_ext,
+        counts.late_pos_ext, counts.remaining, opts.out_dir
     );
     Ok(())
 }

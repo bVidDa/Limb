@@ -92,16 +92,25 @@ def seed (line : String) : Option Entry := do
           return ⟨n, t, true, dec, scope, loopHead h p (eq ▸ s)⟩
         else none
       | "H", pre :: "r" :: left :: pat :: arg :: paths :: pos :: b :: rest =>
-        let m ← parsePhase pat paths pos b
-        let w ← parseTerm arg
-        guard (inScope 0 w)
-        let ⟨v, p⟩ ← walk t (← parseSteps pre)
-        let ⟨a, s⟩ ← spine v (← parsePath left)
-        if eq : a = subst 0 w m.pattern then
-          let cycle ← chain true m m.pattern (← parseRest rest)
-          let h := headFamily cycle.down w
-          return ⟨n, t, true, dec, scope, (h.spine (eq ▸ s)).before p⟩
-        else none
+        if arg.contains ',' then
+          let ⟨j, h⟩ ← checkLine line
+          if eq : j = n then
+            return ⟨n, t, false, dec, scope, by
+              obtain ⟨u, d, bad⟩ := h
+              rw [eq, dec] at d
+              exact Option.some.inj d ▸ bad⟩
+          else none
+        else
+          let m ← parsePhase pat paths pos b
+          let w ← parseTerm arg
+          guard (inScope 0 w)
+          let ⟨v, p⟩ ← walk t (← parseSteps pre)
+          let ⟨a, s⟩ ← spine v (← parsePath left)
+          if eq : a = subst 0 w m.pattern then
+            let cycle ← chain true m m.pattern (← parseRest rest)
+            let h := headFamily cycle.down w
+            return ⟨n, t, true, dec, scope, (h.spine (eq ▸ s)).before p⟩
+          else none
       | _, _ =>
         let ⟨j, h⟩ ← checkLine line
         if eq : j = n then

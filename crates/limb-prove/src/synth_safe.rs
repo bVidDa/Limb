@@ -1,18 +1,20 @@
 //! Pure-Rust, `wasm32`-compatible synthesizer for `Trap.Safe` marking tables (`Verify.lean`)
 //! and 2-mark intersection tables (`lean/Theory/Intersections.lean`, `Marcas501`).
 //!
-//! Combines a compact CDCL SAT solver over the marking-derivation CNF from `tablas100` /
-//! `marcas501_sat` with bitmask forward verification and greedy rule minimization.
+//! Combines a compact CDCL SAT solver (`crate::cdcl::Sat`) over the marking-derivation CNF from
+//! `tablas100` / `marcas501_sat` with bounded redex BFS, staged 3-tier search, bitmask forward
+//! verification, and greedy rule minimization.
 
+use crate::cdcl::Sat;
 use crate::rates::nodes_to_term;
 use crate::schemes::{contract, decode_term, SchemeTerm};
 use crate::tables::{expand_table, format_lean_table, Table};
 use limb_codec::Node;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-const MAX_MARKS: usize = 9;
+const MAX_MARKS: usize = 10;
 const MAX_TERM_NODES: usize = 180;
-const MAX_CNF_CLAUSES: usize = 90_000;
+const MAX_REDEXES: usize = 24;
 const UNUSED_ARG: u8 = u8::MAX;
 const SINGLE_ZERO: u8 = u8::MAX - 1;
 
@@ -92,225 +94,6 @@ pub fn format_synth_safe_batch(certs: &[(u64, Vec<String>, Table)]) -> Option<St
             .map(|l| format!("{l}\n"))
             .collect(),
     )
-}
-
-// ---------- Compact pure-Rust CDCL SAT solver (2-watched literals + 1-UIP) ----------
-
-#[inline]
-fn lv(val: &[i8], l: u32) -> i8 {
-    let v = val[(l >> 1) as usize];
-    if (l & 1) == 0 {
-        v
-    } else {
-        -v
-    }
-}
-
-struct Sat {
-    clauses: Vec<Vec<u32>>,
-    watches: Vec<Vec<u32>>,
-    val: Vec<i8>,
-    phase: Vec<i8>,
-    level: Vec<u32>,
-    reason: Vec<u32>,
-    trail: Vec<u32>,
-    lim: Vec<usize>,
-    qhead: usize,
-    act: Vec<u64>,
-    inc: u64,
-    unsat: bool,
-}
-
-impl Sat {
-    fn new(n: usize, prefer_false: usize) -> Self {
-        let mut phase = vec![1i8; n];
-        phase[..prefer_false.min(n)].fill(-1);
-        Self {
-            clauses: Vec::new(),
-            watches: vec![Vec::new(); n * 2],
-            val: vec![0; n],
-            phase,
-            level: vec![0; n],
-            reason: vec![u32::MAX; n],
-            trail: Vec::with_capacity(n),
-            lim: Vec::new(),
-            qhead: 0,
-            act: vec![0; n],
-            inc: 1 << 16,
-            unsat: false,
-        }
-    }
-
-    fn enq(&mut self, l: u32, r: u32) -> bool {
-        let c = lv(&self.val, l);
-        if c != 0 {
-            return c > 0;
-        }
-        let v = (l >> 1) as usize;
-        self.val[v] = if (l & 1) == 0 { 1 } else { -1 };
-        self.level[v] = self.lim.len() as u32;
-        self.reason[v] = r;
-        self.trail.push(l);
-        true
-    }
-
-    fn add(&mut self, mut c: Vec<u32>) {
-        if self.unsat {
-            return;
-        }
-        c.sort_unstable();
-        c.dedup();
-        if c.windows(2).any(|w| w[0] == (w[1] ^ 1)) || c.iter().any(|&l| lv(&self.val, l) == 1) {
-            return;
-        }
-        c.retain(|&l| lv(&self.val, l) != -1);
-        match c.len() {
-            0 => self.unsat = true,
-            1 => self.unsat |= !self.enq(c[0], u32::MAX),
-            _ => {
-                let ci = self.clauses.len() as u32;
-                self.watches[c[0] as usize].push(ci);
-                self.watches[c[1] as usize].push(ci);
-                self.clauses.push(c);
-            }
-        }
-    }
-
-    fn propagate(&mut self) -> Option<u32> {
-        while self.qhead < self.trail.len() {
-            let p = self.trail[self.qhead] ^ 1;
-            self.qhead += 1;
-            let mut ws = std::mem::take(&mut self.watches[p as usize]);
-            let (mut keep, mut confl, mut i) = (0, None, 0);
-            while i < ws.len() {
-                let ci = ws[i];
-                i += 1;
-                let c = &mut self.clauses[ci as usize];
-                if c[0] == p {
-                    c.swap(0, 1);
-                }
-                let f = c[0];
-                if lv(&self.val, f) == 1 {
-                    ws[keep] = ci;
-                    keep += 1;
-                    continue;
-                }
-                if let Some(k) = (2..c.len()).find(|&k| lv(&self.val, c[k]) != -1) {
-                    c.swap(1, k);
-                    self.watches[c[1] as usize].push(ci);
-                    continue;
-                }
-                ws[keep] = ci;
-                keep += 1;
-                if lv(&self.val, f) == -1 {
-                    confl = Some(ci);
-                    ws.copy_within(i.., keep);
-                    keep += ws.len() - i;
-                    break;
-                }
-                self.enq(f, ci);
-            }
-            ws.truncate(keep);
-            self.watches[p as usize] = ws;
-            if confl.is_some() {
-                self.qhead = self.trail.len();
-                return confl;
-            }
-        }
-        None
-    }
-
-    fn solve(&mut self, budget: usize) -> Option<Vec<bool>> {
-        if self.unsat {
-            return None;
-        }
-        let (mut seen, mut confls) = (vec![false; self.val.len()], 0usize);
-        loop {
-            if let Some(mut confl) = self.propagate() {
-                confls += 1;
-                if self.lim.is_empty() || confls > budget {
-                    return None;
-                }
-                let cur = self.lim.len() as u32;
-                let (mut learnt, mut cnt, mut bt, mut idx, mut skip) =
-                    (vec![0u32], 0usize, 0u32, self.trail.len(), 0usize);
-                loop {
-                    for k in skip..self.clauses[confl as usize].len() {
-                        let q = self.clauses[confl as usize][k];
-                        let v = (q >> 1) as usize;
-                        if !seen[v] && self.level[v] > 0 {
-                            seen[v] = true;
-                            self.act[v] = self.act[v].saturating_add(self.inc);
-                            if self.act[v] > (1u64 << 56) {
-                                self.act.iter_mut().for_each(|a| *a >>= 28);
-                                self.inc = (self.inc >> 28).max(1);
-                            }
-                            if self.level[v] == cur {
-                                cnt += 1;
-                            } else {
-                                learnt.push(q);
-                                bt = bt.max(self.level[v]);
-                            }
-                        }
-                    }
-                    let pl = loop {
-                        idx -= 1;
-                        let l = self.trail[idx];
-                        if seen[(l >> 1) as usize] {
-                            break l;
-                        }
-                    };
-                    let pv = (pl >> 1) as usize;
-                    seen[pv] = false;
-                    cnt -= 1;
-                    if cnt == 0 {
-                        learnt[0] = pl ^ 1;
-                        break;
-                    }
-                    confl = self.reason[pv];
-                    skip = 1;
-                }
-                learnt[1..]
-                    .iter()
-                    .for_each(|&l| seen[(l >> 1) as usize] = false);
-                self.inc = self.inc.saturating_add((self.inc >> 4).max(1));
-                let cut = self.lim[bt as usize];
-                for &l in &self.trail[cut..] {
-                    let v = (l >> 1) as usize;
-                    self.phase[v] = self.val[v];
-                    self.val[v] = 0;
-                    self.reason[v] = u32::MAX;
-                }
-                self.trail.truncate(cut);
-                self.lim.truncate(bt as usize);
-                self.qhead = cut;
-                if learnt.len() == 1 {
-                    self.enq(learnt[0], u32::MAX);
-                } else {
-                    if let Some(p) = learnt[1..]
-                        .iter()
-                        .position(|&l| self.level[(l >> 1) as usize] == bt)
-                    {
-                        learnt.swap(1, p + 1);
-                    }
-                    let (ci, first) = (self.clauses.len() as u32, learnt[0]);
-                    self.watches[learnt[0] as usize].push(ci);
-                    self.watches[learnt[1] as usize].push(ci);
-                    self.clauses.push(learnt);
-                    self.enq(first, ci);
-                }
-            } else {
-                let Some(v) = (0..self.val.len())
-                    .filter(|&v| self.val[v] == 0)
-                    .max_by_key(|&v| self.act[v])
-                else {
-                    return Some(self.val.iter().map(|&x| x > 0).collect());
-                };
-                self.lim.push(self.trail.len());
-                self.enq(((v as u32) << 1) | u32::from(self.phase[v] < 0), u32::MAX);
-            }
-        }
-    }
 }
 
 // ---------- Compact term arena & exact bitmask Marcas501 checker ----------
@@ -466,6 +249,7 @@ struct Cnf<'a> {
     style: Style,
     nvars: i32,
     cnf: Vec<Vec<i32>>,
+    max_clauses: usize,
     conj_c: HashMap<(i32, i32), i32>,
     apply_c: HashMap<([i32; MAX_MARKS], [i32; MAX_MARKS]), [i32; MAX_MARKS]>,
     eval_c: HashMap<(u16, Vec<u8>), [i32; MAX_MARKS]>,
@@ -473,6 +257,7 @@ struct Cnf<'a> {
 }
 
 impl<'a> Cnf<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         arena: &'a Arena,
         marks: usize,
@@ -481,6 +266,7 @@ impl<'a> Cnf<'a> {
         style: Style,
         with_zero: bool,
         out_zero: bool,
+        max_clauses: usize,
     ) -> Self {
         let mut args = vec![Vec::new()];
         if with_zero {
@@ -500,6 +286,7 @@ impl<'a> Cnf<'a> {
             style,
             nvars: 2 + shape_cnt as i32,
             cnf: Vec::new(),
+            max_clauses,
             conj_c: HashMap::new(),
             apply_c: HashMap::new(),
             eval_c: HashMap::new(),
@@ -519,7 +306,7 @@ impl<'a> Cnf<'a> {
     }
 
     fn push(&mut self, cl: Vec<i32>) {
-        if self.cnf.len() >= MAX_CNF_CLAUSES {
+        if self.cnf.len() >= self.max_clauses {
             self.overflow = true;
         } else {
             self.cnf.push(cl);
@@ -713,6 +500,32 @@ struct Cfg<'a> {
     out_zero: bool,
     spine: bool,
     budget: usize,
+    max_clauses: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn cfg<'a>(
+    marks: usize,
+    inputs: usize,
+    pairs: &'a [(u32, u32)],
+    style: Style,
+    with_zero: bool,
+    out_zero: bool,
+    spine: bool,
+    budget: usize,
+    max_clauses: usize,
+) -> Cfg<'a> {
+    Cfg {
+        marks,
+        inputs,
+        pairs,
+        style,
+        with_zero,
+        out_zero,
+        spine,
+        budget,
+        max_clauses,
+    }
 }
 
 fn solve_cfg(arena: &Arena, root: u16, cfg: Cfg<'_>) -> Option<Vec<(u32, Vec<u32>, u32)>> {
@@ -725,9 +538,21 @@ fn solve_cfg(arena: &Arena, root: u16, cfg: Cfg<'_>) -> Option<Vec<(u32, Vec<u32
         out_zero,
         spine,
         budget,
+        max_clauses,
     } = cfg;
-    let mut b = Cnf::new(arena, marks, inputs, pairs, style, with_zero, out_zero);
+    let mut b = Cnf::new(
+        arena,
+        marks,
+        inputs,
+        pairs,
+        style,
+        with_zero,
+        out_zero,
+        max_clauses,
+    );
     let scnt = (b.nvars - 2) as usize;
+    let mut spine_sel = [0i32; MAX_MARKS];
+    let mut spine_has_tail = false;
     let goals: Vec<i32> = if spine {
         // Decompose outer λ^k. ((λx. body) arg) tail... reserving mark 2 for `arg` (tablas100 espina).
         let (mut cur, mut env) = (root, Vec::new());
@@ -744,16 +569,33 @@ fn solve_cfg(arena: &Arena, root: u16, cfg: Cfg<'_>) -> Option<Vec<(u32, Vec<u32
             return None;
         };
         let arg = tail.pop()?;
-        if !tail.is_empty() {
-            return None;
-        }
         let g1 = b.derive(arg, &env)[2];
         let mut benv = Vec::with_capacity(env.len() + 1);
         let m2_tag = b.args.iter().position(|xs| xs.as_slice() == [2])? as u8;
         benv.push(m2_tag);
         benv.extend_from_slice(&env);
-        let g2 = b.derive(body, &benv)[1];
-        vec![g1, g2]
+        if tail.is_empty() {
+            let g2 = b.derive(body, &benv)[1];
+            vec![g1, g2]
+        } else {
+            spine_has_tail = true;
+            let bvec = b.derive(body, &benv);
+            for (r, &br) in bvec.iter().enumerate().take(marks) {
+                if br != 0 {
+                    let s = b.fresh();
+                    spine_sel[r] = s;
+                    if br != 1 {
+                        b.push(vec![-s, br]);
+                    }
+                }
+            }
+            let mut acc = spine_sel;
+            for &t_arg in tail.iter().rev() {
+                let tv = b.derive(t_arg, &env);
+                acc = b.apply(acc, tv);
+            }
+            vec![g1, acc[1]]
+        }
     } else {
         vec![b.derive(root, &[])[1]]
     };
@@ -790,7 +632,15 @@ fn solve_cfg(arena: &Arena, root: u16, cfg: Cfg<'_>) -> Option<Vec<(u32, Vec<u32
         extra.extend((1..marks).map(|ob| (1, vec![], ob as u32)));
     }
     if spine {
-        extra.push((marks as u32, vec![2], 1));
+        if spine_has_tail {
+            for (r, &s) in spine_sel.iter().enumerate().take(marks) {
+                if s >= 2 && model[(s - 2) as usize] {
+                    extra.push((marks as u32, vec![2], r as u32));
+                }
+            }
+        } else {
+            extra.push((marks as u32, vec![2], 1));
+        }
     }
     extra.sort();
     extra.dedup();
@@ -806,157 +656,255 @@ fn solve_cfg(arena: &Arena, root: u16, cfg: Cfg<'_>) -> Option<Vec<(u32, Vec<u32
     Some(extra)
 }
 
-fn step_path(t: &SchemeTerm, leftmost: bool, out: &mut String) -> bool {
+// ---------- Bounded redex BFS pre-reduction with pre-built Arenas ----------
+
+struct PreState {
+    arena: Arena,
+    root: u16,
+    paths: Vec<String>,
+}
+
+fn collect_redexes(t: &SchemeTerm, path: &mut String, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
     match t {
-        SchemeTerm::Var(_) => false,
+        SchemeTerm::Var(_) => {}
         SchemeTerm::Lam(b) => {
-            out.push('0');
-            if step_path(b, leftmost, out) {
-                true
-            } else {
-                out.pop();
-                false
-            }
+            path.push('0');
+            collect_redexes(b, path, out, limit);
+            path.pop();
         }
         SchemeTerm::App(f, a) => {
             if matches!(f.as_ref(), SchemeTerm::Lam(_)) {
-                return true;
+                out.push(path.clone());
             }
-            out.push('0');
-            if step_path(f, leftmost, out) {
-                return true;
-            }
-            out.pop();
-            if leftmost {
-                out.push('1');
-                if step_path(a, true, out) {
-                    return true;
-                }
-                out.pop();
-            }
-            false
+            path.push('0');
+            collect_redexes(f, path, out, limit);
+            path.pop();
+            path.push('1');
+            collect_redexes(a, path, out, limit);
+            path.pop();
         }
     }
 }
 
-fn collect_pre(root: &SchemeTerm, max_pre: usize) -> Vec<(SchemeTerm, Vec<String>)> {
-    let mut out = vec![(root.clone(), Vec::new())];
-    for leftmost in [false, true] {
-        let (mut cur, mut pre) = (root.clone(), Vec::new());
-        for _ in 0..max_pre {
-            let mut p = String::from("r");
-            if !step_path(&cur, leftmost, &mut p) {
+fn collect_pre(root: &SchemeTerm, max_pre: usize, max_states: usize) -> Vec<PreState> {
+    let Some((arena, tid)) = Arena::from_scheme(root) else {
+        return Vec::new();
+    };
+    let mut out = vec![PreState {
+        arena,
+        root: tid,
+        paths: Vec::new(),
+    }];
+    let max_depth = max_pre.min(3);
+    if max_depth == 0 || max_states <= 1 {
+        return out;
+    }
+    let mut visited = HashSet::with_capacity(max_states);
+    visited.insert(root.clone());
+    let mut queue = VecDeque::from([(root.clone(), Vec::<String>::new())]);
+    let (mut pbuf, mut rpaths) = (String::with_capacity(32), Vec::with_capacity(MAX_REDEXES));
+    while let Some((cur, pre)) = queue.pop_front() {
+        if pre.len() >= max_depth || out.len() >= max_states {
+            continue;
+        }
+        rpaths.clear();
+        pbuf.clear();
+        pbuf.push('r');
+        collect_redexes(&cur, &mut pbuf, &mut rpaths, MAX_REDEXES);
+        for p in &rpaths {
+            if out.len() >= max_states {
                 break;
             }
-            let Some(next) = contract(&cur, &p).filter(|n| n.fits_budget(MAX_TERM_NODES)) else {
-                break;
+            let Some(next) = contract(&cur, p).filter(|n| n.fits_budget(MAX_TERM_NODES)) else {
+                continue;
             };
-            pre.push(p);
-            cur = next;
-            if !out.iter().any(|(t, _)| t == &cur) {
-                out.push((cur.clone(), pre.clone()));
+            if !visited.insert(next.clone()) {
+                continue;
+            }
+            let Some((a, rid)) = Arena::from_scheme(&next) else {
+                continue;
+            };
+            let mut npre = pre.clone();
+            npre.push(p.clone());
+            out.push(PreState {
+                arena: a,
+                root: rid,
+                paths: npre.clone(),
+            });
+            if npre.len() < max_depth && out.len() < max_states {
+                queue.push_back((next, npre));
             }
         }
     }
     out
 }
 
-fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize) -> Option<SynthCert> {
-    let states = collect_pre(root, max_pre);
-    // (marks, inputs, style, with_zero, out_zero, spine, budget)
-    const SAFE: &[(usize, usize, Style, bool, bool, bool, usize)] = &[
-        (4, 3, Style::Aux, true, false, false, 300),
-        (5, 4, Style::Aux, true, true, true, 500),
-        (5, 4, Style::Aux, true, false, false, 500),
-        (5, 4, Style::Absorb, false, false, false, 500),
-        (6, 5, Style::Aux, true, true, true, 700),
-        (6, 5, Style::Aux, true, true, false, 700),
-        (6, 4, Style::Free, false, false, false, 700),
-        (7, 6, Style::Aux, false, false, true, 1200),
-        (7, 6, Style::Aux, false, true, true, 1200),
-        (7, 5, Style::Aux, false, false, false, 800),
-        (7, 4, Style::Absorb, false, false, false, 800),
-        (8, 7, Style::Aux, false, false, true, 1200),
-        (8, 4, Style::Aux, false, false, false, 900),
-        (7, 3, Style::Bottom, false, false, false, 700),
-    ];
-    type InterSpec = (usize, usize, &'static [(u32, u32)], Style, bool, usize);
-    const INTER: &[InterSpec] = &[
-        (5, 3, &[(2, 3)], Style::Aux, false, 600),
-        (5, 3, &[(1, 2), (2, 3)], Style::Free, false, 600),
-        (6, 4, &[(2, 3), (2, 4)], Style::Aux, false, 800),
-        (6, 4, &[(2, 3), (2, 4)], Style::Aux, true, 800),
-        (7, 4, &[(2, 3), (2, 4)], Style::Aux, false, 900),
-        (7, 3, &[(2, 3)], Style::Bottom, false, 800),
-    ];
-    let finish = |paths: &[String], extra: Vec<(u32, Vec<u32>, u32)>| -> Option<SynthCert> {
-        if extra.iter().all(|(_, a, _)| a.len() <= 1) {
-            let flat: Vec<_> = extra
-                .into_iter()
-                .map(|(f, a, b)| (f, a.first().map_or(-1, |&x| x as i32), b))
-                .collect();
-            Some(SynthCert::Safe {
-                lid,
-                paths: paths.to_vec(),
-                table: expand_table(&flat)?,
-            })
-        } else {
-            Some(SynthCert::Inter(InterCert {
-                lid,
-                paths: paths.to_vec(),
-                rows: expand_rows(&extra),
-            }))
-        }
-    };
-    for &(marks, inputs, style, with_zero, out_zero, spine, budget) in SAFE {
-        let cfg = Cfg {
+// ---------- Unified 3-tier SAFE + INTER configuration schedule ----------
+
+type TierSpec = (usize, usize, &'static [(u32, u32)], Style, bool, bool, bool);
+
+const P0: &[(u32, u32)] = &[];
+const P02: &[(u32, u32)] = &[(0, 2)];
+const P23: &[(u32, u32)] = &[(2, 3)];
+const P12_23: &[(u32, u32)] = &[(1, 2), (2, 3)];
+const P23_24: &[(u32, u32)] = &[(2, 3), (2, 4)];
+const P23_24_34: &[(u32, u32)] = &[(2, 3), (2, 4), (3, 4)];
+const P12_23_24: &[(u32, u32)] = &[(1, 2), (2, 3), (2, 4)];
+const P23_24_25_34: &[(u32, u32)] = &[(2, 3), (2, 4), (2, 5), (3, 4)];
+
+const TIER1: &[TierSpec] = &[
+    // Ordinary Trap.Safe (marks 4..8, budget = 1_000, max_clauses = 90_000)
+    (4, 3, P0, Style::Aux, true, false, false),
+    (5, 4, P0, Style::Aux, true, true, true),
+    (5, 4, P0, Style::Aux, true, false, false),
+    (5, 4, P0, Style::Absorb, false, false, false),
+    (6, 5, P0, Style::Aux, true, true, true),
+    (6, 5, P0, Style::Aux, true, true, false),
+    (6, 4, P0, Style::Free, false, false, false),
+    (7, 6, P0, Style::Aux, false, false, true),
+    (7, 6, P0, Style::Aux, false, true, true),
+    (7, 5, P0, Style::Aux, false, false, false),
+    (7, 4, P0, Style::Absorb, false, false, false),
+    (7, 3, P0, Style::Bottom, false, false, false),
+    (8, 7, P0, Style::Aux, false, false, true),
+    (8, 4, P0, Style::Aux, false, false, false),
+    // Intersection marks 5..7 with with_zero/out_zero and all 7 pair shapes
+    (5, 3, P02, Style::Aux, true, true, false),
+    (5, 3, P23, Style::Aux, false, false, false),
+    (5, 3, P23, Style::Aux, true, true, true),
+    (5, 3, P12_23, Style::Free, false, false, false),
+    (6, 4, P23_24, Style::Aux, false, false, false),
+    (6, 4, P23_24, Style::Aux, true, true, true),
+    (6, 4, P23_24_34, Style::Aux, true, false, false),
+    (6, 4, P12_23_24, Style::Free, false, true, false),
+    (6, 5, P23_24_25_34, Style::Aux, false, false, true),
+    (7, 4, P23_24, Style::Aux, false, false, false),
+    (7, 4, P23_24_34, Style::Aux, true, true, true),
+    (7, 5, P23_24_25_34, Style::Aux, true, true, false),
+    (7, 3, P23, Style::Bottom, false, false, false),
+];
+
+const TIER2: &[TierSpec] = &[
+    // Deep Tier 2: budget = 8_000, max_clauses = 150_000, marks = 7..9
+    (7, 6, P0, Style::Aux, true, true, true),
+    (7, 5, P0, Style::Free, true, true, false),
+    (7, 4, P23_24_34, Style::Aux, true, true, false),
+    (7, 4, P12_23_24, Style::Free, true, true, true),
+    (8, 7, P0, Style::Aux, true, true, true),
+    (8, 6, P0, Style::Aux, true, false, false),
+    (8, 5, P0, Style::Absorb, false, true, false),
+    (8, 5, P23_24, Style::Aux, true, true, true),
+    (8, 5, P23_24_25_34, Style::Aux, false, true, false),
+    (9, 8, P0, Style::Aux, false, false, true),
+    (9, 6, P0, Style::Aux, false, true, false),
+    (9, 5, P23_24, Style::Aux, false, false, true),
+];
+
+const TIER3: &[TierSpec] = &[
+    // Deep Tier 3: budget = 20_000, max_clauses = 150_000, marks = 9..10
+    (9, 8, P0, Style::Aux, true, true, true),
+    (9, 6, P0, Style::Free, false, true, false),
+    (9, 5, P23_24_34, Style::Aux, true, true, false),
+    (9, 5, P23_24_25_34, Style::Aux, false, true, true),
+    (10, 9, P0, Style::Aux, false, false, true),
+    (10, 7, P0, Style::Aux, false, true, false),
+    (10, 5, P23_24, Style::Aux, false, false, true),
+];
+
+fn finish_cert(lid: u64, paths: &[String], extra: Vec<(u32, Vec<u32>, u32)>) -> Option<SynthCert> {
+    if extra.iter().all(|(_, a, _)| a.len() <= 1) {
+        let flat: Vec<_> = extra
+            .into_iter()
+            .map(|(f, a, b)| (f, a.first().map_or(-1, |&x| x as i32), b))
+            .collect();
+        Some(SynthCert::Safe {
+            lid,
+            paths: paths.to_vec(),
+            table: expand_table(&flat)?,
+        })
+    } else {
+        Some(SynthCert::Inter(InterCert {
+            lid,
+            paths: paths.to_vec(),
+            rows: expand_rows(&extra),
+        }))
+    }
+}
+
+fn run_tier(
+    lid: u64,
+    states: &[PreState],
+    order: &[usize],
+    specs: &[TierSpec],
+    budget: usize,
+    max_clauses: usize,
+) -> Option<SynthCert> {
+    for &(marks, inputs, pairs, style, with_zero, out_zero, spine) in specs {
+        let c = cfg(
             marks,
             inputs,
-            pairs: &[],
+            pairs,
             style,
             with_zero,
             out_zero,
             spine,
             budget,
-        };
-        for (term, paths) in &states {
-            if let Some((a, tid)) = Arena::from_scheme(term) {
-                if let Some(ex) = solve_cfg(&a, tid, cfg) {
-                    return finish(paths, ex);
-                }
-            }
-        }
-    }
-    for &(marks, inputs, pairs, style, spine, budget) in INTER {
-        let cfg = Cfg {
-            marks,
-            inputs,
-            pairs,
-            style,
-            with_zero: false,
-            out_zero: false,
-            spine,
-            budget,
-        };
-        for (term, paths) in &states {
-            if let Some((a, tid)) = Arena::from_scheme(term) {
-                if let Some(ex) = solve_cfg(&a, tid, cfg) {
-                    return finish(paths, ex);
-                }
+            max_clauses,
+        );
+        for &idx in order {
+            let st = &states[idx];
+            if let Some(ex) = solve_cfg(&st.arena, st.root, c) {
+                return finish_cert(lid, &st.paths, ex);
             }
         }
     }
     None
 }
 
-/// Synthesize a `Trap.Safe` or `Marcas501` 2-mark intersection cert on `&[Node]` (`lid: 0`).
-pub fn synth_safe_nodes(tree: &[Node], max_pre: usize) -> Option<SynthCert> {
-    synth_term(0, &nodes_to_term(tree)?, max_pre)
+fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option<SynthCert> {
+    let max_states = if deep { 24 } else { 12 };
+    let states = collect_pre(root, max_pre, max_states);
+    if states.is_empty() {
+        return None;
+    }
+    let bfs_order: Vec<usize> = (0..states.len()).collect();
+    if let Some(cert) = run_tier(lid, &states, &bfs_order, TIER1, 1_000, 90_000) {
+        return Some(cert);
+    }
+    if !deep {
+        return None;
+    }
+    let mut by_size = bfs_order;
+    by_size.sort_by_key(|&i| (states[i].arena.nodes.len(), states[i].paths.len(), i));
+    let t2_len = by_size.len().min(8);
+    if let Some(cert) = run_tier(lid, &states, &by_size[..t2_len], TIER2, 8_000, 150_000) {
+        return Some(cert);
+    }
+    let t3_len = by_size.len().min(4);
+    run_tier(lid, &states, &by_size[..t3_len], TIER3, 20_000, 150_000)
 }
 
-/// Synthesize a `Trap.Safe` or `Marcas501` 2-mark intersection cert for closed natural rank `lid`.
+/// Fast Tier-1 synthesis (`<= 12` BFS states) on `&[Node]` (`lid: 0`).
+pub fn synth_safe_nodes(tree: &[Node], max_pre: usize) -> Option<SynthCert> {
+    synth_term(0, &nodes_to_term(tree)?, max_pre, false)
+}
+
+/// Fast Tier-1 synthesis (`<= 12` BFS states) for closed natural rank `lid`.
 pub fn synth_safe(lid_rank: u64, max_pre: usize) -> Option<SynthCert> {
-    synth_term(lid_rank, &decode_term(lid_rank)?, max_pre)
+    synth_term(lid_rank, &decode_term(lid_rank)?, max_pre, false)
+}
+
+/// Deep 3-tier synthesis (`<= 24` BFS states, marks up to 10) on `&[Node]` (`lid: 0`).
+pub fn synth_safe_nodes_deep(tree: &[Node], max_pre: usize) -> Option<SynthCert> {
+    synth_term(0, &nodes_to_term(tree)?, max_pre, true)
+}
+
+/// Deep 3-tier synthesis (`<= 24` BFS states, marks up to 10) for closed natural rank `lid`.
+pub fn synth_safe_deep(lid_rank: u64, max_pre: usize) -> Option<SynthCert> {
+    synth_term(lid_rank, &decode_term(lid_rank)?, max_pre, true)
 }
 
 #[cfg(test)]
@@ -971,7 +919,24 @@ mod tests {
             Some(SynthCert::Inter(_))
         ));
         for n in [0u64, 1, 2, 13, 17, 21_185, 951_705] {
-            assert!(synth_safe(n, 2).is_none(), "must not prove normal LID {n}");
+            assert!(
+                synth_safe(n, 2).is_none(),
+                "fast must not prove normal LID {n}"
+            );
+            assert!(
+                synth_safe_deep(n, 2).is_none(),
+                "deep must not prove normal LID {n}"
+            );
         }
+    }
+
+    #[test]
+    fn spine_handles_non_empty_tail_soundly() {
+        // Ω I = ((λx. x x) (λx. x x)) (λy. y) has tail.len() == 1.
+        let omega_i = decode_term(883).expect("decode 883");
+        let (arena, root) = Arena::from_scheme(&omega_i).expect("arena");
+        let c = cfg(5, 4, P0, Style::Aux, true, true, true, 600, 90_000);
+        let extra = solve_cfg(&arena, root, c).expect("spine with tail must solve Ω I");
+        assert!(check_inter(&arena, root, &expand_rows(&extra)));
     }
 }

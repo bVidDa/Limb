@@ -1,4 +1,5 @@
 import Verify
+import Theory.Schemes
 
 /-!
 Extension of `Limb.Trap` to finite mark intersections (`Marcas501`).
@@ -13,6 +14,7 @@ namespace Limb.Theory.Intersections
 open Limb.Trap (Term Beta Steps Normal HasNormalForm Env initial lift subst bump bump_succ memo fetch memo_eq backwards)
 open Limb.Trap.Term
 open Limb.Verify (Path decode walk parsePath)
+open Limb.Theory.Schemes (readLid)
 
 abbrev Rule := Nat → List Nat → Nat → Prop
 
@@ -239,7 +241,7 @@ theorem sound {rows : List Row} {t : Term} (h : check rows t = true) :
     exact List.mem_singleton.mp e
 
 def verify (n : Nat) (rs : List Row) (paths : List Path) : Bool :=
-  match decode n with
+  match readLid n with
   | none => false
   | some t =>
     match walk t paths with
@@ -247,9 +249,9 @@ def verify (n : Nat) (rs : List Row) (paths : List Path) : Bool :=
     | some ⟨u, _⟩ => check rs u
 
 theorem verified {n rs paths} (h : verify n rs paths = true) :
-    ∃ t, decode n = some t ∧ ¬ HasNormalForm t := by
+    ∃ t, readLid n = some t ∧ ¬ HasNormalForm t := by
   unfold verify at h
-  cases e : decode n with
+  cases e : readLid n with
   | none => rw [e] at h; contradiction
   | some t =>
     rw [e] at h
@@ -269,7 +271,7 @@ def parseRow (s : String) : Option Row := do
   return (← f.toNat?, inputs, ← b.toNat?)
 
 /-- Verify a certificate line `I <lid> <pre|-> <f:args:b> ...`. -/
-def checkLine (line : String) : Option {n : Nat // ∃ t, decode n = some t ∧ ¬ HasNormalForm t} := do
+def checkLine (line : String) : Option {n : Nat // ∃ t, readLid n = some t ∧ ¬ HasNormalForm t} := do
   let "I" :: ns :: pre :: rowTokens := line.trimAscii.toString.splitOn " " | none
   guard (!rowTokens.isEmpty)
   let n ← ns.toNat?

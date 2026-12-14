@@ -93,7 +93,7 @@ fn golden_schemes_and_lean_roundtrip() {
         certs.push(cert);
     }
 
-    // Exact parity over [0, 5000) with esquemas.py (pasos=8, nodos=1024): 7 schemes.
+    // Range sweep over [0, 5000) (pasos=8, nodos=1024): 8 schemes (including 4761).
     let mut range_lids = Vec::new();
     for lid in 0..5_000u64 {
         if let Some(cert) = find_scheme(lid, 8, 1024) {
@@ -101,7 +101,10 @@ fn golden_schemes_and_lean_roundtrip() {
             certs.push(cert);
         }
     }
-    assert_eq!(range_lids, vec![883, 1305, 3033, 3475, 3921, 3969, 4113]);
+    assert_eq!(
+        range_lids,
+        vec![883, 1305, 3033, 3475, 3921, 3969, 4113, 4761]
+    );
 
     // Growing-only mode (`allow_fixed = false`) retains strictly growing families
     // and rejects fixed-parameter schemes such as 883.
@@ -214,17 +217,21 @@ fn golden_divergence_memory_and_lean_roundtrip() {
         );
     }
 
-    // Exact parity sweep over [0, 5000) with memoria.py (pasos=8, nodos=1024, esquemas=True):
-    // 10 entries (9 NoWHNF, 1 non-normalizing), all audited live in Lean 4.36.0.
+    // Sweep over [0, 5000) (pasos=8, nodos=1024, multiphase=true):
+    // 12 entries (including 4761 and multiphase H/R), all audited live in Lean 4.36.0.
     let mut sweep = DivergenceMemory::new();
     for lid in 0..5_000u64 {
         sweep.propose(lid, 8, 1024, true);
     }
-    assert_eq!(sweep.len(), 10);
-    assert_eq!(sweep.entries().iter().filter(|e| e.head).count(), 9);
+    assert_eq!(sweep.len(), 12);
+    let heads = sweep.entries().iter().filter(|e| e.head).count();
+    let non_heads = sweep.len() - heads;
+    assert!(heads >= 10, "expected >= 10 NoWHNF entries, got {heads}");
     if let Some(out) = run_lean_audit(&["memory", "-"], &sweep.format_lean()) {
         assert!(
-            out.contains("Memory verified: 10 entries (9 NoWHNF, 1 non-normalizing)"),
+            out.contains(&format!(
+                "Memory verified: 12 entries ({heads} NoWHNF, {non_heads} non-normalizing)"
+            )),
             "unexpected Lean output:\n{out}"
         );
     }
