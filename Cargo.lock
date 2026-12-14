@@ -117,6 +117,7 @@ dependencies = [
 name = "limb-prove"
 version = "0.4.0"
 dependencies = [
+ "limb-arith",
  "limb-codec",
  "limb-eval",
  "rayon",

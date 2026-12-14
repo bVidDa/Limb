@@ -84,19 +84,54 @@ pub(crate) fn derive(
     Some(((a, b, c, e), cut, dest_cut))
 }
 
-/// Static catalog of 2,705 disjoint 1-step affine rules derived from closed ranks `0..10_000`.
-pub fn catalog() -> &'static [Rule] {
-    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
-    RULES.get_or_init(|| {
+fn redex_path_at(tree: &[Node], pos: usize) -> Option<&'static str> {
+    if pos == 0 {
+        return Some("r");
+    }
+    let mut path = String::new();
+    let mut i = 0;
+    while i < pos {
+        let n = *tree.get(i)?;
+        if n.v != APP || n.right <= i {
+            return None;
+        }
+        if pos < n.right {
+            path.push('0');
+            i += 1;
+        } else {
+            path.push('1');
+            i = n.right;
+        }
+    }
+    if path == "0" {
+        return Some("0");
+    }
+    Some(Box::leak(path.into_boxed_str()))
+}
+
+/// Static catalog of 2,705 disjoint 1-step affine rules paired with their exact compressed-binder
+/// redex paths (`"r"` for root, or `"[01]+"`), derived once from closed ranks `0..10_000`.
+pub fn catalog_with_paths() -> &'static [(Rule, &'static str)] {
+    static RULES_WITH_PATHS: OnceLock<Vec<(Rule, &'static str)>> = OnceLock::new();
+    RULES_WITH_PATHS.get_or_init(|| {
         let mut t = Vec::new();
         let mut out = Vec::new();
         (0..10_000)
             .filter_map(|n| {
                 lid::decode(n, 0, &mut t)?;
-                Some(derive(n, &t, &mut out, &mut false)?.0)
+                let (rule, _, _) = derive(n, &t, &mut out, &mut false)?;
+                let pos = first(&t)?;
+                let path = redex_path_at(&t, pos)?;
+                Some((rule, path))
             })
             .collect()
     })
+}
+
+/// Static catalog of 2,705 disjoint 1-step affine rules derived from closed ranks `0..10_000`.
+pub fn catalog() -> &'static [Rule] {
+    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+    RULES.get_or_init(|| catalog_with_paths().iter().map(|&(rule, _)| rule).collect())
 }
 
 /// Project the static 1-step catalog onto `[start, start + len)`.
@@ -105,36 +140,98 @@ pub fn project(start: u64, len: usize) -> Vec<u64> {
     project_into(start, len, u64::MAX)
 }
 
-/// Project the static 1-step catalog onto `[start, start + len)` with a custom sentinel/type.
-pub fn project_into<T: Copy + TryFrom<u64>>(start: u64, len: usize, none: T) -> Vec<T> {
-    let mut targets = vec![none; len];
+/// Project the static 1-step catalog onto `[start, start + len)`, reusing caller buffer `targets`.
+pub fn project_into_buf<T: Copy + TryFrom<u64>>(
+    start: u64,
+    len: usize,
+    none: T,
+    targets: &mut Vec<T>,
+) {
+    targets.clear();
+    targets.resize(len, none);
     for &(a, b, c, e) in catalog() {
         let q = start.saturating_sub(a).div_ceil(b);
-        let mut i = (a as u128 + b as u128 * q as u128 - start as u128) as usize;
+        let Ok(mut i) = usize::try_from(a as u128 + b as u128 * q as u128 - start as u128) else {
+            continue;
+        };
+        let step = usize::try_from(b).unwrap_or(usize::MAX);
         let mut y = c.saturating_add(e.saturating_mul(q));
         while i < len {
             targets[i] = T::try_from(y).unwrap_or(none);
             y = y.saturating_add(e);
-            i = i.saturating_add(b as usize);
+            i = i.saturating_add(step);
         }
     }
+}
+
+/// Project the static 1-step catalog onto `[start, start + len)`, recording both targets and
+/// matching [`catalog_with_paths`] rule indices into reusable caller buffers.
+pub fn project_with_rules_into_buf<T: Copy + TryFrom<u64>>(
+    start: u64,
+    len: usize,
+    none: T,
+    targets: &mut Vec<T>,
+    rule_ids: &mut Vec<u16>,
+) {
+    targets.clear();
+    targets.resize(len, none);
+    rule_ids.clear();
+    rule_ids.resize(len, u16::MAX);
+    for (idx, &(a, b, c, e)) in catalog().iter().enumerate() {
+        let q = start.saturating_sub(a).div_ceil(b);
+        let Ok(mut i) = usize::try_from(a as u128 + b as u128 * q as u128 - start as u128) else {
+            continue;
+        };
+        let step = usize::try_from(b).unwrap_or(usize::MAX);
+        let mut y = c.saturating_add(e.saturating_mul(q));
+        let tag = idx as u16;
+        while i < len {
+            if let Ok(val) = T::try_from(y) {
+                targets[i] = val;
+                rule_ids[i] = tag;
+            }
+            y = y.saturating_add(e);
+            i = i.saturating_add(step);
+        }
+    }
+}
+
+/// Project the static 1-step catalog onto `[start, start + len)` with a custom sentinel/type.
+pub fn project_into<T: Copy + TryFrom<u64>>(start: u64, len: usize, none: T) -> Vec<T> {
+    let mut targets = Vec::with_capacity(len);
+    project_into_buf(start, len, none, &mut targets);
     targets
+}
+
+const ZERO_SPINE: &str = "000000000000000000000000000000000000000000000000000000000000000";
+
+/// Fast O(1) closed-form 1-step beta shortcut on 64-bit closed ranks returning `(target, path)`,
+/// where `path` is the exact compressed-binder path (`"r"` for root, or `"[01]+"`) to the
+/// leftmost-outermost beta-redex.
+#[inline]
+pub fn shortcut_with_path(n: u64) -> Option<(u64, &'static str)> {
+    match n % 48 {
+        1 | 13 | 25 | 37 => Some((n / 12, "r")),
+        8 | 17 => Some((0, "r")),
+        11 if n % 576 == 11 => Some((48 * (n / 576) + 17, "0")),
+        r if r & 3 == 3 => {
+            let s = n.trailing_ones();
+            let m = if s == 64 { 1 } else { (n + 1) >> s };
+            (m % 6 == 1).then(|| {
+                (
+                    ((m / 6 + 1) << (s - 1)) - 1,
+                    &ZERO_SPINE[..(s as usize - 1)],
+                )
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Fast O(1) closed-form 1-step beta shortcut on 64-bit closed ranks.
 #[inline]
 pub fn shortcut(n: u64) -> Option<u64> {
-    match n % 48 {
-        1 | 13 | 25 | 37 => Some(n / 12),
-        8 | 17 => Some(0),
-        11 if n % 576 == 11 => Some(48 * (n / 576) + 17),
-        r if r & 3 == 3 => {
-            let s = n.trailing_ones();
-            let m = if s == 64 { 1 } else { (n + 1) >> s };
-            (m % 6 == 1).then(|| ((m / 6 + 1) << (s - 1)) - 1)
-        }
-        _ => None,
-    }
+    shortcut_with_path(n).map(|(y, _)| y)
 }
 
 fn strip(mut z: BigUint, base: u32) -> (u64, BigUint) {

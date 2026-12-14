@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+limb-arith.workspace = true
 limb-codec.workspace = true
 limb-eval.workspace = true
 smallvec.workspace = true

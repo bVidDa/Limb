@@ -8,12 +8,17 @@
 //!
 //! Parallelizes via Rayon on native targets and falls back seamlessly to sequential on `wasm32`.
 
-use crate::fast::{Plan, Scratch, TableProof};
+use crate::fast::{Plan, Scratch, TableProof, MAX_CHECK_OPS, MAX_DEV_OPS};
 use crate::signs::{SignState, TriSigns};
-use limb_codec::{edges, lid, Limits, Node, Rank, Status, APP};
-use limb_eval::{batch, Engine};
+use limb_codec::{edges, lid, Limits, Node, Status, APP};
+use limb_eval::batch::{self, ScanSeed};
+use limb_eval::Engine;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
+use std::sync::OnceLock;
+
+const PERSISTENT_SEED_LEN: usize = 1 << 22;
+const PERSISTENT_SEED_THRESHOLD: u64 = 131_072;
 
 /// Configuration for [`Queue`].
 #[derive(Clone, Copy, Debug)]
@@ -143,20 +148,42 @@ struct Worker {
 }
 
 impl Worker {
+    /// O(1) closed-form 1-step link check before decoding `n`.
+    /// Returns `Some(Some(outcome))` on a resolved link, `Some(None)` if the shortcut
+    /// matched but its target is not linkable (so structural `known_decoded` can be skipped),
+    /// or `None` if no shortcut applies.
+    #[inline]
+    fn known_shortcut(n: u64, signs: &TriSigns) -> Option<Option<Outcome>> {
+        let bound = signs.limit().min(n);
+        if bound == 0 {
+            return None;
+        }
+        let (target, path) = limb_arith::shortcut_with_path(n)?;
+        if target >= bound {
+            return Some(None);
+        }
+        let negative = match signs.state(target)? {
+            SignState::Negative => true,
+            SignState::Positive => false,
+            SignState::Open => return Some(None),
+        };
+        Some(Some(Outcome::Link {
+            target,
+            path: path.to_owned(),
+            negative,
+        }))
+    }
+
     /// Closed terms only, targeting strictly earlier resolved LIDs covered by `signs`.
-    /// Uses the already-decoded `self.tree` to avoid decoding `n` more than once.
+    /// Uses the already-decoded `self.tree` and zero-allocation bounded encoding.
     fn known_decoded(&mut self, n: u64, signs: &TriSigns) -> Option<Outcome> {
-        if signs.limit() == 0 {
+        let bound = signs.limit().min(n);
+        if bound == 0 {
             return None;
         }
         let pos = edges::first_redex(&self.tree)?;
         edges::contract(&self.tree, 0, pos, &mut self.out)?;
-        let Rank::Small(target) = lid::encode(&self.out, 0)? else {
-            return None;
-        };
-        if target >= n {
-            return None;
-        }
+        let target = lid::encode_bounded(&self.out, 0, bound)?;
         let negative = match signs.state(target)? {
             SignState::Negative => true,
             SignState::Positive => false,
@@ -175,25 +202,48 @@ impl Worker {
         if signs.limit() == 0 {
             return None;
         }
+        if let Some(outcome) = Self::known_shortcut(n, signs) {
+            return outcome;
+        }
         lid::decode(n, 0, &mut self.tree)?;
         self.known_decoded(n, signs)
     }
 
-    fn cheap(
+    /// Single-pass fused resolution: O(1) shortcut link -> bounded structural link ->
+    /// Tier 1 prefix tables -> step-budget normal recovery -> Tier 2 continuation
+    /// reusing Tier-1 `levels` and `retry` without re-decoding or recomputing developments.
+    fn resolve(
         &mut self,
         n: u64,
         cause: Status,
         config: &QueueConfig,
         plan: &Plan<'_>,
         signs: &TriSigns,
-    ) -> Outcome {
-        if lid::decode(n, 0, &mut self.tree).is_some() {
-            if let Some(link) = self.known_decoded(n, signs) {
-                return link;
+    ) -> (Outcome, bool) {
+        let shortcut_checked = if signs.limit() > 0 {
+            match Self::known_shortcut(n, signs) {
+                Some(Some(link)) => return (link, false),
+                Some(None) => true,
+                None => false,
             }
-            if plan.width != 0 {
-                if let Some(proof) = self.search.find_nodes(&self.tree, plan, true) {
-                    return Outcome::Certificate(proof);
+        } else {
+            true
+        };
+        let decoded = lid::decode(n, 0, &mut self.tree).is_some();
+        let mut tier1_depth = None;
+        if decoded {
+            if !shortcut_checked {
+                if let Some(link) = self.known_decoded(n, signs) {
+                    return (link, false);
+                }
+            }
+            if plan.width != 0 && self.search.load_nodes(&self.tree).is_some() {
+                match self
+                    .search
+                    .find_tier1_loaded(plan, MAX_CHECK_OPS, MAX_DEV_OPS)
+                {
+                    Ok(proof) => return (Outcome::Certificate(proof), false),
+                    Err(depth) => tier1_depth = Some(depth),
                 }
             }
         }
@@ -211,9 +261,18 @@ impl Worker {
                 Some((Status::Normal, _))
             )
         {
-            return Outcome::Normal;
+            return (Outcome::Normal, false);
         }
-        Outcome::Pending
+        let proof = if let Some(depth) = tier1_depth {
+            self.search
+                .continue_tier2(plan, depth, MAX_CHECK_OPS, MAX_DEV_OPS)
+        } else if decoded && plan.width == 0 && self.search.load_nodes(&self.tree).is_some() {
+            self.search
+                .find_loaded(plan, false, MAX_CHECK_OPS, MAX_DEV_OPS)
+        } else {
+            None
+        };
+        (proof.map_or(Outcome::Pending, Outcome::Certificate), true)
     }
 }
 
@@ -222,6 +281,7 @@ pub struct Queue<'a> {
     pub plan: Plan<'a>,
     pub config: QueueConfig,
     pub signs: TriSigns,
+    seed: OnceLock<Option<ScanSeed>>,
 }
 
 impl<'a> Queue<'a> {
@@ -245,6 +305,7 @@ impl<'a> Queue<'a> {
             plan,
             config,
             signs,
+            seed: OnceLock::new(),
         }
     }
 
@@ -257,60 +318,38 @@ impl<'a> Queue<'a> {
             plan,
             config,
             signs,
+            seed: OnceLock::new(),
         }
     }
 
-    /// Resolve a slice of `(lid, status)` scan exceptions using Tier 1 + Tier 2.
+    /// Resolve a slice of `(lid, status)` scan exceptions using fused Tier 1 + Tier 2.
     /// Returns `(outcomes, retried_count)` preserving the exact input order.
     pub fn process_exceptions(&self, exceptions: &[(u64, Status)]) -> (Vec<Outcome>, usize) {
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let mut results: Vec<Outcome> = exceptions
-                .par_iter()
-                .map_init(Worker::default, |w, &(n, cause)| {
-                    w.cheap(n, cause, &self.config, &self.plan, &self.signs)
-                })
-                .collect();
-            let mut slow: Vec<(usize, &mut Outcome)> = results
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, r)| matches!(r, Outcome::Pending))
-                .collect();
-            let retried = slow.len();
-            slow.par_iter_mut().for_each_init(
-                || (Scratch::default(), Vec::<Node>::new()),
-                |(work, tree), (i, r)| {
-                    if lid::decode(exceptions[*i].0, 0, tree).is_some() {
-                        if let Some(proof) = work.find_tier2_nodes(tree, &self.plan) {
-                            **r = Outcome::Certificate(proof);
-                        }
-                    }
-                },
-            );
-            (results, retried)
-        }
+        let pairs: Vec<(Outcome, bool)> = exceptions
+            .par_iter()
+            .with_max_len(64)
+            .map_init(Worker::default, |w, &(n, cause)| {
+                w.resolve(n, cause, &self.config, &self.plan, &self.signs)
+            })
+            .collect();
         #[cfg(target_arch = "wasm32")]
-        {
+        let pairs: Vec<(Outcome, bool)> = {
             let mut worker = Worker::default();
-            let mut results: Vec<Outcome> = exceptions
+            exceptions
                 .iter()
-                .map(|&(n, cause)| worker.cheap(n, cause, &self.config, &self.plan, &self.signs))
-                .collect();
-            let mut scratch = Scratch::default();
-            let mut tree = Vec::new();
-            let mut retried = 0;
-            for (i, r) in results.iter_mut().enumerate() {
-                if matches!(r, Outcome::Pending) {
-                    retried += 1;
-                    if lid::decode(exceptions[i].0, 0, &mut tree).is_some() {
-                        if let Some(proof) = scratch.find_tier2_nodes(&tree, &self.plan) {
-                            *r = Outcome::Certificate(proof);
-                        }
-                    }
-                }
+                .map(|&(n, cause)| worker.resolve(n, cause, &self.config, &self.plan, &self.signs))
+                .collect()
+        };
+        let mut results = Vec::with_capacity(pairs.len());
+        let mut retried = 0usize;
+        for (outcome, is_retried) in pairs {
+            if is_retried {
+                retried += 1;
             }
-            (results, retried)
+            results.push(outcome);
         }
+        (results, retried)
     }
 
     /// Scan and classify the closed LID interval `[start, end)`.
@@ -329,13 +368,55 @@ impl<'a> Queue<'a> {
         };
         let step = self.config.chunk_size.max(1);
         let parallel = cfg!(not(target_arch = "wasm32"));
+        let persistent_seed = if self.config.limits.steps > 0
+            && (end >= PERSISTENT_SEED_THRESHOLD || self.seed.get().is_some())
+        {
+            self.seed
+                .get_or_init(|| ScanSeed::new(PERSISTENT_SEED_LEN, self.config.limits, parallel))
+                .as_ref()
+        } else {
+            None
+        };
+        let empty_seed = if self.signs.limit() > 0 && persistent_seed.is_none() {
+            ScanSeed::new(0, self.config.limits, false)
+        } else {
+            None
+        };
         let mut cursor = start;
+        let mut any_direct_links = false;
         while cursor < end {
             let chunk_len = (end - cursor).min(step as u64) as usize;
-            let scan = batch::scan(cursor, chunk_len, self.config.limits, parallel)?;
+            let (scan, direct_links) = if self.signs.limit() > 0 {
+                let seed = persistent_seed.or(empty_seed.as_ref())?;
+                batch::scan_with_seed_and_filter(
+                    cursor,
+                    chunk_len,
+                    self.config.limits,
+                    parallel,
+                    seed,
+                    |y| self.signs.state(y) == Some(SignState::Negative),
+                )?
+            } else if let Some(seed) = persistent_seed {
+                (
+                    batch::scan_with_seed(cursor, chunk_len, self.config.limits, parallel, seed)?,
+                    Vec::new(),
+                )
+            } else {
+                (
+                    batch::scan(cursor, chunk_len, self.config.limits, parallel)?,
+                    Vec::new(),
+                )
+            };
             let (outcomes, retried) = self.process_exceptions(&scan.exceptions);
             agg.normal_count += scan.counts[Status::Normal as usize];
             agg.retried += retried;
+            if !direct_links.is_empty() {
+                any_direct_links = true;
+                agg.links.reserve(direct_links.len());
+                for (lid, target, path) in direct_links {
+                    agg.links.push((lid, target, path.to_owned(), true));
+                }
+            }
             for ((n, _), outcome) in scan.exceptions.into_iter().zip(outcomes) {
                 match outcome {
                     Outcome::Normal => agg.normal_count += 1,
@@ -349,6 +430,9 @@ impl<'a> Queue<'a> {
                 }
             }
             cursor += chunk_len as u64;
+        }
+        if any_direct_links {
+            agg.links.sort_unstable_by_key(|l| l.0);
         }
         Some(agg)
     }
