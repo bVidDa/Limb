@@ -21,7 +21,7 @@ type ProveRangeResult = (u64, Vec<(u64, usize, i32)>, Vec<u64>);
 
 /// Strict `u64` extractor rejecting `bool` (`TypeError`), negative ints (`ValueError`),
 /// and values above `u64::MAX` (`OverflowError`).
-struct StrictU64(u64);
+pub(crate) struct StrictU64(pub(crate) u64);
 
 impl<'py> FromPyObject<'py> for StrictU64 {
     fn extract_bound(v: &Bound<'py, PyAny>) -> PyResult<Self> {

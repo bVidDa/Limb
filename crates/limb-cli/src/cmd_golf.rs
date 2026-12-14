@@ -1,5 +1,7 @@
 //! CLI handlers for `limb golf` and extended `limb codec` (`--from-lam`, `--to-lam`, `--to-db`, `--diagram`).
 
+use crate::cmd_rpc::{write_codec_json, write_golf_json};
+use crate::json::JsonBuf;
 use limb_codec::boxchar::{self, Charset, DiagramStyle};
 use limb_codec::lambda::{self, ast_nodes, blc_bit_len};
 use limb_codec::{blc, lid, Node, Rank};
@@ -36,9 +38,19 @@ pub(crate) fn parse_blc_spec(spec: &str) -> Result<Vec<Node>, String> {
     blc::parse_blc(&bits).ok_or_else(|| "invalid BLC bitstring".to_owned())
 }
 
+#[allow(dead_code)]
 pub(crate) fn parse_lam_spec(spec: &str) -> Result<Vec<Node>, String> {
+    parse_lam_spec_prelude(spec, false)
+}
+
+pub(crate) fn parse_lam_spec_prelude(spec: &str, prelude: bool) -> Result<Vec<Node>, String> {
     let src = load_inline_or_file(spec)?;
-    lambda::parse_lam(&src).map_err(|e| format!("lambda parse error: {e}"))
+    let res = if prelude {
+        lambda::parse_lam_with_prelude(&src)
+    } else {
+        lambda::parse_lam(&src)
+    };
+    res.map_err(|e| format!("lambda parse error: {e}"))
 }
 
 fn decode_rank_or_blc(val: &str, context: u64) -> Result<Vec<Node>, String> {
@@ -68,7 +80,11 @@ enum CodecOut {
 pub fn cmd_codec(args: &[String]) -> Result<(), String> {
     let mut context = 0u64;
     let mut style = DiagramStyle::Standard;
-    let mut input_tree: Option<Vec<Node>> = None;
+    let mut use_prelude = false;
+    let mut as_json = false;
+    let mut lam_spec: Option<&str> = None;
+    let mut blc_spec: Option<&str> = None;
+    let mut lid_spec: Option<&str> = None;
     let mut out_mode: Option<CodecOut> = None;
     let mut legacy_arg: Option<(&str, &str)> = None;
 
@@ -77,23 +93,18 @@ pub fn cmd_codec(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--from-lam" | "--lam" => {
                 i += 1;
-                let spec = args.get(i).ok_or("--from-lam requires <expr|@file>")?;
-                input_tree = Some(parse_lam_spec(spec)?);
+                lam_spec = Some(args.get(i).ok_or("--from-lam requires <expr|@file>")?);
             }
             "--from-blc" | "--blc" => {
                 i += 1;
-                let spec = args.get(i).ok_or("--from-blc requires <bits|@file>")?;
-                input_tree = Some(parse_blc_spec(spec)?);
+                blc_spec = Some(args.get(i).ok_or("--from-blc requires <bits|@file>")?);
             }
             "--from-lid" | "--lid" => {
                 i += 1;
-                let raw = args.get(i).ok_or("--from-lid requires <rank>")?;
-                let rank = parse_rank(raw)?;
-                let mut tree = Vec::new();
-                rank.decode(context, &mut tree)
-                    .ok_or("LID decode overflow")?;
-                input_tree = Some(tree);
+                lid_spec = Some(args.get(i).ok_or("--from-lid requires <rank>")?);
             }
+            "--prelude" => use_prelude = true,
+            "--json" => as_json = true,
             "--to-lid" | "--to-blc" | "--to-lam" | "--to-db" => {
                 let flag = args[i].as_str();
                 out_mode = Some(match flag {
@@ -148,7 +159,14 @@ pub fn cmd_codec(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let tree = if let Some(t) = input_tree {
+    let tree = if let Some(spec) = lam_spec {
+        parse_lam_spec_prelude(spec, use_prelude)?
+    } else if let Some(spec) = blc_spec {
+        parse_blc_spec(spec)?
+    } else if let Some(raw) = lid_spec {
+        let rank = parse_rank(raw)?;
+        let mut t = Vec::new();
+        rank.decode(context, &mut t).ok_or("LID decode overflow")?;
         t
     } else if let Some((flag, val)) = legacy_arg {
         match flag {
@@ -168,6 +186,17 @@ pub fn cmd_codec(args: &[String]) -> Result<(), String> {
                 .to_owned(),
         );
     };
+
+    if as_json {
+        let (with_diagram, cs) = match out_mode {
+            Some(CodecOut::Diagram(c)) => (true, c),
+            _ => (false, Charset::Unicode),
+        };
+        let mut j = JsonBuf::new();
+        write_codec_json(&tree, context, with_diagram, style, cs, &mut j);
+        println!("{}", j.into_string());
+        return Ok(());
+    }
 
     match out_mode.unwrap_or(CodecOut::Blc) {
         CodecOut::Lid => {
@@ -190,7 +219,11 @@ pub fn cmd_codec(args: &[String]) -> Result<(), String> {
 }
 
 pub fn cmd_golf(args: &[String]) -> Result<(), String> {
-    let mut tree: Option<Vec<Node>> = None;
+    let mut lam_spec: Option<&str> = None;
+    let mut blc_spec: Option<&str> = None;
+    let mut lid_spec: Option<&str> = None;
+    let mut use_prelude = false;
+    let mut as_json = false;
     let mut cert_path: Option<String> = None;
     let mut config = GolfConfig::default();
 
@@ -199,22 +232,18 @@ pub fn cmd_golf(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--lam" => {
                 i += 1;
-                let spec = args.get(i).ok_or("--lam requires <expr|@file>")?;
-                tree = Some(parse_lam_spec(spec)?);
+                lam_spec = Some(args.get(i).ok_or("--lam requires <expr|@file>")?);
             }
             "--blc" => {
                 i += 1;
-                let spec = args.get(i).ok_or("--blc requires <bits|@file>")?;
-                tree = Some(parse_blc_spec(spec)?);
+                blc_spec = Some(args.get(i).ok_or("--blc requires <bits|@file>")?);
             }
             "--lid" => {
                 i += 1;
-                let raw = args.get(i).ok_or("--lid requires <rank>")?;
-                let rank = parse_rank(raw)?;
-                let mut t = Vec::new();
-                rank.decode(0, &mut t).ok_or("LID decode overflow")?;
-                tree = Some(t);
+                lid_spec = Some(args.get(i).ok_or("--lid requires <rank>")?);
             }
+            "--prelude" => use_prelude = true,
+            "--json" => as_json = true,
             "--metric" => {
                 i += 1;
                 config.metric = match args.get(i).map(String::as_str) {
@@ -242,9 +271,29 @@ pub fn cmd_golf(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let input_tree =
-        tree.ok_or("golf requires --lam <expr|@file> | --blc <bits> | --lid <rank>")?;
+    let input_tree = if let Some(spec) = lam_spec {
+        parse_lam_spec_prelude(spec, use_prelude)?
+    } else if let Some(spec) = blc_spec {
+        parse_blc_spec(spec)?
+    } else if let Some(raw) = lid_spec {
+        let rank = parse_rank(raw)?;
+        let mut t = Vec::new();
+        rank.decode(0, &mut t).ok_or("LID decode overflow")?;
+        t
+    } else {
+        return Err("golf requires --lam <expr|@file> | --blc <bits> | --lid <rank>".to_owned());
+    };
     let res = golf_tree(&input_tree, &config).ok_or("golf encoding/evaluation overflow")?;
+    if let (Some(ref link), Some(ref path)) = (&res.link, &cert_path) {
+        fs::write(path, format!("{link}\n"))
+            .map_err(|e| format!("failed to write cert '{path}': {e}"))?;
+    }
+    if as_json {
+        let mut j = JsonBuf::new();
+        write_golf_json(&res, &mut j);
+        println!("{}", j.into_string());
+        return Ok(());
+    }
     let saved = if res.metric_before >= res.metric_after {
         &res.metric_before - &res.metric_after
     } else {
@@ -277,10 +326,6 @@ pub fn cmd_golf(args: &[String]) -> Result<(), String> {
     println!("blc={best_blc}");
     if let Some(ref link) = res.link {
         println!("cert={link}");
-        if let Some(path) = cert_path {
-            fs::write(&path, format!("{link}\n"))
-                .map_err(|e| format!("failed to write cert '{path}': {e}"))?;
-        }
     } else if cert_path.is_some() {
         println!("cert=none (no strictly better pure-beta term found)");
     }

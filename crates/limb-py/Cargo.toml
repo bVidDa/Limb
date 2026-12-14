@@ -1,6 +1,6 @@
 [package]
 name = "limb-py"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -10,6 +10,7 @@ name = "limb_py"
 crate-type = ["cdylib"]
 
 [dependencies]
+limb-ait = { path = "../limb-ait" }
 limb-codec = { path = "../limb-codec" }
 limb-arith = { path = "../limb-arith" }
 limb-eval = { path = "../limb-eval" }
