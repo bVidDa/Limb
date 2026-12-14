@@ -68,3 +68,6 @@ pub use tree::{prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts};
 pub use unitaries::{
     find_unitary, find_unitary_nodes, format_unitary_batch, UnitaryCert, UnitaryKind,
 };
+
+pub mod counter_marks;
+pub mod ind_schemes;
