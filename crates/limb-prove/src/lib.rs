@@ -72,3 +72,6 @@ pub use tree::{prove_tree, wide_table_search, TableCatalog, TreeCert, TreeProof,
 pub use unitaries::{
     find_unitary, find_unitary_nodes, format_unitary_batch, UnitaryCert, UnitaryKind,
 };
+
+pub mod counter_marks;
+pub mod ind_schemes;
