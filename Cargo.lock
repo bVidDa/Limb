@@ -120,6 +120,7 @@ dependencies = [
  "limb-arith",
  "limb-codec",
  "limb-eval",
+ "num-bigint",
  "rayon",
  "smallvec",
 ]

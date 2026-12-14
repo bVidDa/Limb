@@ -6,7 +6,7 @@
 //! [`SchemeCert`] formats into the exact 10-field ASCII line independently
 //! verified by `lean/Theory/Schemes.lean`.
 
-use limb_codec::{lid, APP};
+use limb_codec::{lid, Node, APP};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -199,10 +199,8 @@ impl SchemeTerm {
     }
 }
 
-/// Decode a closed natural-rank LID into a [`SchemeTerm`], rejecting binder runs > 128.
-pub(crate) fn decode_term(lid_rank: u64) -> Option<SchemeTerm> {
-    let mut tree = Vec::new();
-    lid::decode(lid_rank, 0, &mut tree)?;
+/// Convert a closed preorder `Node` slice into a [`SchemeTerm`], rejecting binder runs > 256.
+pub(crate) fn nodes_to_scheme_term(tree: &[Node]) -> Option<SchemeTerm> {
     let mut frames: Vec<(u64, u64, Option<SchemeTerm>)> = Vec::new();
     let mut depth = 0u64;
     for (i, node) in tree.iter().enumerate() {
@@ -239,6 +237,13 @@ pub(crate) fn decode_term(lid_rank: u64) -> Option<SchemeTerm> {
         }
     }
     None
+}
+
+/// Decode a closed natural-rank LID into a [`SchemeTerm`], rejecting binder runs > 256.
+pub(crate) fn decode_term(lid_rank: u64) -> Option<SchemeTerm> {
+    let mut tree = Vec::new();
+    lid::decode(lid_rank, 0, &mut tree)?;
+    nodes_to_scheme_term(&tree)
 }
 
 /// Contract the unitary-lambda redex at path `r[01]*`.
@@ -839,4 +844,16 @@ pub fn find_scheme_with_opts(
         allow_fixed,
         false,
     )
+}
+
+/// Search for a parametric divergence scheme (`H` or `R`) directly on a closed preorder `Node`
+/// slice without LID encoding (stamping `lid: 0`; enables multi-phase cycles when `deep` is true).
+pub fn find_scheme_nodes(
+    tree: &[Node],
+    limit: usize,
+    cap: usize,
+    deep: bool,
+) -> Option<SchemeCert> {
+    let term = nodes_to_scheme_term(tree)?;
+    find_scheme_from_term_opts(0, term, limit, cap, true, deep)
 }
