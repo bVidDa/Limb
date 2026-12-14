@@ -20,6 +20,7 @@ pub mod schemes;
 pub mod signs;
 pub mod tables;
 pub mod trap;
+pub mod tree;
 
 pub use cert::{
     format_destination, format_link, format_one_way_link, format_route_batch, format_route_cert,
@@ -41,9 +42,10 @@ pub use routes::{
     find_fast_chain, search_route, RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome,
 };
 pub use schemes::{
-    find_scheme, find_scheme_multiphase, find_scheme_with_opts, format_scheme_batch, SchemeCert,
-    SchemeMode, SchemePhase,
+    find_scheme, find_scheme_multiphase, find_scheme_nodes, find_scheme_with_opts,
+    format_scheme_batch, SchemeCert, SchemeMode, SchemePhase,
 };
 pub use signs::{SignState, TriSigns};
 pub use tables::{expand_table, is_safe, RuleRow, Table, CURATED_TABLES, DEFAULT_TABLE_ORDER};
 pub use trap::{prove_divergence, prove_rigid_divergence, ProofKind};
+pub use tree::{prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts};

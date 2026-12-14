@@ -7,8 +7,9 @@ mod cmd_classes;
 mod cmd_close;
 mod cmd_golf;
 mod cmd_prove;
+mod cmd_prove_tree;
 
-use limb_codec::{blc, lid, Limits, Rank, Status};
+use limb_codec::{blc, lambda, Limits, Node, Rank, Status};
 use limb_eval::{batch, grammar::Budget, Engine};
 use limb_index::{best_expansion, synthesis, InverseIndex};
 use num_bigint::BigUint;
@@ -20,11 +21,11 @@ fn usage() -> &'static str {
     "limb v0.4.0 — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
-       limb eval    (--blc <bits> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
+       limb eval    (--lam <expr|@file> | --blc <bits|@file> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
        limb codec   (--from-lam <expr|@file> | --to-lid <bits> | --to-blc <rank> | --to-lam <rank> | --to-db <rank>) [--to-lid|--to-blc|--to-lam|--to-db|--diagram [unicode|ascii]] [--context D]\n\
        limb golf    (--lam <expr|@file> | --blc <bits> | --lid <rank>) [--metric blc|lid|nodes] [--cert <file>] [--au] [--synth-stop N]\n\
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove   (--lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
+       limb prove   (--lam <expr|@file> | --blc <bits|@file> [--cert <file>] [--steps N] [--nodes N] [--work N] [--deep] | --lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
        limb close   <open.txt> --out-dir <dir> [--signs <bin> --known <bin> --limit <N>] [--fast]\n\
        limb ait     (census <min> <max> [--certs <f>] | bb <min> <max> | omega [--max-bits N] | solomonoff <max_bits> [--top K])\n\
        limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
@@ -48,6 +49,7 @@ fn format_rank(r: &Rank) -> String {
 }
 
 fn cmd_eval(args: &[String]) -> Result<(), String> {
+    let mut lam_in: Option<&str> = None;
     let mut blc_in: Option<&str> = None;
     let mut lid_in: Option<Rank> = None;
     let mut mode = "auto";
@@ -59,9 +61,13 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--lam" => {
+                i += 1;
+                lam_in = Some(args.get(i).ok_or("--lam requires <expr|@file>")?);
+            }
             "--blc" => {
                 i += 1;
-                blc_in = Some(args.get(i).ok_or("--blc requires a bitstring")?);
+                blc_in = Some(args.get(i).ok_or("--blc requires <bits|@file>")?);
             }
             "--lid" => {
                 i += 1;
@@ -115,24 +121,80 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
         nodes,
     };
 
-    if let Some(bits) = blc_in {
-        if mode != "auto" {
-            let tree = blc::parse_blc(bits).ok_or("invalid BLC input")?;
-            let rank = lid::encode(&tree, context).ok_or("LID encode overflow")?;
-            return eval_rank(&mut engine, &rank, mode, limits, work);
-        }
-        let (status, k, nf) = engine
-            .normalize_blc(bits, limits)
-            .ok_or("invalid BLC or depth overflow")?;
-        println!("status={status:?} steps={k}");
-        if status == Status::Normal {
-            println!("blc={nf}");
-        }
-        return Ok(());
+    if let Some(spec) = lam_in {
+        let tree = cmd_golf::parse_lam_spec(spec)?;
+        return eval_tree(&mut engine, &tree, mode, limits, work, true);
     }
 
-    let rank = lid_in.ok_or("eval requires --blc or --lid")?;
+    if let Some(spec) = blc_in {
+        let tree = cmd_golf::parse_blc_spec(spec)?;
+        return eval_tree(&mut engine, &tree, mode, limits, work, false);
+    }
+
+    let rank = lid_in.ok_or("eval requires --lam, --blc, or --lid")?;
     eval_rank(&mut engine, &rank, mode, limits, work)
+}
+
+fn eval_tree(
+    engine: &mut Engine,
+    tree: &[Node],
+    mode: &str,
+    limits: Limits,
+    work: usize,
+    show_lam: bool,
+) -> Result<(), String> {
+    match mode {
+        "auto" => {
+            let mut nf = Vec::new();
+            let (status, k) = engine
+                .normalize_tree(tree, limits, &mut nf)
+                .ok_or("evaluation depth overflow")?;
+            println!("status={status:?} steps={k}");
+            if status == Status::Normal {
+                if show_lam {
+                    println!("lam={}", lambda::format_lam(&nf));
+                }
+                if let Some(bits) = blc::format_blc(&nf) {
+                    println!("blc={bits}");
+                }
+            }
+        }
+        "dag" => {
+            let form = engine
+                .normalize_dag_tree(tree, limits.context, work)
+                .ok_or("DAG budget exhausted or reentry")?;
+            println!(
+                "method=dag steps={} nodes={} terms={} work={} hits={}",
+                form.steps,
+                form.nodes,
+                form.terms.len(),
+                form.work,
+                form.hits
+            );
+        }
+        "compact" => {
+            let form = engine
+                .normalize_compact_tree(tree, limits.context, Budget { work, bits: 65_536 })
+                .ok_or("compact grammar budget exhausted")?;
+            println!(
+                "method={} rules={} nodes_bits={} height={} steps={}",
+                form.method,
+                form.rules().len(),
+                form.nodes.bits(),
+                form.height,
+                form.steps
+                    .map_or_else(|| "none".to_owned(), |s| s.to_string()),
+            );
+        }
+        "symbolic" => {
+            let (sym, cost) = engine
+                .symbolic_tree(tree, Budget { work, bits: 65_536 })
+                .ok_or("no symbolic form recognized")?;
+            println!("symbol={} work={cost}", sym.label());
+        }
+        other => return Err(format!("unknown mode: {other}")),
+    }
+    Ok(())
 }
 
 fn eval_rank(
@@ -343,6 +405,9 @@ fn run() -> Result<(), String> {
         Some("census") => cmd_census(&args[1..]),
         Some("prove") if args.get(1).map(String::as_str) == Some("--close-open") => {
             cmd_close::cmd_close(&args[2..])
+        }
+        Some("prove") if args[1..].iter().any(|a| a == "--lam" || a == "--blc") => {
+            cmd_prove_tree::cmd_prove_tree(&args[1..])
         }
         Some("prove") => cmd_prove::cmd_prove(&args[1..]),
         Some("close") => cmd_close::cmd_close(&args[1..]),

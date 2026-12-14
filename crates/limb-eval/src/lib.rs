@@ -231,6 +231,21 @@ impl Engine {
         form
     }
 
+    /// Shared DAG normalization directly on a preorder `Node` slice (zero LID encoding).
+    pub fn normalize_dag_tree(
+        &mut self,
+        tree: &[Node],
+        context: u64,
+        max_work: usize,
+    ) -> Option<dag::NormalForm> {
+        let graph = self.graph.get_or_insert_with(Box::default);
+        let form = graph.run(tree, context, max_work);
+        if graph.large() {
+            self.graph = None;
+        }
+        form
+    }
+
     /// Single leftmost-outermost beta contraction.
     /// `None` means depth overflow; `Some(None)` means `n` is already in beta-normal form.
     pub fn step(&mut self, n: &Rank, ctx: u64) -> Option<Option<Rank>> {

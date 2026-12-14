@@ -30,13 +30,13 @@ fn load_inline_or_file(spec: &str) -> Result<String, String> {
     }
 }
 
-fn parse_blc_spec(spec: &str) -> Result<Vec<Node>, String> {
+pub(crate) fn parse_blc_spec(spec: &str) -> Result<Vec<Node>, String> {
     let raw = load_inline_or_file(spec)?;
     let bits: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
     blc::parse_blc(&bits).ok_or_else(|| "invalid BLC bitstring".to_owned())
 }
 
-fn parse_lam_spec(spec: &str) -> Result<Vec<Node>, String> {
+pub(crate) fn parse_lam_spec(spec: &str) -> Result<Vec<Node>, String> {
     let src = load_inline_or_file(spec)?;
     lambda::parse_lam(&src).map_err(|e| format!("lambda parse error: {e}"))
 }

@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 limb-codec.workspace = true
 limb-eval.workspace = true
+num-bigint.workspace = true
 smallvec.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
