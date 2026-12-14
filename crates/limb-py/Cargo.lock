@@ -67,6 +67,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "limb-ait"
+version = "0.4.0"
+dependencies = [
+ "limb-codec",
+ "limb-eval",
+ "limb-prove",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "rayon",
+ "smallvec",
+]
+
+[[package]]
 name = "limb-arith"
 version = "0.4.0"
 dependencies = [
@@ -116,16 +130,19 @@ dependencies = [
 name = "limb-prove"
 version = "0.4.0"
 dependencies = [
+ "limb-arith",
  "limb-codec",
  "limb-eval",
+ "num-bigint",
  "rayon",
  "smallvec",
 ]
 
 [[package]]
 name = "limb-py"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
+ "limb-ait",
  "limb-arith",
  "limb-codec",
  "limb-eval",

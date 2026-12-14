@@ -3,8 +3,9 @@
 //!
 //! Pure Rust, `wasm32-unknown-unknown` compatible, zero OS/FS dependencies.
 
-use crate::{Node, APP};
+use crate::{prelude::PRELUDE_LAM, Node, APP};
 use smallvec::SmallVec;
+use std::collections::HashSet;
 use std::fmt;
 
 /// Maximum nesting depth permitted during parsing and AST lowering.
@@ -44,6 +45,106 @@ pub fn parse_lam(src: &str) -> Result<Vec<Node>, LamError> {
     };
     let root = p.parse_program()?;
     lower(&p.arena, root)
+}
+
+/// Parse `src` with the 30-definition pure-β functional prelude ([`PRELUDE_LAM`]) available in scope.
+///
+/// Parses `src` first so all syntax and unbound-variable diagnostics retain exact 1-based user
+/// `(line, col)` locations, then prepends only transitively referenced prelude bindings (zero
+/// overhead on already-closed user terms).
+pub fn parse_lam_with_prelude(src: &str) -> Result<Vec<Node>, LamError> {
+    let mut p = Parser {
+        toks: tokenize(src)?,
+        pos: 0,
+        arena: Vec::new(),
+        depth: 0,
+    };
+    let user_root = p.parse_program()?;
+    let mut needed = HashSet::new();
+    collect_free_vars(&p.arena, user_root, &[], &mut needed)?;
+    if needed.is_empty() {
+        return lower(&p.arena, user_root);
+    }
+
+    p.toks = tokenize(PRELUDE_LAM)?;
+    p.pos = 0;
+    p.depth = 0;
+    let prelude_bindings = p.parse_bindings(false)?;
+    let mut keep = vec![false; prelude_bindings.len()];
+    for (idx, &(is_rec, name, ref params, rhs, _, _)) in prelude_bindings.iter().enumerate().rev() {
+        if needed.contains(name) {
+            keep[idx] = true;
+            let mut bound: Vec<Option<&str>> = params.iter().map(|&par| Some(par)).collect();
+            if is_rec {
+                bound.push(Some(name));
+            }
+            collect_free_vars(&p.arena, rhs, &bound, &mut needed)?;
+        }
+    }
+    let selected: Vec<BindRow<'_>> = prelude_bindings
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(row, used)| used.then_some(row))
+        .collect();
+    let root = if selected.is_empty() {
+        user_root
+    } else {
+        p.wrap(selected, user_root)
+    };
+    lower(&p.arena, root)
+}
+
+fn collect_free_vars<'a>(
+    arena: &[Expr<'a>],
+    root: usize,
+    initial_bound: &[Option<&'a str>],
+    out: &mut HashSet<&'a str>,
+) -> Result<(), LamError> {
+    enum Task {
+        Visit(usize),
+        Pop(usize),
+    }
+    let mut env: Vec<Option<&'a str>> = initial_bound.to_vec();
+    let mut stack = vec![Task::Visit(root)];
+    while let Some(task) = stack.pop() {
+        match task {
+            Task::Pop(n) => env.truncate(env.len() - n),
+            Task::Visit(mut id) => {
+                let mut pushed = 0usize;
+                while let ExprKind::Lam(name, body) = arena[id].0 {
+                    env.push(name);
+                    pushed += 1;
+                    if env.len() > MAX_DEPTH {
+                        let Expr(_, l, c) = arena[id];
+                        return Err(err("maximum binder depth exceeded", l, c));
+                    }
+                    id = body;
+                }
+                if pushed > 0 {
+                    stack.push(Task::Pop(pushed));
+                }
+                let Expr(ref kind, l, c) = arena[id];
+                match *kind {
+                    ExprKind::Lam(_, _) => unreachable!(),
+                    ExprKind::App(f, a) => {
+                        stack.push(Task::Visit(a));
+                        stack.push(Task::Visit(f));
+                    }
+                    ExprKind::Var(name) => {
+                        if name != "fix" && name != "\0fix" && !env.contains(&Some(name)) {
+                            out.insert(name);
+                        }
+                    }
+                    ExprKind::DeBruijn(idx) => {
+                        if idx == 0 || idx > env.len() as u64 {
+                            return Err(err(format!("De Bruijn index {idx} out of scope"), l, c));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

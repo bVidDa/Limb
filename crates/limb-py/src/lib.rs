@@ -1,11 +1,15 @@
 //! PyO3 native extension (`limb._native`) exposing the full `limb` core to Python.
 
+mod ait;
 mod batch;
 mod eval;
 mod families;
+mod golf;
 mod grammar;
 mod index;
+mod lambda;
 mod prove;
+mod prove_tree;
 
 use limb_codec::{Rank, ResultRow, Status};
 use limb_eval::Engine;
@@ -102,13 +106,37 @@ pub(crate) fn pack_rows(py: Python<'_>, rows: Vec<ResultRow>) -> PyResult<Vec<Ba
         .collect()
 }
 
+/// Strict non-negative arbitrary-precision integer extractor rejecting `bool` (`TypeError`)
+/// and negative ints (`ValueError`).
+pub(crate) struct StrictBigUint(pub BigUint);
+
+impl<'py> FromPyObject<'py> for StrictBigUint {
+    fn extract_bound(v: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if v.is_instance_of::<PyBool>() {
+            return Err(PyTypeError::new_err("value must be an int, not bool"));
+        }
+        if v.is_instance_of::<PyInt>() {
+            return v
+                .extract::<BigUint>()
+                .map(Self)
+                .map_err(|_| PyValueError::new_err("value must be non-negative"));
+        }
+        Err(PyTypeError::new_err("value must be a non-negative int"))
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     eval::register(m)?;
     batch::register(m)?;
     families::register(m)?;
     grammar::register(m)?;
     prove::register(m)?;
     index::register(m)?;
+    lambda::register(m)?;
+    ait::register(m)?;
+    golf::register(m)?;
+    prove_tree::register(m)?;
     Ok(())
 }

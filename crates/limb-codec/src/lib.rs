@@ -10,9 +10,12 @@ pub mod edges;
 pub mod lambda;
 pub mod lid;
 pub mod partial;
+pub mod prelude;
 
 pub use blc::{format_blc, format_into, parse_blc, parse_into};
-pub use lambda::{ast_nodes, blc_bit_len, format_db, format_lam, parse_lam, LamError};
+pub use lambda::{
+    ast_nodes, blc_bit_len, format_db, format_lam, parse_lam, parse_lam_with_prelude, LamError,
+};
 pub use lid::{decode, decode_big, encode, encode_dag, prefix, signature};
 
 use num_bigint::{BigInt, BigUint, Sign};

@@ -9,6 +9,8 @@ mod cmd_extract_ir;
 mod cmd_golf;
 mod cmd_prove;
 mod cmd_prove_tree;
+mod cmd_rpc;
+mod json;
 
 use limb_codec::{blc, lambda, Limits, Node, Rank, Status};
 use limb_eval::{batch, grammar::Budget, Engine};
@@ -19,19 +21,20 @@ use std::process;
 use std::time::Instant;
 
 fn usage() -> &'static str {
-    "limb v0.4.0 — Exact bijective lambda-calculus engine\n\
+    "limb v0.5.0 — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
-       limb eval    (--lam <expr|@file> | --blc <bits|@file> | --lid <rank>) [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D]\n\
-       limb codec   (--from-lam <expr|@file> | --to-lid <bits> | --to-blc <rank> | --to-lam <rank> | --to-db <rank>) [--to-lid|--to-blc|--to-lam|--to-db|--diagram [unicode|ascii]] [--context D]\n\
-       limb golf    (--lam <expr|@file> | --blc <bits> | --lid <rank>) [--metric blc|lid|nodes] [--cert <file>] [--au] [--synth-stop N]\n\
+       limb eval    (--lam <expr|@file> | --blc <bits|@file> | --lid <rank>) [--prelude] [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D] [--json]\n\
+       limb codec   (--from-lam <expr|@file> | --to-lid <bits> | --to-blc <rank> | --to-lam <rank> | --to-db <rank>) [--prelude] [--to-lid|--to-blc|--to-lam|--to-db|--diagram [unicode|ascii]] [--context D] [--json]\n\
+       limb golf    (--lam <expr|@file> | --blc <bits> | --lid <rank>) [--prelude] [--metric blc|lid|nodes] [--cert <file>] [--au] [--synth-stop N] [--json]\n\
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove   (--lam <expr|@file> | --blc <bits|@file> [--cert <file>] [--steps N] [--nodes N] [--work N] [--deep] | --lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
+       limb prove   (--lam <expr|@file> | --blc <bits|@file> [--prelude] [--cert <file>] [--steps N] [--nodes N] [--work N] [--deep] [--json] | --lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
        limb close   <open.txt> --out-dir <dir> [--signs <bin> --known <bin> --limit <N>] [--fast]\n\
        limb extract-ir (--lid <u64> | --lam <expr|@file> | --blc <bits|@file> | --batch <open.txt>) [--events N] [--mode strong|whnf] [--out <file.json>]\n\
-       limb ait     (census <min> <max> [--certs <f>] | bb <min> <max> | omega [--max-bits N] | solomonoff <max_bits> [--top K])\n\
+       limb ait     (census <min> <max> [--certs <f>] [--json] | bb <min> <max> [--json] | omega [--max-bits N] [--json] | solomonoff <max_bits> [--top K] [--json])\n\
        limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
+       limb rpc     (persistent NDJSON server over stdin/stdout, protocol limb-rpc-1)\n\
        limb bench   (--corpus <path> [trials] | --census [len] | --index)\n"
 }
 
@@ -54,6 +57,8 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
     let mut lam_in: Option<&str> = None;
     let mut blc_in: Option<&str> = None;
     let mut lid_in: Option<Rank> = None;
+    let mut use_prelude = false;
+    let mut as_json = false;
     let mut mode = "auto";
     let mut steps = 4096u64;
     let mut nodes = 100_000u64;
@@ -75,6 +80,8 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
                 i += 1;
                 lid_in = Some(parse_rank(args.get(i).ok_or("--lid requires a rank")?)?);
             }
+            "--prelude" => use_prelude = true,
+            "--json" => as_json = true,
             "--mode" => {
                 i += 1;
                 mode = args.get(i).ok_or("--mode requires a value")?;
@@ -124,16 +131,67 @@ fn cmd_eval(args: &[String]) -> Result<(), String> {
     };
 
     if let Some(spec) = lam_in {
-        let tree = cmd_golf::parse_lam_spec(spec)?;
+        let tree = cmd_golf::parse_lam_spec_prelude(spec, use_prelude)?;
+        if as_json {
+            let mut nf = Vec::new();
+            let mut j = json::JsonBuf::new();
+            cmd_rpc::write_eval_tree_json(
+                &mut engine,
+                &tree,
+                mode,
+                limits,
+                work,
+                None,
+                &mut nf,
+                &mut j,
+            )?;
+            println!("{}", j.into_string());
+            return Ok(());
+        }
         return eval_tree(&mut engine, &tree, mode, limits, work, true);
     }
 
     if let Some(spec) = blc_in {
         let tree = cmd_golf::parse_blc_spec(spec)?;
+        if as_json {
+            let mut nf = Vec::new();
+            let mut j = json::JsonBuf::new();
+            cmd_rpc::write_eval_tree_json(
+                &mut engine,
+                &tree,
+                mode,
+                limits,
+                work,
+                None,
+                &mut nf,
+                &mut j,
+            )?;
+            println!("{}", j.into_string());
+            return Ok(());
+        }
         return eval_tree(&mut engine, &tree, mode, limits, work, false);
     }
 
     let rank = lid_in.ok_or("eval requires --lam, --blc, or --lid")?;
+    if as_json {
+        let mut tree = Vec::new();
+        rank.decode(context, &mut tree)
+            .ok_or("LID decode overflow")?;
+        let mut nf = Vec::new();
+        let mut j = json::JsonBuf::new();
+        cmd_rpc::write_eval_tree_json(
+            &mut engine,
+            &tree,
+            mode,
+            limits,
+            work,
+            None,
+            &mut nf,
+            &mut j,
+        )?;
+        println!("{}", j.into_string());
+        return Ok(());
+    }
     eval_rank(&mut engine, &rank, mode, limits, work)
 }
 
@@ -401,10 +459,16 @@ fn cmd_bench(args: &[String]) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("eval") => cmd_eval(&args[1..]),
-        Some("codec") => cmd_codec(&args[1..]),
-        Some("golf") => cmd_golf::cmd_golf(&args[1..]),
+        Some("ait") => cmd_ait::cmd_ait(&args[1..]),
+        Some("bench") => cmd_bench(&args[1..]),
         Some("census") => cmd_census(&args[1..]),
+        Some("classes") => cmd_classes::cmd_classes(&args[1..]),
+        Some("close") => cmd_close::cmd_close(&args[1..]),
+        Some("codec") => cmd_codec(&args[1..]),
+        Some("eval") => cmd_eval(&args[1..]),
+        Some("extract-ir") => cmd_extract_ir::cmd_extract_ir(&args[1..]),
+        Some("golf") => cmd_golf::cmd_golf(&args[1..]),
+        Some("index") => cmd_index(&args[1..]),
         Some("prove") if args.get(1).map(String::as_str) == Some("--close-open") => {
             cmd_close::cmd_close(&args[2..])
         }
@@ -412,12 +476,7 @@ fn run() -> Result<(), String> {
             cmd_prove_tree::cmd_prove_tree(&args[1..])
         }
         Some("prove") => cmd_prove::cmd_prove(&args[1..]),
-        Some("close") => cmd_close::cmd_close(&args[1..]),
-        Some("extract-ir") => cmd_extract_ir::cmd_extract_ir(&args[1..]),
-        Some("classes") => cmd_classes::cmd_classes(&args[1..]),
-        Some("ait") => cmd_ait::cmd_ait(&args[1..]),
-        Some("index") => cmd_index(&args[1..]),
-        Some("bench") => cmd_bench(&args[1..]),
+        Some("rpc") => cmd_rpc::cmd_rpc(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print!("{}", usage());
             Ok(())

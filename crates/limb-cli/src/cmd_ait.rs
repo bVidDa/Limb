@@ -1,6 +1,10 @@
 //! `limb ait` — Native Binary Lambda Calculus (BLC) exhaustive census, Busy Beaver `BBλ`,
 //! certified Chaitin's Omega `Ω_λ`, and Solomonoff / Kolmogorov / Levin AIT subcommands.
 
+use crate::cmd_rpc::{
+    write_ait_bb_json, write_ait_census_json, write_ait_omega_json, write_ait_solomonoff_json,
+};
+use crate::json::JsonBuf;
 use limb_ait::{
     bb_range, census_range, certify_omega, format_q128_binary, format_q128_decimal,
     solomonoff_distribution, CensusConfig, MAX_BLC_BITS,
@@ -10,10 +14,10 @@ use std::time::Instant;
 
 fn ait_usage() -> &'static str {
     "USAGE:\n  \
-       limb ait census <min_bits> <max_bits> [--certs <file>] [--steps N] [--nodes N]\n  \
-       limb ait bb <min_bits> <max_bits>\n  \
-       limb ait omega [--max-bits N]\n  \
-       limb ait solomonoff <max_bits> [--top K]\n"
+       limb ait census <min_bits> <max_bits> [--certs <file>] [--steps N] [--nodes N] [--json]\n  \
+       limb ait bb <min_bits> <max_bits> [--json]\n  \
+       limb ait omega [--max-bits N] [--json]\n  \
+       limb ait solomonoff <max_bits> [--top K] [--json]\n"
 }
 
 fn parse_usize(s: &str, name: &str) -> Result<usize, String> {
@@ -58,6 +62,7 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
 
     let mut cfg = CensusConfig::default();
     let mut certs_path: Option<&str> = None;
+    let mut as_json = false;
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
@@ -74,6 +79,7 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
                 i += 1;
                 cfg.nodes = parse_u64(args.get(i).ok_or("--nodes requires u64")?, "nodes")?;
             }
+            "--json" => as_json = true,
             other => return Err(format!("unknown ait census flag: {other}")),
         }
         i += 1;
@@ -82,6 +88,17 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
     let t0 = Instant::now();
     let report = census_range(min_bits, max_bits, cfg);
     let elapsed_ms = t0.elapsed().as_millis();
+
+    if let Some(path) = certs_path {
+        let text = report.format_lean_certs();
+        fs::write(path, text).map_err(|e| format!("failed to write certs to {path}: {e}"))?;
+    }
+    if as_json {
+        let mut j = JsonBuf::new();
+        write_ait_census_json(min_bits, max_bits, &report, cfg.emit_certs, &mut j);
+        println!("{}", j.into_string());
+        return Ok(());
+    }
 
     println!(
         "{:>4} {:>12} {:>12} {:>10} {:>8} {:>16} {:>14}",
@@ -104,8 +121,6 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
     );
 
     if let Some(path) = certs_path {
-        let text = report.format_lean_certs();
-        fs::write(path, text).map_err(|e| format!("failed to write certs to {path}: {e}"))?;
         println!(
             "wrote {} BlcVerify.lean certs to {path}",
             report.certs.len()
@@ -130,9 +145,24 @@ fn cmd_ait_bb(args: &[String]) -> Result<(), String> {
         ));
     }
 
+    let mut as_json = false;
+    for arg in &args[2..] {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            other => return Err(format!("unknown ait bb flag: {other}")),
+        }
+    }
+
     let t0 = Instant::now();
     let entries = bb_range(min_bits, max_bits, CensusConfig::default());
     let elapsed_ms = t0.elapsed().as_millis();
+
+    if as_json {
+        let mut j = JsonBuf::new();
+        write_ait_bb_json(&entries, &mut j);
+        println!("{}", j.into_string());
+        return Ok(());
+    }
 
     println!(
         "{:>4} {:>12} {:>18} {:>18}  witness",
@@ -155,6 +185,7 @@ fn cmd_ait_bb(args: &[String]) -> Result<(), String> {
 
 fn cmd_ait_omega(args: &[String]) -> Result<(), String> {
     let mut max_bits = 32usize;
+    let mut as_json = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -163,6 +194,7 @@ fn cmd_ait_omega(args: &[String]) -> Result<(), String> {
                 max_bits =
                     parse_usize(args.get(i).ok_or("--max-bits requires usize")?, "max-bits")?;
             }
+            "--json" => as_json = true,
             other => return Err(format!("unknown ait omega flag: {other}")),
         }
         i += 1;
@@ -174,6 +206,13 @@ fn cmd_ait_omega(args: &[String]) -> Result<(), String> {
     let t0 = Instant::now();
     let cert = certify_omega(max_bits, CensusConfig::default());
     let elapsed_ms = t0.elapsed().as_millis();
+
+    if as_json {
+        let mut j = JsonBuf::new();
+        write_ait_omega_json(&cert, &mut j);
+        println!("{}", j.into_string());
+        return Ok(());
+    }
 
     println!("Chaitin's Omega (BLC, exact Q0.128 fixed-point, max_bits={max_bits})");
     println!(
@@ -227,6 +266,7 @@ fn cmd_ait_solomonoff(args: &[String]) -> Result<(), String> {
     }
 
     let mut top_k = 20usize;
+    let mut as_json = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -234,6 +274,7 @@ fn cmd_ait_solomonoff(args: &[String]) -> Result<(), String> {
                 i += 1;
                 top_k = parse_usize(args.get(i).ok_or("--top requires usize")?, "top")?;
             }
+            "--json" => as_json = true,
             other => return Err(format!("unknown ait solomonoff flag: {other}")),
         }
         i += 1;
@@ -242,6 +283,13 @@ fn cmd_ait_solomonoff(args: &[String]) -> Result<(), String> {
     let t0 = Instant::now();
     let report = solomonoff_distribution(max_bits, top_k, CensusConfig::default());
     let elapsed_ms = t0.elapsed().as_millis();
+
+    if as_json {
+        let mut j = JsonBuf::new();
+        write_ait_solomonoff_json(&report, &mut j);
+        println!("{}", j.into_string());
+        return Ok(());
+    }
 
     println!(
         "Solomonoff distribution (4..={max_bits} bits): programs={} normal={} distinct={} compressed={} total_mass={} elapsed={}ms",
