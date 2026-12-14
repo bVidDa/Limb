@@ -6,7 +6,7 @@
 use crate::census::{census_range, CensusConfig};
 use crate::enum_blc::blc_width;
 use limb_codec::{blc, Status};
-use limb_eval::grammar::Budget;
+use limb_eval::grammar::{Budget, SizeRank};
 use limb_eval::machine::Machine;
 use limb_eval::Engine;
 use num_bigint::BigUint;
@@ -42,7 +42,9 @@ pub struct BbEntry {
     pub open: u64,
     pub bb_bits: BigUint,
     pub bb_bits_lb: u64,
+    pub bb_rank: SizeRank,
     pub cumulative_max: BigUint,
+    pub cumulative_rank: SizeRank,
     pub witness_blc: String,
     pub symbol: Option<String>,
 }
@@ -77,9 +79,13 @@ pub fn bb_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Vec<BbEn
     let report = census_range(min_bits, max_bits, cfg);
     let mut entries = Vec::with_capacity(report.rows.len());
     let mut running = BigUint::ZERO;
+    let mut running_rank = SizeRank::Exact(BigUint::ZERO);
     for row in report.rows {
         if row.max_nf_bits > running {
             running = row.max_nf_bits.clone();
+        }
+        if row.max_nf_rank > running_rank {
+            running_rank = row.max_nf_rank.clone();
         }
         entries.push(BbEntry {
             bits: row.bits,
@@ -87,7 +93,9 @@ pub fn bb_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Vec<BbEn
             open: row.open,
             bb_bits: row.max_nf_bits,
             bb_bits_lb: row.max_nf_bits_lb,
+            bb_rank: row.max_nf_rank,
             cumulative_max: running.clone(),
+            cumulative_rank: running_rank.clone(),
             witness_blc: row.max_nf_witness,
             symbol: row.max_nf_symbol,
         });

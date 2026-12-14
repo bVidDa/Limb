@@ -7,12 +7,14 @@
 //!   complete developments (`Scratch::find` for `L <= 43` and direct `&[Node]` prover for
 //!   `L >= 44`), `Engine::symbolic_tree`, `Engine::normalize_compact_tree`, and `RouteArena`.
 
+pub use crate::certs::{format_blc_certs, prove_blc_divergence, BlcCert};
+use crate::certs::{format_blc_pool, format_unitary_blc};
 use crate::enum_blc::{
     a114852, blc_width, enumerate_prefix_filtered, nf_count_tables_u128, split_prefixes_filtered,
     MAX_BLC_BITS,
 };
 use limb_codec::{blc, Node, Status};
-use limb_eval::grammar::Budget;
+use limb_eval::grammar::{Budget, SizeRank};
 use limb_eval::machine::Machine;
 use limb_eval::Engine;
 use limb_prove::extended_tables::{extended_plan, extended_tables};
@@ -20,15 +22,14 @@ use limb_prove::fast::{Plan, Scratch, TableProof};
 use limb_prove::patterns::find_pattern_nodes;
 use limb_prove::rates::find_rate_nodes;
 use limb_prove::routes::{RouteArena, RouteMode, RouteOutcome};
-use limb_prove::tables::{self, format_lean_table, Table};
+use limb_prove::tables::{self, Table};
 use limb_prove::trap::ProofKind;
 use limb_prove::tree::{prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts};
-use limb_prove::unitaries::{find_unitary_nodes, UnitaryCert, UnitaryKind};
+use limb_prove::unitaries::find_unitary_nodes;
 use num_bigint::BigUint;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use smallvec::SmallVec;
-use std::collections::BTreeMap;
 
 /// Configuration for [`census_range`].
 #[derive(Clone, Copy, Debug)]
@@ -58,127 +59,6 @@ impl Default for CensusConfig {
     }
 }
 
-/// Divergence certificate directly verifiable by `lean/BlcVerify.lean`:
-/// `B <bitstring> <k> <idx|-p> [r<path> ...]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlcCert {
-    pub blc: String,
-    pub rounds: usize,
-    pub kind: ProofKind,
-    pub paths: Vec<String>,
-}
-
-/// Format a slice of [`BlcCert`]s with their referenced `T` table lines for `lean/BlcVerify.lean`.
-/// Supports both curated (`0..461`) and extended (`461..`) table indices seamlessly.
-pub fn format_blc_certs(certs: &[BlcCert]) -> String {
-    format_blc_pool(certs, &[], &[])
-}
-
-fn format_blc_pool(
-    certs: &[BlcCert],
-    synth_certs: &[(String, Vec<String>, Table)],
-    extra_certs: &[String],
-) -> String {
-    let curated = tables::catalog();
-    let ext = extended_tables();
-    let mut pool_map: BTreeMap<String, usize> = BTreeMap::new();
-    let mut pool_lines: Vec<String> = Vec::new();
-    let mut intern_table = |tbl: &Table| -> usize {
-        let line = format_lean_table(tbl);
-        if let Some(&idx) = pool_map.get(&line) {
-            idx
-        } else {
-            let idx = pool_lines.len();
-            pool_map.insert(line.clone(), idx);
-            pool_lines.push(line);
-            idx
-        }
-    };
-
-    struct BEntry<'a> {
-        blc: &'a str,
-        rounds: usize,
-        tbl_idx: Option<usize>,
-        period: usize,
-        paths: &'a [String],
-    }
-    let mut b_entries: Vec<BEntry<'_>> = Vec::with_capacity(certs.len() + synth_certs.len());
-    for c in certs {
-        match c.kind {
-            ProofKind::Table(orig) => {
-                let tbl = if orig < curated.len() {
-                    &curated[orig]
-                } else {
-                    &ext[orig - curated.len()]
-                };
-                let idx = intern_table(tbl);
-                b_entries.push(BEntry {
-                    blc: &c.blc,
-                    rounds: c.rounds,
-                    tbl_idx: Some(idx),
-                    period: 0,
-                    paths: &c.paths,
-                });
-            }
-            ProofKind::Periodic(p) => {
-                b_entries.push(BEntry {
-                    blc: &c.blc,
-                    rounds: c.rounds,
-                    tbl_idx: None,
-                    period: p,
-                    paths: &c.paths,
-                });
-            }
-        }
-    }
-    for (blc_str, paths, tbl) in synth_certs {
-        let idx = intern_table(tbl);
-        b_entries.push(BEntry {
-            blc: blc_str,
-            rounds: 0,
-            tbl_idx: Some(idx),
-            period: 0,
-            paths,
-        });
-    }
-    b_entries.sort_by(|a, b| a.blc.len().cmp(&b.blc.len()).then_with(|| a.blc.cmp(b.blc)));
-    b_entries.dedup_by(|a, b| a.blc == b.blc);
-
-    let mut out = String::new();
-    for line in &pool_lines {
-        out.push_str(line);
-        out.push('\n');
-    }
-    for e in &b_entries {
-        out.push_str("B ");
-        out.push_str(e.blc);
-        out.push(' ');
-        out.push_str(&e.rounds.to_string());
-        out.push(' ');
-        if let Some(idx) = e.tbl_idx {
-            out.push_str(&idx.to_string());
-        } else {
-            out.push('-');
-            out.push_str(&e.period.to_string());
-        }
-        for p in e.paths {
-            out.push(' ');
-            out.push_str(p);
-        }
-        out.push('\n');
-    }
-    if !extra_certs.is_empty() {
-        let mut extra = extra_certs.to_vec();
-        extra.sort();
-        extra.dedup();
-        for line in extra {
-            out.push_str(&line);
-            out.push('\n');
-        }
-    }
-    out
-}
-
 /// Per-bit-length BLC census summary.
 #[derive(Clone, Debug)]
 pub struct CensusRow {
@@ -195,6 +75,7 @@ pub struct CensusRow {
     pub beta_steps: u64,
     pub max_nf_bits: BigUint,
     pub max_nf_bits_lb: u64,
+    pub max_nf_rank: SizeRank,
     pub max_nf_witness: String,
     pub max_nf_symbol: Option<String>,
 }
@@ -215,6 +96,7 @@ impl CensusRow {
             beta_steps: 0,
             max_nf_bits: BigUint::ZERO,
             max_nf_bits_lb: 0,
+            max_nf_rank: SizeRank::Exact(BigUint::ZERO),
             max_nf_witness: String::new(),
             max_nf_symbol: None,
         }
@@ -222,7 +104,7 @@ impl CensusRow {
 
     /// True if the winning Busy Beaver witness exceeds `2^(2^20)` bits (`max_nf_bits` unmaterialized).
     pub fn max_nf_is_astronomical(&self) -> bool {
-        self.max_nf_bits == BigUint::ZERO && self.max_nf_bits_lb > 0
+        self.max_nf_rank.is_astronomical()
     }
 }
 
@@ -283,24 +165,6 @@ impl NodeProver {
     }
 }
 
-/// Prove divergence for a single closed preorder `Node` slice (supporting both `<= 43`-bit
-/// and `>= 44`-bit terms) and optionally return a `BlcVerify.lean`-compatible [`BlcCert`].
-pub fn prove_blc_divergence(
-    tree: &[Node],
-    dev_rounds: usize,
-    table_width: usize,
-) -> Option<BlcCert> {
-    let plan = Plan::catalog_default(dev_rounds, table_width);
-    let mut scratch = Scratch::default();
-    let proof = scratch.find_nodes(tree, &plan, false)?;
-    Some(BlcCert {
-        blc: blc::format_blc(tree)?,
-        rounds: proof.rounds,
-        kind: proof.kind,
-        paths: Vec::new(),
-    })
-}
-
 struct PhaseAChunk {
     closed: u64,
     normal: u64,
@@ -327,8 +191,7 @@ impl Default for PhaseAChunk {
 
 enum PhaseBOutcome {
     Normal {
-        nf_bits: Option<BigUint>,
-        bits_lb: u64,
+        rank: SizeRank,
         witness_blc: String,
         symbol: Option<String>,
         steps: u64,
@@ -358,20 +221,6 @@ struct PhaseBWorker {
     scratch: Scratch,
 }
 
-fn format_unitary_blc(blc_str: &str, uc: &UnitaryCert) -> String {
-    let pre = if uc.pre.is_empty() {
-        "-".to_owned()
-    } else {
-        uc.pre.join(",")
-    };
-    match uc.kind {
-        UnitaryKind::Unitary => format!("BU {blc_str} {pre} {} {}", uc.lams, uc.extra),
-        UnitaryKind::NestedRate { p, a, b } => {
-            format!("BNR {blc_str} {pre} {} {} {p} {a} {b}", uc.lams, uc.extra)
-        }
-    }
-}
-
 fn make_extra_div(
     tree: &[Node],
     emit_certs: bool,
@@ -387,16 +236,9 @@ fn make_extra_div(
     }
 }
 
-fn make_normal(
-    tree: &[Node],
-    nf_bits: Option<BigUint>,
-    bits_lb: u64,
-    symbol: Option<String>,
-    steps: u64,
-) -> PhaseBOutcome {
+fn make_normal(tree: &[Node], rank: SizeRank, symbol: Option<String>, steps: u64) -> PhaseBOutcome {
     PhaseBOutcome::Normal {
-        nf_bits,
-        bits_lb,
+        rank,
         witness_blc: blc::format_blc(tree).unwrap_or_default(),
         symbol,
         steps,
@@ -438,20 +280,14 @@ fn resolve_survivor(
             w.machine
                 .run_blc_width(tree, 0, cfg.steps.max(1024), cfg.nodes.max(4096))
         {
-            let nf = BigUint::from(width);
-            let lb = nf.bits();
-            return make_normal(tree, Some(nf), lb, None, steps);
+            return make_normal(tree, SizeRank::Exact(BigUint::from(width)), None, steps);
         }
     }
 
     // 2. Symbolic Church-numeral / iteration-tower / Const / dead-lambda evaluation.
     // ALWAYS counts as Normal even when `blc_bits()` is `None` (astronomical towers > 2^(2^20)).
     if let Some((sym, _)) = w.engine.symbolic_tree(tree, cfg.grammar_budget) {
-        let nf_bits = sym.blc_bits();
-        let lb = nf_bits
-            .as_ref()
-            .map_or_else(|| sym.blc_bits_lower_bound(), BigUint::bits);
-        return make_normal(tree, nf_bits, lb, Some(sym.label()), 0);
+        return make_normal(tree, sym.size_rank(), Some(sym.label()), 0);
     }
 
     // 3. Tier-2 suffix + full-fuel 461-table + 64-round periodic complete-development check.
@@ -461,16 +297,19 @@ fn resolve_survivor(
 
     // 4. Compact tree-grammar / DAG normalizer (ALWAYS counts as Normal even if blc_bits() == None).
     if let Some(form) = w.engine.normalize_compact_tree(tree, 0, cfg.grammar_budget) {
-        let nf_bits = form.blc_bits();
-        let lb = nf_bits
-            .as_ref()
-            .map_or_else(|| form.nodes.bits().saturating_add(1), BigUint::bits);
+        let rank = if let Some(b) = form.blc_bits() {
+            SizeRank::from_exact(b)
+        } else if form.nodes > BigUint::ZERO {
+            SizeRank::from_exact(&form.nodes * 2u8)
+        } else {
+            SizeRank::Unknown
+        };
         let steps = form
             .steps
             .as_ref()
             .and_then(|s| u64::try_from(s).ok())
             .unwrap_or(0);
-        return make_normal(tree, nf_bits, lb, None, steps);
+        return make_normal(tree, rank, None, steps);
     }
 
     // 5. Head-descent / structural-recurrence route search and table-after-beta search.
@@ -519,9 +358,7 @@ fn resolve_survivor(
     // 8. Deep zero-allocation Machine::run_blc_width fallback.
     if let Some((Status::Normal, steps, width)) = w.machine.run_blc_width(tree, 0, 65_536, 262_144)
     {
-        let nf = BigUint::from(width);
-        let lb = nf.bits();
-        return make_normal(tree, Some(nf), lb, None, steps);
+        return make_normal(tree, SizeRank::Exact(BigUint::from(width)), None, steps);
     }
 
     // 9. Deep arbitrary-term prover (`schemes`, extended `RouteArena`, CDCL `SynthTable`).
@@ -534,24 +371,37 @@ fn resolve_survivor(
         deep: true,
     };
     match prove_tree(tree, &deep_opts) {
-        TreeProof::Normal { steps, nf_tree, .. } => {
-            let nf = BigUint::from(blc_width(&nf_tree));
-            let lb = nf.bits();
-            make_normal(tree, Some(nf), lb, None, steps)
-        }
+        TreeProof::Normal { steps, nf_tree, .. } => make_normal(
+            tree,
+            SizeRank::Exact(BigUint::from(blc_width(&nf_tree))),
+            None,
+            steps,
+        ),
         TreeProof::NormalSymbolic { symbol, .. } => {
-            let nf_bits = symbol.blc_bits();
-            let lb = nf_bits
-                .as_ref()
-                .map_or_else(|| symbol.blc_bits_lower_bound(), BigUint::bits);
-            make_normal(tree, nf_bits, lb, Some(symbol.label()), 0)
+            make_normal(tree, symbol.size_rank(), Some(symbol.label()), 0)
         }
-        TreeProof::NormalCompact { nodes, steps, .. } => {
+        TreeProof::NormalCompact {
+            method,
+            nodes,
+            steps,
+            ..
+        } => {
             let s = steps
                 .as_ref()
                 .and_then(|k| u64::try_from(k).ok())
                 .unwrap_or(0);
-            make_normal(tree, None, nodes.bits().saturating_add(1), None, s)
+            let rank = if method == "demand" {
+                if nodes > BigUint::ZERO {
+                    SizeRank::from_exact(nodes)
+                } else {
+                    SizeRank::Unknown
+                }
+            } else if nodes > BigUint::ZERO {
+                SizeRank::from_exact(nodes * 2u8)
+            } else {
+                SizeRank::Unknown
+            };
+            make_normal(tree, rank, None, s)
         }
         TreeProof::Divergent { cert } => match cert {
             TreeCert::TableOrPeriodic {
@@ -625,31 +475,28 @@ fn trivial_normal_blc(bits: usize) -> String {
 
 fn update_max_nf(
     row: &mut CensusRow,
-    nf_bits: Option<BigUint>,
-    bits_lb: u64,
+    rank: SizeRank,
     witness: String,
     symbol: Option<String>,
 ) -> bool {
-    let cur_astro = row.max_nf_is_astronomical();
-    let better = match &nf_bits {
-        None => !cur_astro || bits_lb > row.max_nf_bits_lb,
-        Some(b) => !cur_astro && *b > row.max_nf_bits,
-    };
-    if better {
-        match nf_bits {
-            Some(b) => {
+    if rank > row.max_nf_rank {
+        match &rank {
+            SizeRank::Exact(b) => {
                 row.max_nf_bits_lb = b.bits();
-                row.max_nf_bits = b;
+                row.max_nf_bits = b.clone();
             }
-            None => {
+            _ => {
                 row.max_nf_bits = BigUint::ZERO;
-                row.max_nf_bits_lb = bits_lb.max(1);
+                row.max_nf_bits_lb = rank.bits_lower_bound();
             }
         }
+        row.max_nf_rank = rank;
         row.max_nf_witness = witness;
         row.max_nf_symbol = symbol;
+        true
+    } else {
+        false
     }
-    better
 }
 
 struct BitsResult {
@@ -747,13 +594,19 @@ fn census_bits(
         for s in prev_open {
             open_blc.push(format!("00{s}"));
         }
-        if p.max_nf_is_astronomical() {
-            row.max_nf_bits_lb = p.max_nf_bits_lb;
-            row.max_nf_witness = format!("00{}", p.max_nf_witness);
-            inherited_winner = true;
-        } else if p.max_nf_bits > BigUint::ZERO {
-            row.max_nf_bits = &p.max_nf_bits + 2u8;
-            row.max_nf_bits_lb = row.max_nf_bits.bits();
+        if p.max_nf_rank > SizeRank::Exact(BigUint::ZERO) {
+            let lifted = p.max_nf_rank.add_dead_lam();
+            match &lifted {
+                SizeRank::Exact(b) => {
+                    row.max_nf_bits = b.clone();
+                    row.max_nf_bits_lb = b.bits();
+                }
+                _ => {
+                    row.max_nf_bits = BigUint::ZERO;
+                    row.max_nf_bits_lb = lifted.bits_lower_bound();
+                }
+            }
+            row.max_nf_rank = lifted;
             row.max_nf_witness = format!("00{}", p.max_nf_witness);
             inherited_winner = true;
         }
@@ -770,6 +623,7 @@ fn census_bits(
         if all_nf > 0 {
             let b = BigUint::from(bits as u64);
             row.max_nf_bits_lb = b.bits();
+            row.max_nf_rank = SizeRank::Exact(b.clone());
             row.max_nf_bits = b;
             row.max_nf_witness = trivial_normal_blc(bits);
         }
@@ -843,18 +697,15 @@ fn census_bits(
         }
         survivors.extend(ch.survivors);
     }
-    if best_u64 > 0 {
-        let b = BigUint::from(best_u64);
-        let lb = b.bits();
-        if update_max_nf(
+    if best_u64 > 0
+        && update_max_nf(
             &mut row,
-            Some(b),
-            lb,
+            SizeRank::Exact(BigUint::from(best_u64)),
             blc::format_blc(&best_nodes).unwrap_or_default(),
             None,
-        ) {
-            inherited_winner = false;
-        }
+        )
+    {
+        inherited_winner = false;
     }
 
     let mut certs = Vec::new();
@@ -889,8 +740,7 @@ fn census_bits(
         for outcome in outcomes {
             match outcome {
                 PhaseBOutcome::Normal {
-                    nf_bits,
-                    bits_lb,
+                    rank,
                     witness_blc,
                     symbol,
                     steps,
@@ -898,7 +748,7 @@ fn census_bits(
                     row.normal += 1;
                     row.normal_phase_b += 1;
                     row.beta_steps = row.beta_steps.saturating_add(steps);
-                    if update_max_nf(&mut row, nf_bits, bits_lb, witness_blc, symbol) {
+                    if update_max_nf(&mut row, rank, witness_blc, symbol) {
                         inherited_winner = false;
                     }
                 }

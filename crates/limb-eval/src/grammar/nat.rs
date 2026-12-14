@@ -2,6 +2,7 @@
 //!
 //! Never truncates values; non-literal expressions strictly exceed `u64::MAX`.
 
+use super::self_iter::{rank_add, rank_mul, rank_pow, HyperExpr, SizeRank};
 use num_bigint::BigUint;
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -15,6 +16,7 @@ const MAX_BITS: u64 = 1 << 20;
 enum Value {
     Small(u64),
     Expr(Arc<Expr>),
+    Hyper(Arc<HyperExpr>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
@@ -119,6 +121,10 @@ impl Nat {
         Self(Value::Small(n))
     }
 
+    pub(super) fn hyper(h: HyperExpr) -> Self {
+        Self(Value::Hyper(Arc::new(h)))
+    }
+
     pub fn small(&self) -> Option<u64> {
         match self.0 {
             Value::Small(n) => Some(n),
@@ -132,14 +138,14 @@ impl Nat {
 
     pub fn size(&self) -> usize {
         match &self.0 {
-            Value::Small(_) => 1,
+            Value::Small(_) | Value::Hyper(_) => 1,
             Value::Expr(x) => x.size,
         }
     }
 
     fn depth(&self) -> usize {
         match &self.0 {
-            Value::Small(_) => 1,
+            Value::Small(_) | Value::Hyper(_) => 1,
             Value::Expr(x) => x.depth,
         }
     }
@@ -148,6 +154,27 @@ impl Nat {
         match &self.0 {
             Value::Small(n) => u64::from(u64::BITS - n.leading_zeros()),
             Value::Expr(x) => x.bits,
+            Value::Hyper(h) => h.bits_lower_bound(),
+        }
+    }
+
+    /// Sound total-order size ranking (`Exact`, `ExpTower`, or `Hyper`), zero floats.
+    pub fn size_rank(&self) -> SizeRank {
+        match &self.0 {
+            Value::Small(n) => SizeRank::Exact(BigUint::from(*n)),
+            Value::Hyper(h) => h.size_rank(),
+            Value::Expr(x) => {
+                if let Some(exact) = self.value(MAX_BITS) {
+                    return SizeRank::Exact(exact);
+                }
+                let a = x.a.size_rank();
+                let b = x.b.size_rank();
+                match x.op {
+                    Op::Add => rank_add(&a, &b),
+                    Op::Mul => rank_mul(&a, &b),
+                    Op::Pow => rank_pow(&a, &b),
+                }
+            }
         }
     }
 
@@ -160,6 +187,12 @@ impl Nat {
                 .cmp(&(b.op, b.size, b.bits))
                 .then_with(|| a.a.order(&b.a))
                 .then_with(|| a.b.order(&b.b)),
+            (Value::Expr(_), Value::Hyper(_)) => Ordering::Less,
+            (Value::Hyper(_), Value::Expr(_)) => Ordering::Greater,
+            (Value::Hyper(a), Value::Hyper(b)) => a
+                .size_rank()
+                .cmp(&b.size_rank())
+                .then_with(|| a.label().cmp(&b.label())),
         }
     }
 
@@ -211,7 +244,7 @@ impl Nat {
 
     pub fn sub_one(&self) -> Option<Self> {
         match &self.0 {
-            Value::Small(0) => None,
+            Value::Small(0) | Value::Hyper(_) => None,
             Value::Small(n) => Some(Self::new(n - 1)),
             Value::Expr(x) => match x.op {
                 Op::Add => {
@@ -365,7 +398,7 @@ impl Nat {
                         0
                     });
                 self.evaluate_chain(&mut chains[slot], Some(a))
-            })
+            })?
         };
         Some((((residue + modulus - 1) % modulus) / (a - 1)) as u32)
     }
@@ -381,21 +414,23 @@ impl Nat {
         if let Some(n) = self.small() {
             return Some(base.map_or(n % m, |a| mod_pow::<u64>(a % m, n, m)) as u32);
         }
-        Some(MODULI.with_borrow_mut(|chains| {
-            let slot = chains.iter().position(|v| v[0] == m).unwrap_or_else(|| {
-                chains.rotate_right(1);
-                chains[0] = [0; 33];
-                chains[0][0] = m;
-                0
-            });
-            self.evaluate_chain(&mut chains[slot], base) as u32
-        }))
+        MODULI
+            .with_borrow_mut(|chains| {
+                let slot = chains.iter().position(|v| v[0] == m).unwrap_or_else(|| {
+                    chains.rotate_right(1);
+                    chains[0] = [0; 33];
+                    chains[0][0] = m;
+                    0
+                });
+                self.evaluate_chain(&mut chains[slot], base)
+            })
+            .map(|r| r as u32)
     }
 
-    fn evaluate_chain<'a, M: Modulus>(&'a self, chain: &mut [M], base: Option<u64>) -> u64 {
+    fn evaluate_chain<'a, M: Modulus>(&'a self, chain: &mut [M], base: Option<u64>) -> Option<u64> {
         let m = chain[0].value();
         let mut compute = |cache: &mut [Cached<'a, M::Word>]| match base {
-            Some(a) => mod_pow::<M>(a % m, self.exponent(0, chain, cache), m),
+            Some(a) => Some(mod_pow::<M>(a % m, self.exponent(0, chain, cache)?, m)),
             None => self.residue(0, chain, cache),
         };
         if self.size() < 32 {
@@ -410,14 +445,14 @@ impl Nat {
         i: usize,
         chain: &mut [M],
         cache: &mut [Cached<'a, M::Word>],
-    ) -> u64 {
+    ) -> Option<u64> {
         if let Some(k) = self.small() {
-            return k;
+            return Some(k);
         }
         if chain[i + 1].value() == 0 {
             chain[i + 1] = chain[i].next();
         }
-        chain[i + 1].value() + self.residue(i + 1, chain, cache)
+        Some(chain[i + 1].value() + self.residue(i + 1, chain, cache)?)
     }
 
     fn residue<'a, M: Modulus>(
@@ -425,30 +460,31 @@ impl Nat {
         i: usize,
         chain: &mut [M],
         cache: &mut [Cached<'a, M::Word>],
-    ) -> u64 {
+    ) -> Option<u64> {
         let m = chain[i].value();
         if m == 1 {
-            return 0;
+            return Some(0);
         }
         let x = match &self.0 {
-            Value::Small(n) => return n % m,
+            Value::Small(n) => return Some(n % m),
+            Value::Hyper(_) => return None,
             Value::Expr(x) => x,
         };
         if let Some(Some((prev, modulus, r))) = cache.get(x.depth - 1) {
             if (*modulus).into() == m && std::ptr::eq(*prev, x.as_ref()) {
-                return (*r).into();
+                return Some((*r).into());
             }
         }
-        let a = x.a.residue(i, chain, cache);
+        let a = x.a.residue(i, chain, cache)?;
         let out = match x.op {
-            Op::Add => (a + x.b.residue(i, chain, cache)) % m,
-            Op::Mul => M::product(a, x.b.residue(i, chain, cache), m),
-            Op::Pow => mod_pow::<M>(a, x.b.exponent(i, chain, cache), m),
+            Op::Add => (a + x.b.residue(i, chain, cache)?) % m,
+            Op::Mul => M::product(a, x.b.residue(i, chain, cache)?, m),
+            Op::Pow => mod_pow::<M>(a, x.b.exponent(i, chain, cache)?, m),
         };
         if let Some(slot) = cache.get_mut(x.depth - 1) {
             *slot = Some((x.as_ref(), M::pack(m), M::pack(out)));
         }
-        out
+        Some(out)
     }
 
     pub fn label(&self) -> String {
@@ -461,6 +497,10 @@ impl Nat {
         let x = match &self.0 {
             Value::Small(n) => {
                 out.push_str(&n.to_string());
+                return;
+            }
+            Value::Hyper(h) => {
+                out.push_str(&h.label());
                 return;
             }
             Value::Expr(x) => x,

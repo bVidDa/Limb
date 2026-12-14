@@ -286,6 +286,11 @@ fn fast_bijection_matches_full_mode_4_to_32_bit_for_bit() {
             "max_nf_bits mismatch at {}",
             a.bits
         );
+        assert_eq!(
+            a.max_nf_rank, b.max_nf_rank,
+            "max_nf_rank mismatch at {}",
+            a.bits
+        );
     }
 }
 
@@ -317,4 +322,67 @@ fn unified_table_pool_and_bu_bnr_bi_verify_in_lean() {
         "unified T pool must deduplicate identical tables:\n{formatted}"
     );
     run_lean_blc_verify(&formatted, 5);
+}
+
+#[test]
+fn size_rank_total_order_invariants_and_bb_ranks() {
+    use limb_ait::{bb_range, SizeRank};
+
+    let unk = SizeRank::Unknown;
+    let ex0 = SizeRank::Exact(BigUint::ZERO);
+    let ex_bb35 = SizeRank::Exact(BigUint::from(BB35_EXPECTED_BITS));
+    let ex_max = SizeRank::Exact((BigUint::from(1u8) << (1 << 20)) - 1u8);
+    let tower1 = SizeRank::from_exp_tower(1, 12_086_286_978_762, 0);
+    let tower1_dl = tower1.add_dead_lam();
+    let tower2 = SizeRank::from_exp_tower(2, 2059, 0);
+    let tower33 = SizeRank::from_exp_tower(29, 262_144, 0);
+    let hyper3 = SizeRank::from_hyper(3, 17, 0);
+    let hyper3_dl = hyper3.add_dead_lam();
+    let hyper4 = SizeRank::from_hyper(4, 4, 0);
+
+    // Strict total order: Unknown < Exact < ExpTower < Hyper + dead_lams tie-break.
+    assert!(unk < ex0);
+    assert!(ex0 < ex_bb35);
+    assert!(ex_bb35 < ex_max);
+    assert!(ex_max < tower1);
+    assert!(tower1 < tower1_dl);
+    assert!(tower1_dl < tower2);
+    assert!(tower2 < tower33);
+    assert!(tower33 < hyper3);
+    assert!(hyper3 < hyper3_dl);
+    assert!(hyper3_dl < hyper4);
+
+    // Formatting checks: never emits u64::MAX saturation string.
+    assert_eq!(tower1.format_short(), ">2^12086286978762");
+    assert_eq!(tower2.format_short(), ">2^(2^2059)");
+    assert_eq!(tower33.format_short(), ">2^^33");
+    assert_eq!(hyper3.format_short(), ">2^^^17");
+    assert_eq!(hyper4.format_short(), ">2^^^^4");
+    for r in [&tower1, &tower2, &tower33, &hyper3, &hyper4] {
+        assert!(!r.format_short().contains("18446744073709551615"));
+    }
+
+    // Canonical normalization of boundary inputs.
+    assert!(matches!(
+        SizeRank::from_exp_tower(2, 18, 0),
+        SizeRank::Exact(_)
+    ));
+    assert!(matches!(
+        SizeRank::from_hyper(3, 4, 0),
+        SizeRank::ExpTower {
+            height: 65_532,
+            top: 65_536,
+            dead_lams: 0
+        }
+    ));
+    assert_eq!(SizeRank::from_hyper(4, 3, 0), SizeRank::from_hyper(3, 4, 0));
+
+    // Verify BbEntry carries synchronized bb_rank and cumulative_rank.
+    let entries = bb_range(4, 30, CensusConfig::default());
+    let e29 = entries.iter().find(|e| e.bits == 29).unwrap();
+    let e30 = entries.iter().find(|e| e.bits == 30).unwrap();
+    assert_eq!(e29.bb_rank, SizeRank::Exact(BigUint::from(223u64)));
+    assert_eq!(e29.cumulative_rank, SizeRank::Exact(BigUint::from(223u64)));
+    assert_eq!(e30.bb_rank, SizeRank::Exact(BigUint::from(160u64)));
+    assert_eq!(e30.cumulative_rank, SizeRank::Exact(BigUint::from(223u64)));
 }

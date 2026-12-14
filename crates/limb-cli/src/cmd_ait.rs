@@ -118,11 +118,7 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
         "bits", "closed", "normal", "divergent", "open", "max_nf_bits", "beta_steps"
     );
     for r in &report.rows {
-        let max_nf = if r.max_nf_is_astronomical() {
-            format!(">2^{}", r.max_nf_bits_lb)
-        } else {
-            r.max_nf_bits.to_string()
-        };
+        let max_nf = r.max_nf_rank.format_short();
         println!(
             "{:>4} {:>12} {:>12} {:>10} {:>8} {:>16} {:>14}",
             r.bits, r.closed, r.normal, r.divergent, r.open, max_nf, r.beta_steps
@@ -195,14 +191,11 @@ fn cmd_ait_bb(args: &[String]) -> Result<(), String> {
             .as_deref()
             .map(|s| format!(" [{s}]"))
             .unwrap_or_default();
-        let bb = if e.bb_bits == num_bigint::BigUint::ZERO && e.bb_bits_lb > 0 {
-            format!(">2^{}", e.bb_bits_lb)
-        } else {
-            e.bb_bits.to_string()
-        };
+        let bb = e.bb_rank.format_short();
+        let cum = e.cumulative_rank.format_short();
         println!(
             "{:>4} {:>12} {:>18} {:>18}  {}{}",
-            e.bits, e.closed, bb, e.cumulative_max, e.witness_blc, sym
+            e.bits, e.closed, bb, cum, e.witness_blc, sym
         );
     }
     println!("elapsed={}ms", elapsed_ms);
