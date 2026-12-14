@@ -7,6 +7,7 @@
 //! is independently checkable by `lean/{Verify,Links,Routes,Theory/Schemes,Theory/Memory}.lean`.
 
 pub mod cert;
+pub mod counter_ir;
 pub mod demand_pos;
 pub mod extended_tables;
 pub mod fast;
@@ -28,6 +29,11 @@ pub mod unitaries;
 pub use cert::{
     format_destination, format_link, format_one_way_link, format_route_batch, format_route_cert,
     CertBatch, DivergenceCert, NormalCert,
+};
+pub use counter_ir::{
+    extract_counter_ir_lid, extract_counter_ir_nodes, format_head_symbol, trace_head_events,
+    BlindHint, CounterIr, Differences, ExtractOpts, ModelKind, TraceEvent, TraceMode, TraceProfile,
+    Transition,
 };
 pub use demand_pos::{
     demand_eval_nodes, prove_normal_demand, prove_normal_demand_nodes, DemandStatus,
