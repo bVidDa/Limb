@@ -5,7 +5,9 @@
 //! anti-unification over active states). Every emitted [`PatternCert`] is independently
 //! verifiable by `Limb.Theory.Patterns.checkLine`.
 
-use crate::schemes::{decode_term, SchemeTerm};
+use crate::rates::nodes_to_term;
+use crate::schemes::SchemeTerm;
+use limb_codec::{lid, Node};
 use std::collections::{HashMap, HashSet};
 
 const HOLE: i32 = -10_000;
@@ -56,17 +58,16 @@ fn fmt_codes(xs: &[usize]) -> String {
 impl PatternCert {
     /// Format as `<lid> <H|R> <before> <stem> <cycle> <op,i,j> ...`.
     pub fn format_lean(&self) -> String {
-        let tag = if self.kind == PatternKind::Head {
-            "H"
-        } else {
-            "R"
+        let tag = match self.kind {
+            PatternKind::Head => "H",
+            PatternKind::Recurrence => "R",
         };
         let mut out = format!(
             "{} {tag} {} {} {}",
             self.lid,
             fmt_codes(&self.before),
             fmt_codes(&self.stem),
-            fmt_codes(&self.cycle)
+            fmt_codes(&self.cycle),
         );
         for &(op, i, j) in &self.rules {
             out.push_str(&format!(" {op},{i},{j}"));
@@ -144,24 +145,20 @@ impl Arena {
         }
     }
     fn neu(&self, t: i32) -> bool {
-        if t <= 0 {
-            t == 0
-        } else {
-            self.meta[t as usize].1
-        }
+        t == 0 || (t > 0 && self.meta[t as usize].1)
     }
     fn size(&self, t: i32) -> u64 {
-        if t <= 0 {
-            1
-        } else {
+        if t > 0 {
             self.meta[t as usize].2
+        } else {
+            1
         }
     }
     fn height(&self, t: i32) -> u16 {
-        if t <= 0 {
-            0
-        } else {
+        if t > 0 {
             self.meta[t as usize].3
+        } else {
+            0
         }
     }
 
@@ -198,8 +195,8 @@ impl Arena {
                 .checked_sub(0)
                 .filter(|&v| v > HOLE),
             SchemeTerm::Lam(b) => {
-                let e = self.encode(b)?;
-                Some(self.mk(e, NO_CHILD))
+                let eb = self.encode(b)?;
+                Some(self.mk(eb, NO_CHILD))
             }
             SchemeTerm::App(f, a) => {
                 let (ef, ea) = (self.encode(f)?, self.encode(a)?);
@@ -220,20 +217,10 @@ impl Arena {
             let hit = t == -(d as i32) - 1;
             return match k {
                 Rw::Lift => t - 1,
-                Rw::Sub(y) => {
-                    if hit {
-                        y
-                    } else {
-                        t + 1
-                    }
-                }
-                Rw::Expose => {
-                    if hit {
-                        0
-                    } else {
-                        t
-                    }
-                }
+                Rw::Sub(y) if hit => y,
+                Rw::Sub(_) => t + 1,
+                Rw::Expose if hit => 0,
+                Rw::Expose => t,
             };
         }
         if let Some(&v) = self.rw_c.get(&(t, d, k)) {
@@ -632,16 +619,12 @@ impl Arena {
                 let start = full.len();
                 full.extend(instr);
                 full.push(fz + 5);
-                return self.serialize(
-                    lid,
-                    if wh {
-                        PatternKind::Head
-                    } else {
-                        PatternKind::Recurrence
-                    },
-                    start,
-                    &full,
-                );
+                let kind = if wh {
+                    PatternKind::Head
+                } else {
+                    PatternKind::Recurrence
+                };
+                return self.serialize(lid, kind, start, &full);
             }
             t = s;
         }
@@ -675,8 +658,11 @@ impl Arena {
             .unwrap_or_default();
         for &(h, y) in cands.iter().rev() {
             let live = active.contains_key(&(wh, y))
-                && !(wh && self.wh.contains_key(&y))
-                && !(!wh && done.contains(&y));
+                && !if wh {
+                    self.wh.contains_key(&y)
+                } else {
+                    done.contains(&y)
+                };
             if h < path.len() && path.len() - h <= dist && live {
                 if let Some(c) = self.tryloop(lid, wh, y, x, path, h) {
                     return Some(c);
@@ -841,16 +827,16 @@ enum Task {
     Copy(i32, i32, usize),
 }
 
-/// Run the DAG pattern recurrence solver on closed rank `lid` with explicit search mode and budget.
-pub fn solve_pattern(
+fn solve_pattern_term(
     lid_rank: u64,
+    term: &SchemeTerm,
     cap: usize,
     mode: i32,
     size_limit: u64,
     gen: Generalize,
 ) -> Option<PatternCert> {
     let mut a = Arena::new(mode, size_limit);
-    let root = a.encode(&decode_term(lid_rank)?)?;
+    let root = a.encode(term)?;
     let (mut todo, mut done, mut active, mut steps) = (
         vec![Task::Nf(root, Vec::new())],
         HashSet::new(),
@@ -937,32 +923,62 @@ pub fn solve_pattern(
     None
 }
 
+/// Run the DAG pattern recurrence solver on closed rank `lid` with explicit search mode and budget.
+pub fn solve_pattern(
+    lid_rank: u64,
+    cap: usize,
+    mode: i32,
+    size_limit: u64,
+    gen: Generalize,
+) -> Option<PatternCert> {
+    let mut tree = Vec::new();
+    lid::decode(lid_rank, 0, &mut tree)?;
+    solve_pattern_term(lid_rank, &nodes_to_term(&tree)?, cap, mode, size_limit, gen)
+}
+
+fn find_pattern_term(lid_rank: u64, term: &SchemeTerm, deep: bool) -> Option<PatternCert> {
+    use Generalize::{Off, Standard, Wide};
+    const MODES: &[(i32, usize, Generalize)] = &[
+        (-3, 600, Off),
+        (-1, 600, Off),
+        (-2, 600, Off),
+        (16, 800, Off),
+        (-4, 600, Off),
+        (-3, 800, Standard),
+        (32, 1200, Off),
+        (4, 1200, Off),
+        (112, 1200, Off),
+        (1_048_584, 1200, Off),
+        (1_050_640, 1200, Off),
+        (1_581_080, 1200, Off),
+        (1_605_632, 1200, Off),
+        (1_081_344, 1200, Off),
+        (8192, 1200, Wide),
+        (0, 1000, Standard),
+        (96, 1000, Standard),
+        (-3, 6000, Off),
+        (-2, 6000, Off),
+        (-1, 6000, Off),
+        (112, 3500, Off),
+        (2080, 3500, Off),
+        (6176, 3500, Off),
+    ];
+    let slice = if deep { MODES } else { &MODES[..6] };
+    slice
+        .iter()
+        .find_map(|&(m, c, g)| solve_pattern_term(lid_rank, term, c, m, LEAN_SIZE_LIMIT, g))
+}
+
+/// Curated multi-mode pattern recurrence search on a closed preorder `Node` slice (`lid: 0`).
+pub fn find_pattern_nodes(tree: &[Node], deep: bool) -> Option<PatternCert> {
+    find_pattern_term(0, &nodes_to_term(tree)?, deep)
+}
+
 /// Curated multi-mode pattern recurrence search combining `Patrones501` and `generalizar502`.
 pub fn find_pattern(lid_rank: u64, deep: bool) -> Option<PatternCert> {
-    const FAST: &[(i32, usize, Generalize)] = &[
-        (-3, 600, Generalize::Off),
-        (-1, 600, Generalize::Off),
-        (-2, 600, Generalize::Off),
-        (16, 800, Generalize::Off),
-        (-4, 600, Generalize::Off),
-        (-3, 800, Generalize::Standard),
-    ];
-    const DEEP: &[(i32, usize, Generalize)] = &[
-        (32, 1200, Generalize::Off),
-        (4, 1200, Generalize::Off),
-        (112, 1200, Generalize::Off),
-        (1_048_584, 1200, Generalize::Off),
-        (1_050_640, 1200, Generalize::Off),
-        (1_581_080, 1200, Generalize::Off),
-        (1_605_632, 1200, Generalize::Off),
-        (1_081_344, 1200, Generalize::Off),
-        (8192, 1200, Generalize::Wide),
-        (0, 1000, Generalize::Standard),
-        (96, 1000, Generalize::Standard),
-    ];
-    FAST.iter()
-        .chain(if deep { DEEP } else { &[] })
-        .find_map(|&(mode, cap, gen)| solve_pattern(lid_rank, cap, mode, LEAN_SIZE_LIMIT, gen))
+    let mut tree = Vec::new();
+    lid::decode(lid_rank, 0, &mut tree)?;
+    find_pattern_term(lid_rank, &nodes_to_term(&tree)?, deep)
 }
 
 #[cfg(test)]

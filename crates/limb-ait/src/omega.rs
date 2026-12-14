@@ -295,10 +295,130 @@ fn solve_structural_q128(k_lo: &[u128]) -> StructuralTables {
     }
 }
 
+/// Solve the subtraction-free monotone divergent structural fixed point in exact `Q0.128`
+/// (floor rounding) combining `Trap.Safe` table `R_div` (`(1,0,1)`, `(6,-,6)`, `(6,-,1)`,
+/// `(0,1,6)`, `(2,2,1)`, `(2,6,6)`, `(2t,2t,1)`, `(3,6,6)`, `(7,1,1)`, `(7,6,6)`, `(7t,1,1)`,
+/// `(4,-,3)`, `(5,-,2)`, `(8,-,7)`) with Church-Rosser confluence over `A[d]` / `A_no[d][0]`.
+fn solve_divergent_q128(k_lo: &[u128], norm: &StructuralTables) -> u128 {
+    let d_max = STRUCT_DEPTH;
+    let mut x2 = vec![0u128; d_max + 1];
+    let mut s3_app = vec![0u128; d_max + 1];
+    let mut b2 = vec![0u128; d_max + 1];
+    let mut m2 = vec![0u128; d_max + 1];
+    let mut m3_pure = vec![0u128; d_max + 1];
+    let mut m3_app = vec![0u128; d_max + 1];
+    let mut d_hered = vec![0u128; d_max + 1];
+    let mut d_top = vec![0u128; d_max + 1];
+
+    // Pass 1: X2[d] = Var(0)-equivalent terms (mark 2 under Var0:2, mark 6 under Var0:6):
+    //   Var(0) | App(I, X2) | App(Lam(Var(1)), T[d])
+    let v0 = q128_pow2_neg(2);
+    for _ in 0..80 {
+        for d in 1..d_max {
+            x2[d] = v0 + (x2[d] >> 6) + (k_lo[d] >> 7);
+        }
+    }
+
+    // Pass 2: Syntactically disjoint lambda bodies:
+    //   s3_pure_body = {Var(0), Lam(Var(1)), Lam(App(Var(1), Var(0))), Lam(Lam(Var(2))), App(I, Var(0))}
+    //   s3_app[d] -> L3_app (mark 3, safe on D_hered); excludes App(I, Var(0)) so App(X2, ...) is disjoint
+    //   b2[d] -> L2 (mark 2, safe on M2 and D_hered); includes App(X2, X2), App(X2, L2[0] U B2),
+    //            App(Lam(x y | y x), X2 U B2)
+    let (k1, xy, k2, ix) = (
+        q128_pow2_neg(5),
+        q128_pow2_neg(9),
+        q128_pow2_neg(8),
+        q128_pow2_neg(8),
+    );
+    let s3_pure_body = v0 + k1 + xy + k2 + ix;
+    let s3_pure_no_x = k1 + xy + k2;
+    let l3_pure = s3_pure_body >> 2;
+    let (lam_xx, h0_lam) = (q128_pow2_neg(10), (norm.a[0] + norm.l[0]) >> 2);
+    let lam_v1_excl = q128_pow2_neg(2) + q128_pow2_neg(3);
+    for _ in 0..180 {
+        let l2_closed = b2[1] >> 2;
+        for d in 1..d_max {
+            let ano = norm.a_no[d][0];
+            let s3_all = s3_pure_body + s3_app[d];
+            let s3_no_x = s3_pure_no_x + s3_app[d];
+            let lam_v1_app = k_lo[d + 1].saturating_sub(lam_v1_excl) >> 7;
+            // App(I, s3_no_x) excludes {Var0, App(I, Var0)}, so S3_app is 100% disjoint from X2.
+            s3_app[d] = lam_v1_app
+                + ((ano + l3_pure + h0_lam) >> 4)
+                + (q128_mul_floor(s3_app[d], k_lo[d]) >> 2) // App(S3_app, T)
+                + (q128_mul_floor(ano, s3_all) >> 2) // App(A_no, S3)
+                + (s3_no_x >> 6) // App(I, S3 \ {Var0, I Var0})
+                + (s3_all >> 9); // App(K, S3)
+            let x2_b2 = x2[d] + b2[d];
+            b2[d] = lam_xx // Lam(App(Var(1), Var(1)))
+                + (k_lo[d + 1] >> 12) // Lam(App(App(Var(1), Var(1)), T))
+                + (q128_mul_floor(x2[d], x2[d] + l2_closed + b2[d]) >> 2) // App(X2, X2 U L2[0] U B2)
+                + (q128_mul_floor(l2_closed, x2_b2) >> 2) // App(L2[0], X2 U B2)
+                + (x2_b2 >> 10) // App(Lam(x y), X2 U B2) + App(Lam(y x), X2 U B2): 2 * (>> 11)
+                + (b2[d] >> 6) // App(I, B2)
+                + (b2[d] >> 9) // App(K, B2)
+                + (q128_mul_floor(b2[d], k_lo[d]) >> 2) // App(B2, T)
+                + (q128_mul_floor(ano, b2[d]) >> 2); // App(A_no, B2)
+        }
+    }
+
+    // Pass 2: M2 (mark 2), M3_pure (mark 7), M3_app (mark 3), closed under I, K_I A, and K _ A.
+    for _ in 0..180 {
+        let (m2_lam, m3p_lam, m3a_lam) = (m2[0] >> 2, m3_pure[0] >> 2, m3_app[0] >> 2);
+        for d in 0..d_max {
+            let kd = k_lo[d];
+            m2[d] = (b2[d + 1] >> 2)
+                + (q128_mul_floor(m2_lam, kd) >> 2)
+                + (m2[d] >> 6)
+                + (q128_mul_floor(m2[d], kd) >> 11) // App(App(K, M2), T)
+                + (q128_mul_floor(kd, m2[d]) >> 10); // App(App(K_I, T), M2)
+            m3_pure[d] = l3_pure
+                + (q128_mul_floor(m3p_lam, kd) >> 2)
+                + (m3_pure[d] >> 6)
+                + (q128_mul_floor(m3_pure[d], kd) >> 11)
+                + (q128_mul_floor(kd, m3_pure[d]) >> 10);
+            m3_app[d] = (s3_app[d + 1] >> 2)
+                + (q128_mul_floor(m3a_lam, kd) >> 2)
+                + (m3_app[d] >> 6)
+                + (q128_mul_floor(m3_app[d], kd) >> 11)
+                + (q128_mul_floor(kd, m3_app[d]) >> 10);
+        }
+    }
+
+    // Pass 3: Monotone divergent sets D_hered (mark 6) and D_top (mark 1).
+    let l3_yx = q128_pow2_neg(11); // Lam(Lam(App(Var(0), Var(1)))) = 11 bits, mark 7t: (7t, 1, 1)
+    let l2_yxx = q128_pow2_neg(16); // Lam(Lam(App(Var(0), App(Var(1), Var(1))))) = 16 bits, mark 2t
+    for _ in 0..240 {
+        let d0_lam = d_hered[0] >> 2;
+        let lam_x_d0 = d_top[0] >> 6; // Lam(App(Var(0), D_top[0])) has mark 1 (closed right child)
+        for d in (0..d_max).rev() {
+            let d_common = (q128_mul_floor(d_hered[d], k_lo[d]) >> 2)
+                + (q128_mul_floor(norm.a[d], d_top[d]) >> 2)
+                + (q128_mul_floor(m2[d], m2[d] + d_hered[d]) >> 2)
+                + (q128_mul_floor(m3_app[d], d_hered[d]) >> 2);
+            let d_app_hered = d_common + (q128_mul_floor(m3_pure[d], d_hered[d]) >> 2);
+            // Extra D_top apps: App(L3_yx, D_top), App(L2_yxx, M2 + L2_yxx), App(M2, L2_yxx), App(Lam(x D0), A)
+            let d_app_top = d_common
+                + (q128_mul_floor(m3_pure[d] + l3_yx, d_top[d]) >> 2)
+                + (q128_mul_floor(l2_yxx, m2[d] + l2_yxx) >> 2)
+                + (q128_mul_floor(m2[d], l2_yxx) >> 2)
+                + (q128_mul_floor(lam_x_d0, norm.a[d]) >> 2);
+            let d_open_lam = if d >= 1 {
+                q128_mul_floor(norm.a_no[d + 1][0], d_top[0]) >> 4
+            } else {
+                0
+            };
+            d_hered[d] = d_app_hered + d0_lam + d_open_lam;
+            d_top[d] = d_app_top + (d_top[d + 1] >> 2);
+        }
+    }
+    d_top[0]
+}
+
 /// Exact integer DP counting the exact number of closed terms of length `n <= max_bits`
-/// belonging to the SAME structural grammar solved by [`solve_structural_q128`].
-/// Returns `sum_{n=4}^{max_bits} h_struct(n, 0) * 2^{128 - n}` (exact in `Q0.128`).
-fn structural_prefix_q128(max_bits: usize) -> u128 {
+/// belonging to the SAME normalizing and divergent structural grammars solved in `Q0.128`.
+/// Returns `(norm_prefix_q128, div_prefix_q128)`.
+fn structural_prefixes_q128(max_bits: usize) -> (u128, u128) {
     let d_max = STRUCT_DEPTH;
     let total_t = count_table_u128(max_bits);
 
@@ -312,6 +432,15 @@ fn structural_prefix_q128(max_bits: usize) -> u128 {
     let mut s_lsf_app0 = vec![vec![0u128; d_max + 1]; max_bits + 1];
     let mut s_lother = vec![vec![0u128; d_max + 1]; max_bits + 1];
     let mut s_l = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_x2 = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_s3_app = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_s3 = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_b2 = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_m2 = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_m3p = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_m3a = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_d = vec![vec![0u128; d_max + 1]; max_bits + 1];
+    let mut s_dtop = vec![vec![0u128; d_max + 1]; max_bits + 1];
 
     for n in 2..=max_bits {
         let d_lim = (d_max - 1).min((max_bits - n) / 2 + 1);
@@ -473,17 +602,131 @@ fn structural_prefix_q128(max_bits: usize) -> u128 {
             s_lsf_app0[n][d] = l_sf_app;
             s_lother[n][d] = l_other;
             s_l[n][d] = l_val;
+
+            // Exact divergent structural grammar DP matching solve_divergent_q128 term-for-term.
+            let x2_val = if d >= 1 {
+                u128::from(n == 2)
+                    + if n >= 8 { s_x2[n - 6][d] } else { 0 }
+                    + if n >= 9 { t_d(n - 7) } else { 0 }
+            } else {
+                0
+            };
+            let mut s3_a = u128::from(d >= 1 && (n == 8 || n == 11 || n == 15))
+                + 2 * u128::from(d >= 1 && n == 14); // l3_pure has 4, 7, 10, 10, 11 -> +4 = 8, 11, 14, 14, 15
+            let mut b2_val = u128::from(d >= 1 && n == 10);
+            if d >= 1 {
+                if n >= 6 {
+                    s3_a += s_ano[n - 4][d][0];
+                }
+                if n >= 8 {
+                    s3_a += s_a[n - 6][0] + s_l[n - 6][0]; // App(Var(0), Lam(H[0]))
+                    s3_a += s_s3[n - 6][d].saturating_sub(u128::from(n == 8 || n == 14)); // App(I, S3 \ {Var0, I Var0})
+                    b2_val += s_b2[n - 6][d];
+                }
+                if n >= 9 {
+                    s3_a += t_dp1(n - 7).saturating_sub(u128::from(n == 9 || n == 10));
+                }
+                if n >= 11 {
+                    s3_a += s_s3[n - 9][d];
+                    b2_val += s_b2[n - 9][d];
+                }
+                if n >= 13 {
+                    b2_val += 2 * (s_x2[n - 11][d] + s_b2[n - 11][d]); // App(Lam(x y | y x), X2 U B2)
+                }
+                if n >= 14 {
+                    b2_val += t_dp1(n - 12); // Lam(App(App(Var(1), Var(1)), T))
+                }
+            }
+            let mut m2_val = if n >= 4 { s_b2[n - 2][d + 1] } else { 0 }
+                + if n >= 8 { s_m2[n - 6][d] } else { 0 };
+            let mut m3p_val = u128::from(n == 4 || n == 7 || n == 11)
+                + 2 * u128::from(n == 10) // 10 = Lam^3(Var2) and Lam(App(I, Var0))
+                + if n >= 8 { s_m3p[n - 6][d] } else { 0 };
+            let mut m3a_val = if n >= 4 { s_s3_app[n - 2][d + 1] } else { 0 }
+                + if n >= 8 { s_m3a[n - 6][d] } else { 0 };
+            let mut d_common = 0u128;
+            let mut d_pure_h = 0u128;
+            let mut d_pure_t = if n >= 15 { s_dtop[n - 13][d] } else { 0 }; // App(L3_yx, D_top)
+            let mut d_lam_x = u128::from(n == 34); // App(L2_yxx, L2_yxx): 2+16+16 = 34
+            if n >= 20 {
+                d_lam_x += 2 * s_m2[n - 18][d]; // App(L2_yxx, M2) + App(M2, L2_yxx)
+            }
+            let mut d_open_lam = 0u128;
+            if n >= 6 {
+                for j in 2..=n - 4 {
+                    let r = n - 2 - j;
+                    if d >= 1 {
+                        s3_a += s_s3_app[j][d] * t_d(r) + s_ano[j][d][0] * s_s3[r][d];
+                        let l2_r = if r >= 4 { s_b2[r - 2][1] } else { 0 };
+                        b2_val += s_x2[j][d] * (s_x2[r][d] + l2_r + s_b2[r][d])
+                            + s_b2[j][d] * t_d(r)
+                            + s_ano[j][d][0] * s_b2[r][d];
+                        if j >= 4 {
+                            b2_val += s_b2[j - 2][1] * (s_x2[r][d] + s_b2[r][d]);
+                        }
+                        if n >= 8 && j <= n - 6 {
+                            let r2 = n - 4 - j;
+                            d_open_lam += s_ano[j][d + 1][0] * s_dtop[r2][0];
+                        }
+                    }
+                    if j >= 4 {
+                        m2_val += s_m2[j - 2][0] * t_d(r);
+                        m3p_val += s_m3p[j - 2][0] * t_d(r);
+                        m3a_val += s_m3a[j - 2][0] * t_d(r);
+                    }
+                    if j >= 8 {
+                        d_lam_x += s_dtop[j - 6][0] * s_a[r][d];
+                    }
+                    if n >= 13 && j <= n - 11 {
+                        let r_k = n - 11 - j;
+                        m2_val += s_m2[j][d] * t_d(r_k);
+                        m3p_val += s_m3p[j][d] * t_d(r_k);
+                        m3a_val += s_m3a[j][d] * t_d(r_k);
+                    }
+                    if n >= 12 && j <= n - 10 {
+                        let r_ki = n - 10 - j;
+                        m2_val += t_d(j) * s_m2[r_ki][d];
+                        m3p_val += t_d(j) * s_m3p[r_ki][d];
+                        m3a_val += t_d(j) * s_m3a[r_ki][d];
+                    }
+                    d_common += s_d[j][d] * t_d(r)
+                        + s_a[j][d] * s_dtop[r][d]
+                        + s_m2[j][d] * (s_m2[r][d] + s_d[r][d])
+                        + s_m3a[j][d] * s_d[r][d];
+                    d_pure_h += s_m3p[j][d] * s_d[r][d];
+                    d_pure_t += s_m3p[j][d] * s_dtop[r][d];
+                }
+            }
+            let s3_val = u128::from(d >= 1 && (n == 2 || n == 5 || n == 9))
+                + 2 * u128::from(d >= 1 && n == 8)
+                + s3_a;
+            let d_val = d_common + d_pure_h + d_open_lam + if n >= 4 { s_d[n - 2][0] } else { 0 };
+            let dtop_val =
+                d_common + d_pure_t + d_lam_x + if n >= 4 { s_dtop[n - 2][d + 1] } else { 0 };
+            debug_assert!(
+                a_val + l_val + dtop_val <= t_d(n),
+                "norm + div structural DP exceeded total count at n={n}, d={d}"
+            );
+            s_x2[n][d] = x2_val;
+            s_s3_app[n][d] = s3_a;
+            s_s3[n][d] = s3_val;
+            s_b2[n][d] = b2_val;
+            s_m2[n][d] = m2_val;
+            s_m3p[n][d] = m3p_val;
+            s_m3a[n][d] = m3a_val;
+            s_d[n][d] = d_val;
+            s_dtop[n][d] = dtop_val;
         }
     }
 
-    let mut sum = 0u128;
+    let (mut norm_sum, mut div_sum) = (0u128, 0u128);
     for n in 4..=max_bits {
-        let cnt = s_a[n][0] + s_l[n][0];
         if n <= 128 {
-            sum += cnt << (128 - n);
+            norm_sum += (s_a[n][0] + s_l[n][0]) << (128 - n);
+            div_sum += s_dtop[n][0] << (128 - n);
         }
     }
-    sum
+    (norm_sum, div_sum)
 }
 
 /// Certified Chaitin's Omega (`Ω_λ`) interval proof in exact `2^{-128}` fixed-point (`u128`).
@@ -498,6 +741,9 @@ pub struct OmegaCert {
     pub structural_total_lo_q128: u128,
     pub structural_prefix_q128: u128,
     pub structural_tail_lo_q128: u128,
+    pub div_structural_total_lo_q128: u128,
+    pub div_structural_prefix_q128: u128,
+    pub div_structural_tail_lo_q128: u128,
     pub lower_q128: u128,
     pub upper_q128: u128,
     pub certified_binary: String,
@@ -529,12 +775,14 @@ pub fn certify_omega_from_census(report: &CensusReport) -> OmegaCert {
     let (k_lo, k_hi) = k_depth_bounds(STRUCT_DEPTH);
     let tables = solve_structural_q128(&k_lo);
     let structural_total_lo = tables.a[0] + tables.l[0];
-    let structural_prefix = if max_bits >= 4 {
-        structural_prefix_q128(max_bits)
+    let div_structural_total_lo = solve_divergent_q128(&k_lo, &tables);
+    let (structural_prefix, div_structural_prefix) = if max_bits >= 4 {
+        structural_prefixes_q128(max_bits)
     } else {
-        0
+        (0, 0)
     };
     let structural_tail_lo = structural_total_lo.saturating_sub(structural_prefix);
+    let div_structural_tail_lo = div_structural_total_lo.saturating_sub(div_structural_prefix);
 
     let mut census_normal = 0u128;
     let mut census_divergent = 0u128;
@@ -548,7 +796,9 @@ pub fn certify_omega_from_census(report: &CensusReport) -> OmegaCert {
     }
 
     let lower_q128 = census_normal + structural_tail_lo;
-    let upper_q128 = k_hi[0].saturating_sub(census_divergent);
+    let upper_q128 = k_hi[0]
+        .saturating_sub(census_divergent)
+        .saturating_sub(div_structural_tail_lo);
 
     // Exact common leading binary digits shared by lower_q128 and upper_q128.
     let mut certified_binary = String::from("0.");
@@ -578,6 +828,9 @@ pub fn certify_omega_from_census(report: &CensusReport) -> OmegaCert {
         structural_total_lo_q128: structural_total_lo,
         structural_prefix_q128: structural_prefix,
         structural_tail_lo_q128: structural_tail_lo,
+        div_structural_total_lo_q128: div_structural_total_lo,
+        div_structural_prefix_q128: div_structural_prefix,
+        div_structural_tail_lo_q128: div_structural_tail_lo,
         lower_q128,
         upper_q128,
         certified_binary,
@@ -614,8 +867,10 @@ mod tests {
         let (k_lo, _) = k_depth_bounds(STRUCT_DEPTH);
         let tables = solve_structural_q128(&k_lo);
         let total = tables.a[0] + tables.l[0];
-        let prefix = structural_prefix_q128(24);
+        let div_total = solve_divergent_q128(&k_lo, &tables);
+        let (prefix, div_prefix) = structural_prefixes_q128(24);
         assert!(total > prefix);
-        assert!(total < k_lo[0]);
+        assert!(div_total > div_prefix);
+        assert!(total + div_total < k_lo[0]);
     }
 }

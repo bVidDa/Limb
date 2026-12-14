@@ -12,10 +12,14 @@ use limb_codec::{blc, Node, Status};
 use limb_eval::grammar::Budget;
 use limb_eval::machine::Machine;
 use limb_eval::Engine;
+use limb_prove::extended_tables::{extended_plan, extended_tables};
 use limb_prove::fast::{Plan, Scratch, TableProof};
+use limb_prove::patterns::find_pattern_nodes;
+use limb_prove::rates::find_rate_nodes;
 use limb_prove::routes::{RouteArena, RouteMode, RouteOutcome};
 use limb_prove::tables::{self, format_lean_table};
 use limb_prove::trap::ProofKind;
+use limb_prove::unitaries::find_unitary_nodes;
 use num_bigint::BigUint;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -61,8 +65,10 @@ pub struct BlcCert {
 }
 
 /// Format a slice of [`BlcCert`]s with their referenced `T` table lines for `lean/BlcVerify.lean`.
+/// Supports both curated (`0..461`) and extended (`461..`) table indices seamlessly.
 pub fn format_blc_certs(certs: &[BlcCert]) -> String {
-    let catalog = tables::catalog();
+    let curated = tables::catalog();
+    let ext = extended_tables();
     let mut table_map: BTreeMap<usize, usize> = BTreeMap::new();
     let mut table_order: Vec<usize> = Vec::new();
     for cert in certs {
@@ -85,7 +91,12 @@ pub fn format_blc_certs(certs: &[BlcCert]) -> String {
 
     let mut out = String::new();
     for orig in table_order {
-        out.push_str(&format_lean_table(&catalog[orig]));
+        let tbl = if orig < curated.len() {
+            &curated[orig]
+        } else {
+            &ext[orig - curated.len()]
+        };
+        out.push_str(&format_lean_table(tbl));
         out.push('\n');
     }
     for c in ordered {
@@ -274,6 +285,7 @@ fn resolve_survivor(
     tree: &[Node],
     cfg: &CensusConfig,
     plan: &Plan<'_>,
+    ext_plan: &Plan<'_>,
     w: &mut PhaseBWorker,
 ) -> PhaseBOutcome {
     // 1. Tier-1 fast safe-table / periodic check directly on &[Node] (~98% of divergent survivors).
@@ -348,7 +360,45 @@ fn resolve_survivor(
         }
     }
 
-    // 6. Deep Machine::run fallback before declaring open.
+    // 6. Tier-3 extended safe marking tables (all 2,000 tables, BlcVerify.lean-compatible).
+    if let Some(mut proof) = w.scratch.find_nodes(tree, ext_plan, false) {
+        if let ProofKind::Table(idx) = proof.kind {
+            proof.kind = ProofKind::Table(catalog.len() + idx);
+        }
+        return make_div_outcome(tree, proof, Vec::new(), cfg.emit_certs);
+    }
+
+    // 7. FullStrategies + affine rates + unitaries + DAG patterns fallback for stubborn survivors.
+    if let Some(root) = arena.load_nodes(tree) {
+        if let Some(outcome) = arena.find(0, root, RouteMode::FullStrategies, 128, 1024, catalog) {
+            return match outcome {
+                RouteOutcome::Table(c) => make_div_outcome(
+                    tree,
+                    TableProof {
+                        rounds: c.rounds,
+                        kind: c.kind,
+                    },
+                    c.paths,
+                    cfg.emit_certs,
+                ),
+                RouteOutcome::Route(_) => PhaseBOutcome::Divergent {
+                    kind: DivTag::Route,
+                    cert: None,
+                },
+            };
+        }
+    }
+    if find_rate_nodes(tree, 6).is_some()
+        || find_unitary_nodes(tree, 6).is_some()
+        || find_pattern_nodes(tree, false).is_some()
+    {
+        return PhaseBOutcome::Divergent {
+            kind: DivTag::Route,
+            cert: None,
+        };
+    }
+
+    // 8. Deep Machine::run fallback before declaring open.
     if let Some((Status::Normal, steps)) = w.machine.run(tree, 0, 65_536, 262_144, &mut w.out) {
         return PhaseBOutcome::Normal {
             nf_bits: BigUint::from(blc_width(&w.out)),
@@ -387,8 +437,9 @@ pub fn census_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Cens
         return report;
     }
     let plan = Plan::catalog_default(cfg.dev_rounds, cfg.table_width);
+    let ext_plan = extended_plan(4, extended_tables().len());
     for bits in min_bits..=max_bits {
-        let (row, certs) = census_bits(bits, &cfg, &plan);
+        let (row, certs) = census_bits(bits, &cfg, &plan, &ext_plan);
         report.rows.push(row);
         if cfg.emit_certs {
             report.certs.extend(certs);
@@ -405,7 +456,12 @@ pub fn census_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Cens
     report
 }
 
-fn census_bits(bits: usize, cfg: &CensusConfig, plan: &Plan<'_>) -> (CensusRow, Vec<BlcCert>) {
+fn census_bits(
+    bits: usize,
+    cfg: &CensusConfig,
+    plan: &Plan<'_>,
+    ext_plan: &Plan<'_>,
+) -> (CensusRow, Vec<BlcCert>) {
     if bits < 4 {
         return (CensusRow::empty(bits), Vec::new());
     }
@@ -492,14 +548,14 @@ fn census_bits(bits: usize, cfg: &CensusConfig, plan: &Plan<'_>) -> (CensusRow, 
         survivors
             .par_iter()
             .map_init(PhaseBWorker::default, |w, tree| {
-                resolve_survivor(tree, cfg, plan, w)
+                resolve_survivor(tree, cfg, plan, ext_plan, w)
             })
             .collect()
     } else {
         let mut w = PhaseBWorker::default();
         survivors
             .iter()
-            .map(|tree| resolve_survivor(tree, cfg, plan, &mut w))
+            .map(|tree| resolve_survivor(tree, cfg, plan, ext_plan, &mut w))
             .collect()
     };
     #[cfg(target_arch = "wasm32")]
@@ -507,7 +563,7 @@ fn census_bits(bits: usize, cfg: &CensusConfig, plan: &Plan<'_>) -> (CensusRow, 
         let mut w = PhaseBWorker::default();
         survivors
             .iter()
-            .map(|tree| resolve_survivor(tree, cfg, plan, &mut w))
+            .map(|tree| resolve_survivor(tree, cfg, plan, ext_plan, &mut w))
             .collect()
     };
 

@@ -1,31 +1,37 @@
-//! `limb close` (and `limb prove --close-open`) — 4-stage automated closure cascade
+//! `limb close` (and `limb prove --close-open`) — multi-stage automated closure cascade
 //! for open census cases, emitting independently Lean-verifiable certificates at every stage.
 
-use limb_codec::Rank;
-use limb_eval::grammar::first_compact;
-use limb_index::classes::bridges::{find_bridges, verify_bridges, BridgeConfig};
+use limb_codec::{edges, lid, Node, Rank};
 use limb_prove::cert::{format_route_batch, DivergenceCert};
+use limb_prove::demand_pos::prove_normal_demand;
 use limb_prove::extended_tables::{extended_plan, extended_tables, format_lean_certs};
 use limb_prove::fast::Scratch;
 use limb_prove::patterns::{find_pattern, format_pattern_batch, PatternCert};
 use limb_prove::rates::{find_rate, format_rate_batch, RateCert};
 use limb_prove::routes::{search_route, RouteCert, RouteMode, RouteOutcome};
 use limb_prove::schemes::{find_scheme_multiphase, format_scheme_batch, SchemeCert};
-use limb_prove::tables;
+use limb_prove::synth_safe::{
+    format_inter_batch, format_synth_safe_batch, synth_safe, InterCert, SynthCert,
+};
+use limb_prove::tables::{self, Table};
+use limb_prove::unitaries::{find_unitary, format_unitary_batch, UnitaryCert};
 use rayon::prelude::*;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-const COMPACT_QUOTAS: [usize; 2] = [1_000_000, 4_000_000];
-const COMPACT_BITS: u64 = 65_536;
+const DEMAND_WORK: usize = 400_000;
+const BRIDGE_MAX_DEPTH: usize = 3;
+const BRIDGE_MAX_STATES: usize = 48;
+const BRIDGE_MAX_NODES: usize = 128;
 
 struct CloseOpts<'a> {
     input_path: &'a str,
     out_dir: &'a str,
     signs_path: Option<&'a str>,
     known_path: Option<&'a str>,
-    limit: Option<u32>,
+    limit: Option<u64>,
     deep_patterns: bool,
 }
 
@@ -35,9 +41,12 @@ struct StageCounts {
     routes_s1: usize,
     certs_s1: usize,
     rates: usize,
+    unitaries: usize,
     patterns: usize,
     certs_ext: usize,
     routes_ext: usize,
+    certs_synth: usize,
+    intersections: usize,
     schemes_ext: usize,
     bridges_ext: usize,
     late_pos_ext: usize,
@@ -49,7 +58,7 @@ fn parse_args(args: &[String]) -> Result<CloseOpts<'_>, String> {
     let mut out_dir: Option<&str> = None;
     let mut signs_path: Option<&str> = None;
     let mut known_path: Option<&str> = None;
-    let mut limit: Option<u32> = None;
+    let mut limit: Option<u64> = None;
     let mut deep_patterns = true;
 
     let mut i = 0;
@@ -132,7 +141,7 @@ fn format_lids(lids: &[u64]) -> String {
     out
 }
 
-/// Run Stage 1: `HeadLinear(1500, 10000)` + `LightLinear(256, 2048)`.
+/// Stage 1: `HeadLinear(1500, 10000)` + `LightLinear(256, 2048)` against curated 461 tables.
 fn stage1_routes(lids: &[u64]) -> (Vec<RouteCert>, Vec<DivergenceCert>, Vec<u64>) {
     let curated = tables::catalog();
     let results: Vec<(u64, Option<RouteOutcome>)> = lids
@@ -156,11 +165,11 @@ fn stage1_routes(lids: &[u64]) -> (Vec<RouteCert>, Vec<DivergenceCert>, Vec<u64>
     (routes, certs, rem)
 }
 
-/// Run Stage 2: affine rate-wrapper marking (`rates`) + DAG pattern recurrences (`patterns`).
-fn stage2_rates_patterns(
+/// Stage 2: affine rates (`rates`) + unitaries/nested-λ (`unitaries`) + deep `patterns`.
+fn stage2_rates_unitaries_patterns(
     lids: &[u64],
     deep_patterns: bool,
-) -> (Vec<RateCert>, Vec<PatternCert>, Vec<u64>) {
+) -> (Vec<RateCert>, Vec<UnitaryCert>, Vec<PatternCert>, Vec<u64>) {
     let rate_res: Vec<(u64, Option<RateCert>)> = lids
         .par_iter()
         .map(|&lid| (lid, find_rate(lid, 8)))
@@ -174,7 +183,20 @@ fn stage2_rates_patterns(
     }
     rates.sort_by_key(|c| c.lid);
 
-    let pat_res: Vec<(u64, Option<PatternCert>)> = after_rates
+    let unit_res: Vec<(u64, Option<UnitaryCert>)> = after_rates
+        .par_iter()
+        .map(|&lid| (lid, find_unitary(lid, 6)))
+        .collect();
+    let (mut unitaries, mut after_unit) = (Vec::new(), Vec::new());
+    for (lid, hit) in unit_res {
+        match hit {
+            Some(c) => unitaries.push(c),
+            None => after_unit.push(lid),
+        }
+    }
+    unitaries.sort_by_key(|c| c.lid);
+
+    let pat_res: Vec<(u64, Option<PatternCert>)> = after_unit
         .par_iter()
         .map(|&lid| (lid, find_pattern(lid, deep_patterns)))
         .collect();
@@ -186,13 +208,21 @@ fn stage2_rates_patterns(
         }
     }
     patterns.sort_by_key(|c| c.lid);
-    (rates, patterns, rem)
+    (rates, unitaries, patterns, rem)
 }
 
-/// Run Stage 3: Tier-3 extended tables (`Scratch::find_deep`) + `BestFirst` with extended tables
-/// + `FullStrategies`.
-fn stage3_extended(lids: &[u64]) -> (Vec<DivergenceCert>, Vec<RouteCert>, Vec<u64>) {
-    let plan = extended_plan(4, 320);
+struct Stage3Out {
+    curated_certs: Vec<DivergenceCert>,
+    ext_certs: Vec<DivergenceCert>,
+    routes: Vec<RouteCert>,
+    remaining: Vec<u64>,
+}
+
+/// Stage 3: ALL 2,000 extended tables (`Scratch::find_deep`) + curated `BestFirst(160, 2048)` /
+/// `FullStrategies(160, 2048)` + extended `BestFirst` / `FullStrategies`.
+fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
+    let all_ext = extended_tables();
+    let plan = extended_plan(4, all_ext.len());
     let ext_hits: Vec<(u64, Option<DivergenceCert>)> = lids
         .par_iter()
         .map_init(Scratch::default, |scratch, &lid| {
@@ -202,16 +232,36 @@ fn stage3_extended(lids: &[u64]) -> (Vec<DivergenceCert>, Vec<RouteCert>, Vec<u6
             (lid, hit)
         })
         .collect();
-    let (mut certs, mut after_ext) = (Vec::new(), Vec::new());
+    let (mut ext_certs, mut after_ext) = (Vec::new(), Vec::new());
     for (lid, hit) in ext_hits {
         match hit {
-            Some(c) => certs.push(c),
+            Some(c) => ext_certs.push(c),
             None => after_ext.push(lid),
         }
     }
 
-    let ext_slice = &extended_tables()[..320.min(extended_tables().len())];
-    let bf_hits: Vec<(u64, Option<RouteOutcome>)> = after_ext
+    // Curated 461-table BestFirst + FullStrategies (closes 73411305, 76441575, 79095783, 84157737...).
+    let curated = tables::catalog();
+    let cur_hits: Vec<(u64, Option<RouteOutcome>)> = after_ext
+        .par_iter()
+        .map(|&lid| {
+            let out = search_route(lid, RouteMode::BestFirst, 256, 4096, curated)
+                .or_else(|| search_route(lid, RouteMode::FullStrategies, 256, 4096, curated));
+            (lid, out)
+        })
+        .collect();
+    let (mut curated_certs, mut routes, mut after_cur) = (Vec::new(), Vec::new(), Vec::new());
+    for (lid, out) in cur_hits {
+        match out {
+            Some(RouteOutcome::Table(dc)) => curated_certs.push(dc),
+            Some(RouteOutcome::Route(rc)) => routes.push(rc),
+            None => after_cur.push(lid),
+        }
+    }
+
+    // Extended BestFirst + FullStrategies against top 320 extended tables.
+    let ext_slice = &all_ext[..320.min(all_ext.len())];
+    let bf_hits: Vec<(u64, Option<RouteOutcome>)> = after_cur
         .par_iter()
         .map(|&lid| {
             let out = search_route(lid, RouteMode::BestFirst, 96, 2048, ext_slice)
@@ -219,97 +269,244 @@ fn stage3_extended(lids: &[u64]) -> (Vec<DivergenceCert>, Vec<RouteCert>, Vec<u6
             (lid, out)
         })
         .collect();
-    let (mut routes, mut rem) = (Vec::new(), Vec::new());
+    let mut rem = Vec::new();
     for (lid, out) in bf_hits {
         match out {
-            Some(RouteOutcome::Table(dc)) => certs.push(dc),
+            Some(RouteOutcome::Table(dc)) => ext_certs.push(dc),
             Some(RouteOutcome::Route(rc)) => routes.push(rc),
             None => rem.push(lid),
         }
     }
-    certs.sort_by_key(|c| c.lid);
+    curated_certs.sort_by_key(|c| c.lid);
+    ext_certs.sort_by_key(|c| c.lid);
     routes.sort_by_key(|c| c.lid);
-    (certs, routes, rem)
+    Stage3Out {
+        curated_certs,
+        ext_certs,
+        routes,
+        remaining: rem,
+    }
+}
+
+#[inline]
+fn bit_set(bits: &[u8], n: u64) -> bool {
+    let idx = (n / 8) as usize;
+    idx < bits.len() && (bits[idx] & (1u8 << (n % 8))) != 0
+}
+
+fn fmt_link_steps(steps: &[String]) -> String {
+    if steps.is_empty() {
+        "-".to_owned()
+    } else {
+        steps.join(",")
+    }
+}
+
+/// Bounded BFS over compressed-binder beta steps from `lid_rank`, returning `(reduct, steps)`.
+fn bfs_reducts(lid_rank: u64, max_depth: usize) -> Vec<(Vec<Node>, Vec<String>)> {
+    let mut root = Vec::new();
+    if lid::decode(lid_rank, 0, &mut root).is_none() {
+        return Vec::new();
+    }
+    let mut visited: HashSet<Vec<Node>> = HashSet::with_capacity(BRIDGE_MAX_STATES);
+    visited.insert(root.clone());
+    let mut out = vec![(root.clone(), Vec::new())];
+    let mut queue = VecDeque::from([(root, Vec::<String>::new())]);
+    let mut next_buf = Vec::new();
+    while let Some((cur, steps)) = queue.pop_front() {
+        if steps.len() >= max_depth || visited.len() >= BRIDGE_MAX_STATES {
+            continue;
+        }
+        for (path, idx) in edges::positions(&cur) {
+            if edges::contract(&cur, 0, idx, &mut next_buf).is_none()
+                || next_buf.len() > BRIDGE_MAX_NODES
+            {
+                continue;
+            }
+            let cand = next_buf.clone();
+            if !visited.insert(cand.clone()) {
+                continue;
+            }
+            let mut nsteps = steps.clone();
+            nsteps.push(if path.is_empty() {
+                "r".to_owned()
+            } else {
+                path
+            });
+            out.push((cand.clone(), nsteps.clone()));
+            if nsteps.len() < max_depth && visited.len() < BRIDGE_MAX_STATES {
+                queue.push_back((cand, nsteps));
+            }
+        }
+    }
+    out
+}
+
+/// Probe `known.bin` + `signs.bin` bitsets directly in O(1) for BOTH signs (plus newly closed LIDs)
+/// without materializing giant target vectors; emits 4-field `Links.lean` lines.
+fn probe_bitset_bridges(
+    rem: &[u64],
+    closed_now: &HashSet<u64>,
+    known: &[u8],
+    limit: u64,
+) -> (Vec<String>, HashSet<u64>) {
+    // 1. Direct O(1) bitset probe from each open LID (1..=3 steps -> any known LID of either sign).
+    let direct: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&n| {
+            if n >= limit {
+                return (n, None);
+            }
+            for (reduct, steps) in bfs_reducts(n, BRIDGE_MAX_DEPTH).into_iter().skip(1) {
+                if let Some(Rank::Small(m)) = lid::encode(&reduct, 0) {
+                    if m != n && m < limit && (bit_set(known, m) || closed_now.contains(&m)) {
+                        return (n, Some(format!("{n} {m} {} -", fmt_link_steps(&steps))));
+                    }
+                }
+            }
+            (n, None)
+        })
+        .collect();
+
+    let mut lines = Vec::new();
+    let mut bridged = HashSet::new();
+    let mut still = Vec::new();
+    for (n, hit) in direct {
+        if let Some(line) = hit {
+            lines.push(line);
+            bridged.insert(n);
+        } else if n < limit {
+            still.push(n);
+        }
+    }
+
+    // 2. Two-sided meet against newly closed LIDs in this run (small bounded map).
+    if !still.is_empty() && !closed_now.is_empty() && closed_now.len() <= 32_768 {
+        let mut closed_map: HashMap<Vec<Node>, (u64, String)> = HashMap::new();
+        for &m in closed_now {
+            if m >= limit {
+                continue;
+            }
+            for (reduct, steps) in bfs_reducts(m, 2) {
+                closed_map
+                    .entry(reduct)
+                    .or_insert_with(|| (m, fmt_link_steps(&steps)));
+            }
+        }
+        for &n in &still {
+            for (reduct, steps) in bfs_reducts(n, 2) {
+                if let Some((m, rsteps)) = closed_map.get(&reduct) {
+                    if *m != n {
+                        lines.push(format!("{n} {m} {} {rsteps}", fmt_link_steps(&steps)));
+                        bridged.insert(n);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    lines.sort();
+    (lines, bridged)
 }
 
 struct Stage4Out {
+    synth_safe: Vec<(u64, Vec<String>, Table)>,
+    intersections: Vec<InterCert>,
     schemes: Vec<SchemeCert>,
     bridges_text: String,
+    bridges_count: usize,
     late_pos: Vec<u64>,
     remaining: Vec<u64>,
 }
 
-/// Run Stage 4: multi-phase schemes, optional bridge links, and deep compact normalization.
-fn stage4_schemes_bridges_compact(lids: &[u64], opts: &CloseOpts<'_>) -> Result<Stage4Out, String> {
-    let sc_hits: Vec<(u64, Option<SchemeCert>)> = lids
+/// Stage 4: `synth_safe` (`Trap.Safe` + `Marcas501`) + multi-phase schemes + bitset bridges +
+/// `demand_pos` (`positivos501` + `5.12M` compact + `Machine::run`).
+fn stage4_synth_schemes_bridges_demand(
+    lids: &[u64],
+    closed_so_far: &HashSet<u64>,
+    opts: &CloseOpts<'_>,
+) -> Result<Stage4Out, String> {
+    let synth_hits: Vec<(u64, Option<SynthCert>)> = lids
         .par_iter()
-        .map(|&lid| (lid, find_scheme_multiphase(lid, 96, 2048)))
+        .map(|&lid| (lid, synth_safe(lid, 3)))
         .collect();
-    let (mut schemes, mut rem) = (Vec::new(), Vec::new());
-    for (lid, hit) in sc_hits {
+    let (mut synth_safe_vec, mut intersections, mut rem) = (Vec::new(), Vec::new(), Vec::new());
+    let mut closed_now = closed_so_far.clone();
+    for (lid, hit) in synth_hits {
         match hit {
-            Some(c) => schemes.push(c),
+            Some(SynthCert::Safe { lid, paths, table }) => {
+                closed_now.insert(lid);
+                synth_safe_vec.push((lid, paths, table));
+            }
+            Some(SynthCert::Inter(ic)) => {
+                closed_now.insert(ic.lid);
+                intersections.push(ic);
+            }
             None => rem.push(lid),
         }
     }
+    synth_safe_vec.sort_by_key(|c| c.0);
+    intersections.sort_by_key(|c| c.lid);
+
+    let sc_hits: Vec<(u64, Option<SchemeCert>)> = rem
+        .par_iter()
+        .map(|&lid| (lid, find_scheme_multiphase(lid, 96, 2048)))
+        .collect();
+    let (mut schemes, mut after_sc) = (Vec::new(), Vec::new());
+    for (lid, hit) in sc_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                schemes.push(c);
+            }
+            None => after_sc.push(lid),
+        }
+    }
     schemes.sort_by_key(|c| c.lid);
+    rem = after_sc;
 
     let mut bridges_text = String::new();
-    if let (Some(signs_p), Some(known_p), Some(limit)) =
-        (opts.signs_path, opts.known_path, opts.limit)
-    {
+    let mut bridges_count = 0usize;
+    if let (Some(known_p), Some(limit)) = (opts.known_path, opts.limit) {
         if !rem.is_empty() {
-            let signs = fs::read(signs_p).map_err(|e| format!("read signs failed: {e}"))?;
             let known = fs::read(known_p).map_err(|e| format!("read known failed: {e}"))?;
-            let mut resolved = Vec::new();
-            for n in 0..limit {
-                let (byte, mask) = ((n / 8) as usize, 1u8 << (n % 8));
-                if byte < known.len()
-                    && byte < signs.len()
-                    && (known[byte] & mask) != 0
-                    && (signs[byte] & mask) != 0
-                {
-                    resolved.push(n);
+            if let Some(signs_p) = opts.signs_path {
+                let signs = fs::read(signs_p).map_err(|e| format!("read signs failed: {e}"))?;
+                if signs.len() != known.len() {
+                    return Err("signs.bin and known.bin byte lengths differ".to_owned());
                 }
             }
-            let pending_u32: Vec<u32> = rem
-                .iter()
-                .filter_map(|&n| u32::try_from(n).ok().filter(|&x| x < limit))
-                .collect();
-            let bridges = find_bridges(limit, &pending_u32, &resolved, &BridgeConfig::default())
-                .map_err(|e| format!("find_bridges failed: {e}"))?;
-            verify_bridges(&bridges).map_err(|e| format!("verify_bridges failed: {e}"))?;
-            let mut bridged = std::collections::HashSet::with_capacity(bridges.len());
-            for b in &bridges {
-                bridges_text.push_str(&b.format_line());
+            let (lines, bridged) = probe_bitset_bridges(&rem, &closed_now, &known, limit);
+            bridges_count = lines.len();
+            for line in lines {
+                bridges_text.push_str(&line);
                 bridges_text.push('\n');
-                bridged.insert(u64::from(b.left));
-                bridged.insert(u64::from(b.right));
             }
             rem.retain(|n| !bridged.contains(n));
         }
     }
 
-    let mut late_pos = Vec::new();
-    if !rem.is_empty() {
-        let ranks: Vec<Rank> = rem.iter().copied().map(Rank::Small).collect();
-        let compact = first_compact(&ranks, COMPACT_QUOTAS.to_vec(), COMPACT_BITS, true);
-        let mut still_open = Vec::new();
-        for (lid, hit) in rem.into_iter().zip(compact) {
-            if hit.is_some() {
-                late_pos.push(lid);
-            } else {
-                still_open.push(lid);
-            }
+    let pos_hits: Vec<(u64, bool)> = rem
+        .par_iter()
+        .map(|&lid| (lid, prove_normal_demand(lid, DEMAND_WORK)))
+        .collect();
+    let (mut late_pos, mut still_open) = (Vec::new(), Vec::new());
+    for (lid, ok) in pos_hits {
+        if ok {
+            late_pos.push(lid);
+        } else {
+            still_open.push(lid);
         }
-        rem = still_open;
     }
     late_pos.sort_unstable();
     Ok(Stage4Out {
+        synth_safe: synth_safe_vec,
+        intersections,
         schemes,
         bridges_text,
+        bridges_count,
         late_pos,
-        remaining: rem,
+        remaining: still_open,
     })
 }
 
@@ -321,9 +518,10 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"schemes_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
-        c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.patterns,
-        c.certs_ext, c.routes_ext, c.schemes_ext, c.bridges_ext, c.late_pos_ext
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
+        c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
+        c.certs_ext, c.routes_ext, c.certs_synth, c.intersections, c.schemes_ext,
+        c.bridges_ext, c.late_pos_ext
     )
 }
 
@@ -338,47 +536,73 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         input: lids.len(),
         ..Default::default()
     };
+    let mut closed_so_far: HashSet<u64> = HashSet::new();
 
-    let (routes_s1, certs_s1, rem) = stage1_routes(&lids);
+    let (routes_s1, mut certs_s1, rem) = stage1_routes(&lids);
+    closed_so_far.extend(routes_s1.iter().map(|c| c.lid));
+    closed_so_far.extend(certs_s1.iter().map(|c| c.lid));
     counts.routes_s1 = routes_s1.len();
-    counts.certs_s1 = certs_s1.len();
     write_text(
         out_dir,
         "routes_s1.txt",
         &format_route_batch(&routes_s1).ok_or("duplicate LID in routes_s1")?,
     )?;
+
+    let (rates, unitaries, patterns, rem) =
+        stage2_rates_unitaries_patterns(&rem, opts.deep_patterns);
+    closed_so_far.extend(rates.iter().map(|c| c.lid));
+    closed_so_far.extend(unitaries.iter().map(|c| c.lid));
+    closed_so_far.extend(patterns.iter().map(|c| c.lid));
+    counts.rates = rates.len();
+    counts.unitaries = unitaries.len();
+    counts.patterns = patterns.len();
+    write_text(out_dir, "rates.txt", &format_rate_batch(&rates))?;
+    write_text(out_dir, "unitaries.txt", &format_unitary_batch(&unitaries))?;
+    write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
+
+    let s3 = stage3_extended_and_curated(&rem);
+    closed_so_far.extend(s3.curated_certs.iter().map(|c| c.lid));
+    closed_so_far.extend(s3.ext_certs.iter().map(|c| c.lid));
+    closed_so_far.extend(s3.routes.iter().map(|c| c.lid));
+    certs_s1.extend(s3.curated_certs);
+    certs_s1.sort_by_key(|c| c.lid);
+    counts.certs_s1 = certs_s1.len();
+    counts.certs_ext = s3.ext_certs.len();
+    counts.routes_ext = s3.routes.len();
     write_text(
         out_dir,
         "certs_s1.txt",
         &format_lean_certs(&certs_s1, tables::catalog()).ok_or("duplicate LID in certs_s1")?,
     )?;
-
-    let (rates, patterns, rem) = stage2_rates_patterns(&rem, opts.deep_patterns);
-    counts.rates = rates.len();
-    counts.patterns = patterns.len();
-    write_text(out_dir, "rates.txt", &format_rate_batch(&rates))?;
-    write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
-
-    let (certs_ext, routes_ext, rem) = stage3_extended(&rem);
-    counts.certs_ext = certs_ext.len();
-    counts.routes_ext = routes_ext.len();
     write_text(
         out_dir,
         "certs_ext.txt",
-        &format_lean_certs(&certs_ext, extended_tables()).ok_or("duplicate LID in certs_ext")?,
+        &format_lean_certs(&s3.ext_certs, extended_tables()).ok_or("duplicate LID in certs_ext")?,
     )?;
     write_text(
         out_dir,
         "routes_ext.txt",
-        &format_route_batch(&routes_ext).ok_or("duplicate LID in routes_ext")?,
+        &format_route_batch(&s3.routes).ok_or("duplicate LID in routes_ext")?,
     )?;
 
-    let s4 = stage4_schemes_bridges_compact(&rem, &opts)?;
+    let s4 = stage4_synth_schemes_bridges_demand(&s3.remaining, &closed_so_far, &opts)?;
+    counts.certs_synth = s4.synth_safe.len();
+    counts.intersections = s4.intersections.len();
     counts.schemes_ext = s4.schemes.len();
-    counts.bridges_ext = s4.bridges_text.lines().count();
+    counts.bridges_ext = s4.bridges_count;
     counts.late_pos_ext = s4.late_pos.len();
     counts.remaining = s4.remaining.len();
 
+    write_text(
+        out_dir,
+        "certs_synth.txt",
+        &format_synth_safe_batch(&s4.synth_safe).ok_or("duplicate LID in certs_synth")?,
+    )?;
+    write_text(
+        out_dir,
+        "intersections.txt",
+        &format_inter_batch(&s4.intersections),
+    )?;
     write_text(
         out_dir,
         "schemes_ext.txt",
@@ -401,10 +625,11 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} patterns={} certs_ext={} routes_ext={} schemes={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
-        counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.patterns,
-        counts.certs_ext, counts.routes_ext, counts.schemes_ext, counts.bridges_ext,
-        counts.late_pos_ext, counts.remaining, opts.out_dir
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} certs_synth={} inter={} schemes={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
+        counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
+        counts.patterns, counts.certs_ext, counts.routes_ext, counts.certs_synth,
+        counts.intersections, counts.schemes_ext, counts.bridges_ext, counts.late_pos_ext,
+        counts.remaining, opts.out_dir
     );
     Ok(())
 }
