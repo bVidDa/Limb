@@ -103,7 +103,7 @@ Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params
    - Result: `{"pong": true}`
 2. **`version`**
    - Params: `{}`
-   - Result: `{"sdk_version": "0.5.1", "crate_version": "0.5.1", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
+   - Result: `{"sdk_version": "0.6.0", "crate_version": "0.6.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
 3. **`eval`**
    - Params: exactly one of `lam` (str), `blc` (str), `lid` (int|str); optional `prelude` (bool, `false`), `mode` (`"auto"|"dag"|"compact"|"symbolic"`, `"auto"`), `steps` (`4096`), `nodes` (`100000`), `work` (`320000`), `context` (`0`), `decode` (`"church"|"bool"|"bin_nat"`).
    - Result (`auto`): `{"mode":"auto","status":"normal"|"steps"|"nodes"|"cycle","steps":u64,"blc"?:str,"lam"?:str,"lid"?:str,"decoded"?:str|bool|null}`.

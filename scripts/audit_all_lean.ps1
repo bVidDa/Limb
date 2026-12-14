@@ -17,11 +17,12 @@ $lean = Join-Path $LeanBin "lean.exe"
 $OutDir = Join-Path $Root "target\lean"
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "Theory") | Out-Null
 
-$RootBaseModules = @("Trap", "Confluence", "Verify", "Omega", "Links", "Recurrence", "Height", "Routes")
+$RootBaseModules = @("Trap", "Confluence", "OmegaVerify", "Verify", "Omega", "Links", "Recurrence", "Height", "Routes")
 $TheoryModules = @(
     "Common", "Tape", "Church", "Towers", "Iterators", "Inversion",
     "Families", "Closures", "Passive", "Traces", "Demand", "Separation",
-    "Schemes", "Memory", "Patterns", "Rates", "Intersections", "Unitaries"
+    "Schemes", "Memory", "Patterns", "Rates", "Intersections", "Unitaries",
+    "IndSchemes", "CounterMarks"
 )
 $RootTailModules = @("BlcVerify", "Audit")
 
@@ -50,11 +51,21 @@ $RootTheorems = @(
     "Limb.Height.standard", "Limb.Height.Stops.mono", "Limb.Height.project",
     # Routes (3)
     "Limb.Routes.projectSpine", "Limb.Routes.grows", "Limb.Routes.required",
-    # BlcVerify (8)
+    # OmegaVerify (12)
+    "Limb.OmegaVerify.rDiv_safe", "Limb.OmegaVerify.subst_neutral_normal",
+    "Limb.OmegaVerify.subst_erasing_neutral", "Limb.OmegaVerify.norm_sound",
+    "Limb.OmegaVerify.dtop_divergent", "Limb.OmegaVerify.norm_div_disjoint",
+    "Limb.OmegaVerify.kStepCheck_sound", "Limb.OmegaVerify.k_closed_certified",
+    "Limb.OmegaVerify.contraction_13_16", "Limb.OmegaVerify.postfix_le_mu",
+    "Limb.OmegaVerify.trunc430_le_mu", "Limb.OmegaVerify.omega_interval_certified",
+    # BlcVerify (13)
     "Limb.BlcVerify.blcVerified", "Limb.BlcVerify.verifyBlcTable_eq",
     "Limb.BlcVerify.blcTableVerified", "Limb.BlcVerify.blcNormalVerified",
     "Limb.BlcVerify.blcRouteVerified", "Limb.BlcVerify.blcPatternVerified",
-    "Limb.BlcVerify.blcRateVerified", "Limb.BlcVerify.blcSchemeVerified"
+    "Limb.BlcVerify.blcRateVerified", "Limb.BlcVerify.blcSchemeVerified",
+    "Limb.BlcVerify.blcUnitaryVerified", "Limb.BlcVerify.blcNestedRateVerified",
+    "Limb.BlcVerify.blcInterVerified", "Limb.BlcVerify.blcIndVerified",
+    "Limb.BlcVerify.blcCounterVerified"
 )
 
 $TheoryTheorems = @(
@@ -92,7 +103,10 @@ $TheoryTheorems = @(
     "Limb.Theory.Rates.verified", "Limb.Theory.Rates.checkLine",
     "Limb.Theory.Intersections.verified", "Limb.Theory.Intersections.checkLine",
     "Limb.Theory.Unitaries.verifiedN", "Limb.Theory.Unitaries.verifiedU",
-    "Limb.Theory.Unitaries.checkLine"
+    "Limb.Theory.Unitaries.checkLine",
+    "Limb.Theory.IndSchemes.verifyIndTerm", "Limb.Theory.IndSchemes.checkLine",
+    "Limb.Theory.CounterMarks.gSafe", "Limb.Theory.CounterMarks.safe_Rel",
+    "Limb.Theory.CounterMarks.verifyCounterTerm", "Limb.Theory.CounterMarks.checkLine"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)

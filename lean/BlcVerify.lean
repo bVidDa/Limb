@@ -5,12 +5,15 @@ import Theory.Patterns
 import Theory.Rates
 import Theory.Unitaries
 import Theory.Intersections
+import Theory.IndSchemes
+import Theory.CounterMarks
 
 /-!
 Independent Lean 4 Binary Lambda Calculus (BLC) parser and certificate verifier.
 Parses Tromp's prefix-free BLC bitstrings (`0`/`1` ASCII) directly into `Limb.Trap.Term`
 (0-based De Bruijn indices, matching `limb-codec::blc` bit-for-bit) and proves soundness
-of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, and `BI` certificates with zero LID ceiling.
+of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, `BI`, `BInd`, and `BC` certificates
+with zero LID ceiling.
 -/
 open Limb.Trap Limb.Trap.Term Limb.Verify
 namespace Limb.BlcVerify
@@ -375,6 +378,38 @@ theorem blcInterVerified {bits rs paths}
       simp only [w] at h
       exact ⟨t, rfl, backwards s (Limb.Theory.Intersections.sound h)⟩
 
+/-- Verify a BLC inductive parametric divergence scheme certificate (`BInd`). -/
+def verifyBlcInd (bits : String) (args : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨h⟩ ← Limb.Theory.IndSchemes.verifyIndTerm t args
+    return ⟨t, e, h⟩
+
+theorem blcIndVerified {bits args}
+    (h : (verifyBlcInd bits args).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcInd bits args with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Verify a BLC counter-mark divergence certificate (`BC`). -/
+def verifyBlcCounter (bits : String) (args : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨h⟩ ← Limb.Theory.CounterMarks.verifyCounterTerm t args
+    return ⟨t, e, h⟩
+
+theorem blcCounterVerified {bits args}
+    (h : (verifyBlcCounter bits args).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcCounter bits args with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
 -- Golden compile-time kernel checks across all BLC tags (including > 43-bit terms).
 #guard parseBlc "0010" == some (lam (var 0))
 #guard parseBlc "0000110" == some (lam (lam (var 1)))
@@ -586,6 +621,24 @@ def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
         unless verifyBlcInter bits rs pre do
           throw (IO.userError s!"BLC intersection certificate rejected: {line}")
         seen := seen.insert bits ()
+        count := count + 1
+      else if tag == "BInd" then
+        let kind := bits
+        let blcBits := start
+        if seen.contains blcBits then
+          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
+        unless (verifyBlcInd blcBits (kind :: rest)).isSome do
+          throw (IO.userError s!"BLC inductive-scheme certificate rejected: {line}")
+        seen := seen.insert blcBits ()
+        count := count + 1
+      else if tag == "BC" then
+        let kind := bits
+        let blcBits := start
+        if seen.contains blcBits then
+          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
+        unless (verifyBlcCounter blcBits (kind :: rest)).isSome do
+          throw (IO.userError s!"BLC counter-mark certificate rejected: {line}")
+        seen := seen.insert blcBits ()
         count := count + 1
       else
         throw (IO.userError s!"Malformed BLC certificate line: {line}")

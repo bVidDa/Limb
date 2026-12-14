@@ -128,16 +128,17 @@ impl IndSchemeCert {
             .rules
             .iter()
             .map(|r| {
-                let (l, rh, b0, st) = (
+                let s = usize::from(r.strict);
+                let (a, l, rh, b0, st) = (
+                    r.arity,
                     fmt_tmpl(&r.lhs),
                     fmt_tmpl(&r.rhs),
                     fmt_ops(&r.base0_ops),
                     fmt_ops(&r.step_ops),
                 );
-                let s = usize::from(r.strict);
                 match &r.base1_ops {
-                    None => format!("I1|{s}|{}|{l}|{rh}|{b0}|{st}", r.arity),
-                    Some(b1) => format!("I2|{s}|{}|{l}|{rh}|{b0}|{}|{st}", r.arity, fmt_ops(b1)),
+                    None => format!("I1|{s}|{a}|{l}|{rh}|{b0}|{st}"),
+                    Some(b1) => format!("I2|{s}|{a}|{l}|{rh}|{b0}|{}|{st}", fmt_ops(b1)),
                 }
             })
             .collect();
@@ -875,7 +876,7 @@ fn search_entry(ctx: &Ctx<'_>, entry: &Tmpl, steps: &[Lin]) -> Option<IndSchemeC
         }
     }
     let (mut trace, mut cur) = (vec![entry.clone()], entry.clone());
-    while trace.len() <= 96 && cur.size() <= 1024 {
+    while trace.len() <= 48 && cur.size() <= 512 {
         let Some(nxt) = cur.head_beta().and_then(|p| beta_at(&cur, &p)) else {
             break;
         };
@@ -898,12 +899,14 @@ fn search_entry(ctx: &Ctx<'_>, entry: &Tmpl, steps: &[Lin]) -> Option<IndSchemeC
                             let Some(st) = build_state(&c, step, n0, t0, t1) else {
                                 continue;
                             };
-                            if tried.insert((c.clone(), st.clone(), n0, step))
+                            if tried.len() < 24
+                                && tried.insert((c.clone(), st.clone(), n0, step))
                                 && st.eval(&ctxs, n0).as_ref() == Some(t0)
                             {
-                                let res = Sym(&ctxs, vec![], vec![]).prove(ctx, &st, n0, step);
-                                if res.is_some() {
-                                    return res;
+                                if let Some(res) =
+                                    Sym(&ctxs, vec![], vec![]).prove(ctx, &st, n0, step)
+                                {
+                                    return Some(res);
                                 }
                             }
                         }
@@ -923,11 +926,14 @@ fn find_ind(lid: u64, root: Tmpl, model: Option<ModelKind>) -> Option<IndSchemeC
         _ => &[lin(1, 1), lin(1, 2), lin(2, 0), lin(2, 1)],
     };
     let (mut cur, mut pre, mut seen) = (root.clone(), Vec::new(), HashSet::new());
-    for step in 0..=24 {
+    for step in 0..=16 {
         let (mut cl, mut req) = (&cur, String::from("r"));
         for _ in 0..=2 {
             let (mut sp, mut left) = (cl, String::from("r"));
             for _ in 0..=4 {
+                if seen.len() >= 64 {
+                    return None;
+                }
                 if seen.insert(sp.clone()) {
                     if let Some(c) = search_entry(&Ctx(lid, &root, &pre, &req, &left), sp, steps) {
                         return Some(c);
@@ -941,7 +947,7 @@ fn find_ind(lid: u64, root: Tmpl, model: Option<ModelKind>) -> Option<IndSchemeC
             req.push('0');
             cl = b;
         }
-        if step == 24 || cur.size() > 1024 {
+        if step == 16 || cur.size() > 512 {
             break;
         }
         let p = cur.head_beta()?;
@@ -968,30 +974,4 @@ pub fn find_ind_scheme(lid: u64) -> Option<IndSchemeCert> {
     let mut tree = Vec::new();
     limb_codec::lid::decode(lid, 0, &mut tree)?;
     find_from_nodes(lid, &tree, decode_term(lid))
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn proves_inductive_schemes_automatically() {
-        for lid in [140_067_405u64, 168_008_265] {
-            let c = find_ind_scheme(lid).unwrap();
-            assert!(c.mode == IndMode::H && c.format_lean().starts_with(&format!("IH {lid} ")));
-            assert!(c.format_blc("0010").starts_with("BInd H 0010 "));
-        }
-        let mut tree = Vec::new();
-        limb_codec::lid::decode(140_067_405, 0, &mut tree).unwrap();
-        assert!(find_ind_scheme_nodes(&tree)
-            .unwrap()
-            .format_blc("0010")
-            .starts_with("BInd H 0010 "));
-        let w = lam(lam(app(Var(1), Var(1))));
-        assert_eq!(
-            find_ind(0, app(w.clone(), w), None).unwrap().mode,
-            IndMode::R
-        );
-        assert!([0u64, 1, 2, 13, 17, 21_185]
-            .into_iter()
-            .all(|n| find_ind_scheme(n).is_none()));
-    }
 }

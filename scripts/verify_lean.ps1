@@ -17,6 +17,10 @@ param(
     [int]$IntersectionsExpected = 0,
     [string]$UnitariesFile = "",
     [int]$UnitariesExpected = 0,
+    [string]$IndSchemesFile = "",
+    [int]$IndSchemesExpected = 0,
+    [string]$CounterMarksFile = "",
+    [int]$CounterMarksExpected = 0,
     [string]$BlcFile = "",
     [int]$BlcExpected = 0,
     [switch]$Theory
@@ -46,6 +50,8 @@ $Modules = @(
     "Theory\Rates",
     "Theory\Intersections",
     "Theory\Unitaries",
+    "Theory\IndSchemes",
+    "Theory\CounterMarks",
     "BlcVerify",
     "Audit"
 )
@@ -117,6 +123,16 @@ try {
         Write-Host "==> Verifying unitaries file: $UnitariesFile" -ForegroundColor Cyan
         & "$OutDir\limb_verify.exe" unitaries $UnitariesFile $UnitariesExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean unitaries verification failed" }
+    }
+    if ($IndSchemesFile) {
+        Write-Host "==> Verifying inductive schemes file: $IndSchemesFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" indschemes $IndSchemesFile $IndSchemesExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean inductive schemes verification failed" }
+    }
+    if ($CounterMarksFile) {
+        Write-Host "==> Verifying counter-marks file: $CounterMarksFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" countermarks $CounterMarksFile $CounterMarksExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean counter-marks verification failed" }
     }
     if ($BlcFile) {
         Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan

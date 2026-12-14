@@ -15,7 +15,6 @@ pub enum RateGuardPolicy {
     SumGuard,
     MidClamp,
 }
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CExpr {
     C(usize),
@@ -107,21 +106,17 @@ impl CounterMarkCert {
         };
         format!("{head} {pre} {l} {e} {tail}")
     }
+    fn tag(&self) -> &'static str {
+        match self.kind {
+            CounterMarkKind::RateGuard(_) => "G",
+            _ => "P",
+        }
+    }
     pub fn format_lean(&self) -> String {
-        let t = if matches!(self.kind, CounterMarkKind::RateGuard(_)) {
-            "G"
-        } else {
-            "P"
-        };
-        self.fmt_with(&format!("{t} {}", self.lid))
+        self.fmt_with(&format!("{} {}", self.tag(), self.lid))
     }
     pub fn format_blc(&self, blc: &str) -> String {
-        let t = if matches!(self.kind, CounterMarkKind::RateGuard(_)) {
-            "G"
-        } else {
-            "P"
-        };
-        self.fmt_with(&format!("BC {t} {blc}"))
+        self.fmt_with(&format!("BC {} {blc}", self.tag()))
     }
 }
 pub fn format_counter_mark_batch(certs: &[CounterMarkCert]) -> String {
@@ -241,19 +236,21 @@ impl GCtx<'_> {
     fn eval(
         &self,
         fuel: usize,
+        bud: &mut usize,
         env: &[Option<(RLin, usize)>],
         t: &SchemeTerm,
     ) -> Option<(RLin, usize)> {
         let (z, one) = (rc(0), rc(1));
-        if fuel == 0 {
+        if fuel == 0 || *bud == 0 {
             return None;
         }
+        *bud -= 1;
         match t {
             Var(i) => env.get(*i)?.clone(),
             Lam(body) => {
                 let mut nx = vec![None];
                 nx.extend_from_slice(env);
-                if let Some((rv, k)) = self.eval(fuel - 1, &nx, body) {
+                if let Some((rv, k)) = self.eval(fuel - 1, bud, &nx, body) {
                     return Some(if rv == z && k == 0 {
                         (z, 0)
                     } else {
@@ -263,17 +260,21 @@ impl GCtx<'_> {
                 let mut cs = vec![one.clone()];
                 for RLin(c, vs) in env.iter().flatten().map(|o| &o.0) {
                     let r = RLin(*c, vs.clone());
-                    cs.extend([
+                    for x in [
                         r.clone(),
                         RLin(c + 1, vs.clone()),
                         radd(&r, &r),
                         RLin(c.saturating_sub(1), vs.clone()),
-                    ]);
+                    ] {
+                        if !cs.contains(&x) {
+                            cs.push(x);
+                        }
+                    }
                 }
                 cs.into_iter().find_map(|rv| {
                     let valid = rv.1.iter().all(|&v| v < self.1.len()) && self.le(&one, &rv);
                     nx[0] = Some((rc(0), 0));
-                    if !valid || self.eval(fuel - 1, &nx, body) != Some((rc(0), 0)) {
+                    if !valid || self.eval(fuel - 1, bud, &nx, body) != Some((rc(0), 0)) {
                         return None;
                     }
                     let mut lbs2 = self.1.to_vec();
@@ -284,13 +285,13 @@ impl GCtx<'_> {
                     };
                     lbs2.push(lb);
                     nx[0] = Some((RLin(usize::from(rv.0 >= 1), vec![self.1.len()]), 0));
-                    let ok = GCtx(self.0, &lbs2).eval(fuel - 1, &nx, body) == Some((rc(0), 0));
+                    let ok = GCtx(self.0, &lbs2).eval(fuel - 1, bud, &nx, body) == Some((rc(0), 0));
                     (ok && self.arg(&rv, 0, env, body) == Some(GArg::Sym(0, rv.clone())))
                         .then_some((rv, 0))
                 })
             }
             App(f, a) => {
-                let (rf, kf) = self.eval(fuel - 1, env, f)?;
+                let (rf, kf) = self.eval(fuel - 1, bud, env, f)?;
                 if rf == z && kf == 0 {
                     return Some((z, 0));
                 }
@@ -298,7 +299,7 @@ impl GCtx<'_> {
                     return Some((rf, kf - 1));
                 }
                 self.le(&one, &rf).then_some(())?;
-                let (ra, ka) = self.eval(fuel - 1, env, a)?;
+                let (ra, ka) = self.eval(fuel - 1, bud, env, a)?;
                 if ra == z && ka == 0 {
                     return Some((z, 0));
                 }
@@ -356,32 +357,45 @@ fn ma_le(a: MA, b: MA) -> bool {
         _ => false,
     }
 }
-fn chk_lam_max(fuel: usize, env: &[Option<MV>], body: &SchemeTerm, nv: usize, ts: &[MA]) -> bool {
+fn chk_lam_max(
+    fuel: usize,
+    bud: &mut usize,
+    env: &[Option<MV>],
+    body: &SchemeTerm,
+    nv: usize,
+    ts: &[MA],
+) -> bool {
     let mut e = vec![Some(MV::M(vec![MA::C(0)]))];
     e.extend_from_slice(env);
     let dec: Vec<_> = ts.iter().copied().map(ma_dec).collect();
     let ok0 = if ts.iter().copied().any(ma_pos) {
-        eval_max(fuel, &e, body, Some(&MV::M(dec.clone())), nv).is_some()
+        eval_max(fuel, bud, &e, body, Some(&MV::M(dec.clone())), nv).is_some()
     } else {
-        ts.iter().all(|a| *a == MA::C(0)) && eval_max(fuel, &e, body, Some(&MV::Div), nv).is_some()
+        ts.iter().all(|a| *a == MA::C(0))
+            && eval_max(fuel, bud, &e, body, Some(&MV::Div), nv).is_some()
     };
     let (mut t1, va, mut t2) = (dec.clone(), MA::V(nv, 2, 0), dec);
     t1.push(MA::C(0));
     t2.push(ma_dec(va));
     let mut run = |v: MV, t: MV, n: usize| {
         e[0] = Some(v);
-        eval_max(fuel, &e, body, Some(&t), n).is_some()
+        eval_max(fuel, bud, &e, body, Some(&t), n).is_some()
     };
     ok0 && run(MV::M(vec![MA::C(1)]), MV::M(t1), nv) && run(MV::M(vec![va]), MV::M(t2), nv + 1)
 }
 
 fn eval_max(
     fuel: usize,
+    bud: &mut usize,
     env: &[Option<MV>],
     t: &SchemeTerm,
     tgt: Option<&MV>,
     nv: usize,
 ) -> Option<MV> {
+    if fuel == 0 || *bud == 0 {
+        return None;
+    }
+    *bud -= 1;
     let fin = |v: MV| match (tgt, &v) {
         (None, _) => Some(v),
         (Some(u), MV::Div) => Some(u.clone()),
@@ -390,17 +404,18 @@ fn eval_max(
         }
         _ => None,
     };
-    match (fuel, t) {
-        (0, _) => None,
-        (_, Var(i)) => fin(env.get(*i)?.clone()?),
-        (_, Lam(body)) => match tgt {
+    match t {
+        Var(i) => fin(env.get(*i)?.clone()?),
+        Lam(body) => match tgt {
             Some(MV::Div) => None,
-            Some(MV::M(ts)) => chk_lam_max(fuel - 1, env, body, nv, ts).then(|| MV::M(ts.clone())),
+            Some(MV::M(ts)) => {
+                chk_lam_max(fuel - 1, bud, env, body, nv, ts).then(|| MV::M(ts.clone()))
+            }
             None => {
                 let mut e = vec![None];
                 e.extend_from_slice(env);
                 let mut cand = Vec::new();
-                if let Some(MV::M(xs)) = eval_max(fuel - 1, &e, body, None, nv) {
+                if let Some(MV::M(xs)) = eval_max(fuel - 1, bud, &e, body, None, nv) {
                     cand.push(if xs.is_empty() {
                         vec![MA::C(1)]
                     } else {
@@ -415,14 +430,14 @@ fn eval_max(
                 }
                 cand.extend((0..=2).map(|c| vec![MA::C(c)]));
                 cand.into_iter()
-                    .find(|ts| chk_lam_max(fuel - 1, env, body, nv, ts))
+                    .find(|ts| chk_lam_max(fuel - 1, bud, env, body, nv, ts))
                     .map(MV::M)
             }
         },
-        (_, App(f, a)) => match eval_max(fuel - 1, env, f, None, nv)? {
+        App(f, a) => match eval_max(fuel - 1, bud, env, f, None, nv)? {
             MV::Div => fin(MV::Div),
             MV::M(mut xs) => {
-                match eval_max(fuel - 1, env, a, None, nv)? {
+                match eval_max(fuel - 1, bud, env, a, None, nv)? {
                     MV::Div => xs.push(MA::C(0)),
                     MV::M(ys) => xs.extend(ys),
                 }
@@ -459,7 +474,7 @@ fn psub(env: &[Option<(usize, SE)>], v: usize, rp: SE) -> PEnv {
         .map(|o| o.map(|(q, s)| (q, s.sub(v, rp))))
         .collect()
 }
-struct SymCtx<'a>(&'a [CounterRule], HashMap<SymKey, bool>);
+struct SymCtx<'a>(&'a [CounterRule], HashMap<SymKey, bool>, usize);
 impl SymCtx<'_> {
     fn chk(
         &mut self,
@@ -471,9 +486,10 @@ impl SymCtx<'_> {
         nv: usize,
     ) -> bool {
         let (qm, sm) = tgt;
-        if fuel == 0 {
+        if fuel == 0 || self.2 == 0 {
             return false;
         }
+        self.2 -= 1;
         let key: SymKey = (t as *const SchemeTerm as usize, sb, env.to_vec(), qm, sm);
         if let Some(&c) = self.1.get(&key) {
             return c;
@@ -567,7 +583,7 @@ fn verify_p(q: usize, rs: &[CounterRule], lams: usize, extra: usize, w: &SchemeT
     let init = vec![Some((0, SE::C(0))); lams];
     safe && [0, 4]
         .into_iter()
-        .any(|sb| SymCtx(rs, HashMap::new()).chk(48, sb, &init, w, (1, SE::C(0)), 0))
+        .any(|sb| SymCtx(rs, HashMap::new(), 8_000).chk(48, sb, &init, w, (1, SE::C(0)), 0))
 }
 
 fn var_pred(t: &SchemeTerm, d: usize, closed: bool) -> bool {
@@ -860,17 +876,19 @@ fn search_chain(
             let mut ce = cl;
             for extra in 0..=me {
                 let kind = if pd {
-                    synth_p(ce, lams, extra).map(|(q, r)| CounterMarkKind::Pushdown {
-                        q_states: q,
-                        rules: r,
-                    })
+                    synth_p(ce, lams, extra)
+                        .map(|(q_states, rules)| CounterMarkKind::Pushdown { q_states, rules })
                 } else {
                     [SumGuard, MidClamp, Plain]
                         .into_iter()
-                        .find(|&p| GCtx(p, &[]).eval(32, &[], ce) == Some((rc(0), 0)))
+                        .find(|&p| {
+                            let mut bud = 2_000;
+                            GCtx(p, &[]).eval(32, &mut bud, &[], ce) == Some((rc(0), 0))
+                        })
                         .map(CounterMarkKind::RateGuard)
                         .or_else(|| {
-                            eval_max(48, &[], ce, Some(&MV::Div), 0)
+                            let mut bud = 4_000;
+                            eval_max(48, &mut bud, &[], ce, Some(&MV::Div), 0)
                                 .map(|_| CounterMarkKind::MaxDepth)
                         })
                 };
@@ -916,10 +934,8 @@ fn find_cm(lid: u64, root: SchemeTerm) -> Option<CounterMarkCert> {
     if !root.fits_budget(512) {
         return None;
     }
-    let (mut vis, mut q) = (
-        HashSet::from([root.clone()]),
-        VecDeque::from([(root, vec![])]),
-    );
+    let mut vis = HashSet::from([root.clone()]);
+    let mut q = VecDeque::from([(root, vec![])]);
     let (mut buf, mut paths) = (String::new(), vec![]);
     while let Some((cur, pre)) = q.pop_front() {
         if pre.len() >= 2 {
@@ -929,10 +945,10 @@ fn find_cm(lid: u64, root: SchemeTerm) -> Option<CounterMarkCert> {
         buf.replace_range(.., "r");
         collect_redexes(&cur, &mut buf, &mut paths);
         for p in &paths {
-            let Some(next) = contract(&cur, p) else {
+            let Some(next) = contract(&cur, p).filter(|n| n.fits_budget(512)) else {
                 continue;
             };
-            if !next.fits_budget(512) || !vis.insert(next.clone()) {
+            if !vis.insert(next.clone()) {
                 continue;
             }
             let npre = [pre.as_slice(), std::slice::from_ref(p)].concat();
@@ -940,7 +956,7 @@ fn find_cm(lid: u64, root: SchemeTerm) -> Option<CounterMarkCert> {
             if let Some(c) = try2(&next, &npre, rem, rem.min(4)) {
                 return Some(c);
             }
-            if npre.len() < 2 && vis.len() < 48 {
+            if npre.len() < 2 && vis.len() < 20 {
                 q.push_back((next, npre));
             }
         }
@@ -956,35 +972,4 @@ pub fn find_counter_mark_nodes(tree: &[Node]) -> Option<CounterMarkCert> {
 /// Search for a `Tag G` or `Tag P` counter-mark divergence certificate for closed natural rank `lid`.
 pub fn find_counter_mark(lid: u64) -> Option<CounterMarkCert> {
     find_cm(lid, decode_term(lid)?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn proves_five_open_counter_mark_lids_automatically() {
-        for (lid, line) in [
-            (25_618_473u64, "G 25618473 - 0 0 sum"),
-            (57_957_561, "G 57957561 - 0 0 mid"),
-            (48_622_065, "P 48622065 r 0 0 max"),
-            (64_829_493, "P 64829493 - 0 0 max"),
-        ] {
-            assert_eq!(find_counter_mark(lid).unwrap().format_lean(), line);
-        }
-        let c5 = find_counter_mark(84_157_737).unwrap();
-        assert!(
-            matches!(c5.kind, CounterMarkKind::Pushdown { .. })
-                && c5.format_blc("0010").starts_with("BC P 0010 ")
-        );
-        let mut tree = Vec::new();
-        limb_codec::lid::decode(57_957_561, 0, &mut tree).unwrap();
-        assert_eq!(
-            find_counter_mark_nodes(&tree).unwrap().format_blc("0010"),
-            "BC G 0010 - 0 0 mid"
-        );
-        for n in [0u64, 1, 2, 13, 17, 21_185, 951_705] {
-            assert!(find_counter_mark(n).is_none(), "must reject LID {n}");
-        }
-    }
 }

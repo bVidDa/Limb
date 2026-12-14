@@ -865,13 +865,14 @@ fn run_tier(
 }
 
 fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option<SynthCert> {
-    let max_states = if deep { 24 } else { 12 };
+    let max_states = if deep { 12 } else { 6 };
     let states = collect_pre(root, max_pre, max_states);
     if states.is_empty() {
         return None;
     }
     let bfs_order: Vec<usize> = (0..states.len()).collect();
-    if let Some(cert) = run_tier(lid, &states, &bfs_order, TIER1, 1_000, 90_000) {
+    let t1_budget = if deep { 600 } else { 500 };
+    if let Some(cert) = run_tier(lid, &states, &bfs_order, TIER1, t1_budget, 90_000) {
         return Some(cert);
     }
     if !deep {
@@ -879,12 +880,12 @@ fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option
     }
     let mut by_size = bfs_order;
     by_size.sort_by_key(|&i| (states[i].arena.nodes.len(), states[i].paths.len(), i));
-    let t2_len = by_size.len().min(8);
-    if let Some(cert) = run_tier(lid, &states, &by_size[..t2_len], TIER2, 8_000, 150_000) {
+    let t2_len = by_size.len().min(4);
+    if let Some(cert) = run_tier(lid, &states, &by_size[..t2_len], TIER2, 3_000, 120_000) {
         return Some(cert);
     }
-    let t3_len = by_size.len().min(4);
-    run_tier(lid, &states, &by_size[..t3_len], TIER3, 20_000, 150_000)
+    let t3_len = by_size.len().min(2);
+    run_tier(lid, &states, &by_size[..t3_len], TIER3, 8_000, 120_000)
 }
 
 /// Fast Tier-1 synthesis (`<= 12` BFS states) on `&[Node]` (`lid: 0`).

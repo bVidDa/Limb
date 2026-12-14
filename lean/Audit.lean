@@ -8,6 +8,8 @@ import Theory.Patterns
 import Theory.Rates
 import Theory.Intersections
 import Theory.Unitaries
+import Theory.IndSchemes
+import Theory.CounterMarks
 
 def main (args : List String) : IO Unit :=
   match args with
@@ -49,4 +51,16 @@ def main (args : List String) : IO Unit :=
     Limb.Theory.Unitaries.audit (← Limb.Verify.openStream path) expected
   | "unitaries" :: _ =>
     throw (IO.userError "Usage: limb_verify unitaries <file|-> <expected>")
+  | "indschemes" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.IndSchemes.audit (← Limb.Verify.openStream path) expected
+  | "indschemes" :: _ =>
+    throw (IO.userError "Usage: limb_verify indschemes <file|-> <expected>")
+  | "countermarks" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.CounterMarks.audit (← Limb.Verify.openStream path) expected
+  | "countermarks" :: _ =>
+    throw (IO.userError "Usage: limb_verify countermarks <file|-> <expected>")
   | _ => verifyMain args

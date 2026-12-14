@@ -29,7 +29,9 @@ $TheoryModules = @(
     "Patterns",
     "Rates",
     "Intersections",
-    "Unitaries"
+    "Unitaries",
+    "IndSchemes",
+    "CounterMarks"
 )
 
 $AuditTheorems = @(
@@ -102,7 +104,13 @@ $AuditTheorems = @(
     "Limb.Theory.Intersections.checkLine",
     "Limb.Theory.Unitaries.verifiedN",
     "Limb.Theory.Unitaries.verifiedU",
-    "Limb.Theory.Unitaries.checkLine"
+    "Limb.Theory.Unitaries.checkLine",
+    "Limb.Theory.IndSchemes.verifyIndTerm",
+    "Limb.Theory.IndSchemes.checkLine",
+    "Limb.Theory.CounterMarks.gSafe",
+    "Limb.Theory.CounterMarks.safe_Rel",
+    "Limb.Theory.CounterMarks.verifyCounterTerm",
+    "Limb.Theory.CounterMarks.checkLine"
 )
 
 $AllowedAxioms = @("propext", "Classical.choice", "Quot.sound")
