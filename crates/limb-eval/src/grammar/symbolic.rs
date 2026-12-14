@@ -2,9 +2,13 @@
 //!
 //! Never uses η-conversion; unrecognized operations yield to the general evaluator.
 
-use super::{nat::Nat, Budget, Engine, Id, Rank, Term};
+use super::{
+    nat::{Linear, Nat},
+    Budget, Engine, Id, Rank, Term,
+};
 use crate::Node;
 use num_bigint::BigUint;
+use std::collections::{HashMap, HashSet};
 use std::{rc::Rc, sync::Arc};
 use Term::*;
 
@@ -168,33 +172,76 @@ impl Template {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub enum Symbol {
+enum SymbolCore {
     Church(Nat),
     Iterate(Arc<Template>, Nat),
+    Const(Nat),
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Symbol {
+    dead_lams: Nat,
+    core: SymbolCore,
 }
 
 impl Symbol {
+    fn wrapped(dead_lams: Nat, core: SymbolCore) -> Option<Self> {
+        if dead_lams.small() != Some(0) {
+            if let SymbolCore::Const(ref m) = core {
+                if m.small() == Some(0) {
+                    return Some(Self {
+                        dead_lams: dead_lams.sub_one()?,
+                        core: SymbolCore::Church(Nat::new(0)),
+                    });
+                }
+            }
+        }
+        Some(Self { dead_lams, core })
+    }
+
+    pub fn is_church(&self) -> bool {
+        self.dead_lams.small() == Some(0) && matches!(self.core, SymbolCore::Church(_))
+    }
+
+    pub fn dead_lams(&self) -> &Nat {
+        &self.dead_lams
+    }
+
+    pub(super) fn core_tag(&self) -> u8 {
+        match self.core {
+            SymbolCore::Church(_) => 0,
+            SymbolCore::Iterate(_, _) => 1,
+            SymbolCore::Const(_) => 2,
+        }
+    }
+
     pub fn label(&self) -> String {
-        match self {
-            Self::Church(n) => format!("N({})", n.label()),
-            Self::Iterate(g, n) => match g.seed {
+        let core = match &self.core {
+            SymbolCore::Church(n) => format!("N({})", n.label()),
+            SymbolCore::Iterate(g, n) => match g.seed {
                 Some(2) => format!("B({})", n.label()),
                 Some(p) => format!("B_{p}({})", n.label()),
                 None => format!("R({:?},{})", g.tape, n.label()),
             },
+            SymbolCore::Const(m) => format!("C({})", m.label()),
+        };
+        if self.dead_lams.small() == Some(0) {
+            core
+        } else {
+            format!("L({},{})", self.dead_lams.label(), core)
         }
     }
 
     pub fn count(&self) -> &Nat {
-        match self {
-            Self::Church(n) | Self::Iterate(_, n) => n,
+        match &self.core {
+            SymbolCore::Church(n) | SymbolCore::Iterate(_, n) | SymbolCore::Const(n) => n,
         }
     }
 
     pub fn template(&self) -> Option<&Template> {
-        match self {
-            Self::Church(_) => None,
-            Self::Iterate(g, _) => Some(g),
+        match &self.core {
+            SymbolCore::Iterate(g, _) => Some(g),
+            SymbolCore::Church(_) | SymbolCore::Const(_) => None,
         }
     }
 
@@ -208,12 +255,18 @@ impl Symbol {
     }
 
     pub fn token(&self, path: &str) -> Option<u64> {
-        if path.is_empty() {
-            return Some(0);
+        let zeros = path.bytes().take_while(|&b| b == b'0').count();
+        let d_cap = self.dead_lams.capped(path.len() as u64 + 1);
+        if (zeros as u64) < d_cap {
+            return (zeros == path.len()).then_some(0);
         }
-        let rest = path.strip_prefix('0')?;
-        match self {
-            Self::Church(n) => {
+        let rest = &path[d_cap as usize..];
+        match &self.core {
+            SymbolCore::Church(n) => {
+                if rest.is_empty() {
+                    return Some(0);
+                }
+                let rest = rest.strip_prefix('0')?;
                 if rest.is_empty() {
                     return Some(0);
                 }
@@ -227,42 +280,96 @@ impl Symbol {
                     _ => None,
                 }
             }
-            Self::Iterate(g, n) => g.token(n, rest.as_bytes()),
+            SymbolCore::Iterate(g, n) => {
+                if rest.is_empty() {
+                    return Some(0);
+                }
+                let rest = rest.strip_prefix('0')?;
+                g.token(n, rest.as_bytes())
+            }
+            SymbolCore::Const(m) => {
+                if rest.bytes().any(|b| b != b'0') {
+                    return None;
+                }
+                let len = rest.len() as u64;
+                if len == 0 {
+                    return Some(0);
+                }
+                let k = m.capped(len);
+                match (len - 1).cmp(&k) {
+                    std::cmp::Ordering::Less => Some(0),
+                    std::cmp::Ordering::Equal => Some(len + 1),
+                    std::cmp::Ordering::Greater => None,
+                }
+            }
         }
     }
 
     pub fn variable_mod(&self, level: u64, m: u32) -> Option<u32> {
-        match (self, level) {
-            (Self::Church(n), 0) => n.modulo(m),
-            (Self::Church(_), 1) => 1u32.checked_rem(m),
-            (Self::Iterate(g, n), 0) => n.pow_mod(u64::from(g.holes), m),
+        if m == 0 {
+            return None;
+        }
+        let Some(dl) = self.dead_lams.small() else {
+            return Some(0);
+        };
+        if level < dl {
+            return Some(0);
+        }
+        let inner = level - dl;
+        match (&self.core, inner) {
+            (SymbolCore::Church(n), 0) => n.modulo(m),
+            (SymbolCore::Church(_), 1) => Some(1 % m),
+            (SymbolCore::Iterate(g, n), 0) => n.pow_mod(u64::from(g.holes), m),
+            (SymbolCore::Const(_), 0) => Some(1 % m),
+            (SymbolCore::Const(k), j) if k.capped(j) == j => Some(0),
             _ => None,
         }
     }
 
     pub fn measures_mod(&self, m: u32) -> Option<(u32, u32, u32)> {
+        let dl = u64::from(self.dead_lams.modulo(m)?);
         let n = u64::from(self.count().modulo(m)?);
         let d = u64::from(m);
         let r = |x: u64| (x % d) as u32;
-        Some(match self {
-            Self::Church(_) => (r(2 * n + 1), r(2), r(n + 3)),
-            Self::Iterate(g, k) => {
+        Some(match &self.core {
+            SymbolCore::Church(_) => (r(2 * n + 1), r(dl + 2), r(dl + n + 3)),
+            SymbolCore::Iterate(g, k) => {
                 let series = u64::from(k.geometric_mod(g.holes, m)?);
                 (
                     r(1 + (g.nodes - 1) * series),
-                    r(1 + g.binders * series),
-                    r(1 + g.height - g.deepest + n * g.deepest),
+                    r(dl + 1 + g.binders * series),
+                    r(dl + 1 + g.height - g.deepest + n * g.deepest),
                 )
             }
+            SymbolCore::Const(_) => (r(1), r(dl + n + 1), r(dl + n + 2)),
         })
     }
 
     pub(super) fn height(&self, bits: u64) -> Option<BigUint> {
+        let dl = self.dead_lams.value(bits)?;
         let n = self.count().value(bits)?;
-        Some(match self {
-            Self::Church(_) => n + 3u8,
-            Self::Iterate(g, _) => n * g.deepest + (1 + g.height - g.deepest),
+        Some(match &self.core {
+            SymbolCore::Church(_) => dl + n + 3u8,
+            SymbolCore::Iterate(g, _) => dl + n * g.deepest + (1 + g.height - g.deepest),
+            SymbolCore::Const(_) => dl + n + 2u8,
         })
+    }
+
+    /// Lower bound on the binary bit-length (`.bits()`) of the unfolded BLC size,
+    /// always available even for astronomical towers where `blc_bits()` returns `None`.
+    pub fn blc_bits_lower_bound(&self) -> u64 {
+        let core_lb = match &self.core {
+            SymbolCore::Church(n) => n.bits_lower_bound().saturating_add(2),
+            SymbolCore::Const(m) => m.bits_lower_bound().saturating_add(1),
+            SymbolCore::Iterate(g, n) => {
+                if g.holes <= 1 {
+                    n.bits_lower_bound()
+                } else {
+                    n.capped(u64::MAX)
+                }
+            }
+        };
+        core_lb.max(self.dead_lams.bits_lower_bound().saturating_add(1))
     }
 
     /// Exact unfolded Binary Lambda Calculus (BLC) bit-length of this symbolic normal form,
@@ -271,37 +378,47 @@ impl Symbol {
         if max_bits == 0 {
             return None;
         }
-        match self {
-            Self::Church(n) => {
+        let dead_bits = self.dead_lams.value(max_bits)? << 1usize;
+        if dead_bits.bits() > max_bits {
+            return None;
+        }
+        let core_bits = match &self.core {
+            SymbolCore::Church(n) => {
                 let k = n.value(max_bits)?;
-                let bits = k * 5u8 + 6u8;
-                (bits.bits() <= max_bits).then_some(bits)
+                k * 5u8 + 6u8
             }
-            Self::Iterate(g, n) => {
+            SymbolCore::Const(m) => {
+                let k = m.value(max_bits)?;
+                k * 3u8 + 4u8
+            }
+            SymbolCore::Iterate(g, n) => {
                 let h = u64::from(g.holes);
                 if h == 1 {
                     let k = n.value(max_bits)?;
                     let step = g.blc_base.checked_add(g.hole_lam_depth_sum)?;
-                    let bits = k * step + 4u8;
-                    return (bits.bits() <= max_bits).then_some(bits);
+                    k * step + 4u8
+                } else {
+                    let k = n.small()?;
+                    if k == 0 {
+                        BigUint::from(4u8)
+                    } else {
+                        let h_km1 = bounded_pow(h, k - 1, max_bits)?;
+                        let h_k = &h_km1 * h;
+                        if h_k.bits() > max_bits {
+                            return None;
+                        }
+                        let geom = (&h_k - 1u8) / (h - 1);
+                        let mut bits = BigUint::from(2u8) + (&h_k << 1usize) + geom * g.blc_base;
+                        if g.hole_lam_depth_sum > 0 {
+                            bits += &h_km1 * BigUint::from(k) * g.hole_lam_depth_sum;
+                        }
+                        bits
+                    }
                 }
-                let k = n.small()?;
-                if k == 0 {
-                    return Some(BigUint::from(4u8));
-                }
-                let h_km1 = bounded_pow(h, k - 1, max_bits)?;
-                let h_k = &h_km1 * h;
-                if h_k.bits() > max_bits {
-                    return None;
-                }
-                let geom = (&h_k - 1u8) / (h - 1);
-                let mut bits = BigUint::from(2u8) + (&h_k << 1usize) + geom * g.blc_base;
-                if g.hole_lam_depth_sum > 0 {
-                    bits += &h_km1 * BigUint::from(k) * g.hole_lam_depth_sum;
-                }
-                (bits.bits() <= max_bits).then_some(bits)
             }
-        }
+        };
+        let total = dead_bits + core_bits;
+        (total.bits() <= max_bits).then_some(total)
     }
 
     /// Exact unfolded Binary Lambda Calculus (BLC) bit-length (up to `2^20` binary digits).
@@ -353,86 +470,61 @@ fn literal(ts: &[Term], mut id: Id) -> Option<u64> {
     (ts[id as usize] == Var(0)).then_some(n)
 }
 
-#[derive(Clone)]
-struct Linear {
-    a: Nat,
-    b: Nat,
+fn const_literal(ts: &[Term], mut id: Id) -> Option<u64> {
+    let mut lams = 0u64;
+    while let Lam(b) = ts[id as usize] {
+        lams = lams.checked_add(1)?;
+        id = b;
+    }
+    let idx = u32::try_from(lams.checked_sub(1)?).ok()?;
+    (ts[id as usize] == Var(idx)).then_some(u64::from(idx))
 }
 
-impl Linear {
-    fn new(n: u64) -> Self {
-        Self::constant(Nat::new(n))
-    }
-    fn constant(b: Nat) -> Self {
-        Self { a: Nat::new(0), b }
-    }
-    fn exact(&self) -> Option<&Nat> {
-        (self.a.small() == Some(0)).then_some(&self.b)
-    }
-    fn small(&self) -> Option<u64> {
-        self.exact()?.small()
-    }
-    fn add(&self, x: &Self) -> Option<Self> {
-        Some(Self {
-            a: self.a.add(&x.a)?,
-            b: self.b.add(&x.b)?,
-        })
-    }
-    fn mul(&self, x: &Self) -> Option<Self> {
-        if self.exact().is_none() && x.exact().is_none() {
-            return None;
+fn has_free(ts: &[Term], root: Id, target: u32, fuel: &mut usize) -> Option<bool> {
+    let mut seen: HashSet<(Id, u32)> = HashSet::new();
+    let mut stack = vec![(root, target)];
+    while let Some((id, depth)) = stack.pop() {
+        *fuel = fuel.checked_sub(1)?;
+        if !seen.insert((id, depth)) {
+            continue;
         }
-        Some(Self {
-            a: self.a.mul(&x.b)?.add(&self.b.mul(&x.a)?)?,
-            b: self.b.mul(&x.b)?,
-        })
-    }
-    fn pow(&self, x: &Self) -> Option<Self> {
-        Some(Self::constant(self.exact()?.pow(x.exact()?)?))
-    }
-    fn iterate(&self, k: &Nat, start: &Nat) -> Option<Self> {
-        let result = if k.small() == Some(0) {
-            start.clone()
-        } else if self.a.small() == Some(0) {
-            self.b.clone()
-        } else if self.a.small() == Some(1) {
-            start.add(&k.mul(&self.b)?)?
-        } else if self.b.small() == Some(0) {
-            start.mul(&self.a.pow(k)?)?
-        } else {
-            let mut k = k.small()?;
-            let (mut a, mut b, mut x) = (self.a.clone(), self.b.clone(), start.clone());
-            while k > 0 {
-                if k & 1 != 0 {
-                    x = a.mul(&x)?.add(&b)?;
-                }
-                k >>= 1;
-                if k != 0 {
-                    b = a.mul(&b)?.add(&b)?;
-                    a = a.mul(&a)?;
-                }
+        match ts[id as usize] {
+            Var(i) if i == depth => return Some(true),
+            Var(_) => {}
+            Lam(b) => stack.push((b, depth.checked_add(1)?)),
+            App(f, x) => {
+                stack.push((x, depth));
+                stack.push((f, depth));
             }
-            x
-        };
-        Some(Self::constant(result))
+        }
     }
+    Some(false)
 }
 
 #[derive(Clone)]
 enum Value {
     Num(Linear),
+    Const(Linear),
+    Wrap(Linear, Rc<Value>),
     Closure(Id, Rc<Vec<Value>>),
     Repeat(Linear, Rc<Value>),
     F,
     X(Linear),
+    Dead,
 }
 use Value::*;
+
+enum Probe {
+    Church(Linear),
+    Const(Linear),
+}
 
 struct Eval<'a> {
     ts: &'a [Term],
     left: usize,
     probing: bool,
     parameter: bool,
+    dead_cache: HashMap<Id, bool>,
 }
 
 impl Eval<'_> {
@@ -441,13 +533,55 @@ impl Eval<'_> {
         (depth <= 64).then_some(())
     }
 
+    fn is_dead_lam(&mut self, body: Id) -> bool {
+        if let Some(&res) = self.dead_cache.get(&body) {
+            return res;
+        }
+        let budget = self.left.min(2048);
+        let mut fuel = budget;
+        let dead = matches!(has_free(self.ts, body, 0, &mut fuel), Some(false));
+        self.left = self.left.saturating_sub(budget - fuel);
+        self.dead_cache.insert(body, dead);
+        dead
+    }
+
+    fn peel_dead(&mut self, mut v: Value, d: usize) -> Option<(Linear, Value)> {
+        let mut dead = Linear::new(0);
+        let mut steps = 0usize;
+        loop {
+            match v {
+                Wrap(w, inner) => {
+                    dead = dead.add(&w)?;
+                    v = (*inner).clone();
+                }
+                Closure(body, ref env) if self.is_dead_lam(body) => {
+                    steps += 1;
+                    if steps > 64 {
+                        return None;
+                    }
+                    dead = dead.add(&Linear::new(1))?;
+                    let mut args = Vec::with_capacity(env.len() + 1);
+                    args.extend(env.iter().cloned());
+                    args.push(Dead);
+                    v = self.eval(body, &Rc::new(args), d + 1)?;
+                }
+                _ => return Some((dead, v)),
+            }
+        }
+    }
+
     fn eval(&mut self, id: Id, env: &Rc<Vec<Value>>, d: usize) -> Option<Value> {
         self.spend(1, d)?;
         match self.ts[id as usize] {
-            Var(i) => env.get(env.len().checked_sub(i as usize + 1)?).cloned(),
+            Var(i) => {
+                let v = env.get(env.len().checked_sub(i as usize + 1)?).cloned()?;
+                (!matches!(v, Dead)).then_some(v)
+            }
             Lam(b) => {
                 if let Some(n) = literal(self.ts, id) {
                     Some(Num(Linear::new(n)))
+                } else if let Some(m) = const_literal(self.ts, id) {
+                    Some(Const(Linear::new(m)))
                 } else {
                     Some(Closure(b, env.clone()))
                 }
@@ -457,8 +591,10 @@ impl Eval<'_> {
                 let b = self.eval(x, env, d + 1)?;
                 let result = self.apply(&a, b, d + 1)?;
                 if matches!(result, Closure(..)) && !self.probing && !self.parameter {
-                    if let Some(n) = self.probe(&result, d + 1) {
-                        return Some(Num(n));
+                    match self.probe_value(&result, d + 1) {
+                        Some(Probe::Church(n)) => return Some(Num(n)),
+                        Some(Probe::Const(m)) => return Some(Const(m)),
+                        None => {}
                     }
                 }
                 Some(result)
@@ -466,23 +602,39 @@ impl Eval<'_> {
         }
     }
 
-    fn probe(&mut self, v: &Value, d: usize) -> Option<Linear> {
+    fn probe_value(&mut self, v: &Value, d: usize) -> Option<Probe> {
         if self.probing {
             return None;
         }
         self.probing = true;
         let result = (|| {
             let mid = self.apply(v, F, d + 1)?;
-            if matches!(mid, F | X(_)) {
-                return None;
+            match mid {
+                F => return Some(Probe::Const(Linear::new(0))),
+                Wrap(ref m, ref inner) if matches!(&**inner, F) => {
+                    return Some(Probe::Const(m.clone()));
+                }
+                X(_) | Dead => return None,
+                Closure(body, _) if self.is_dead_lam(body) => {
+                    let (dl, inner) = self.peel_dead(mid, d + 1)?;
+                    return matches!(inner, F).then_some(Probe::Const(dl));
+                }
+                _ => {}
             }
             match self.apply(&mid, X(Linear::new(0)), d + 1)? {
-                X(n) => Some(n),
+                X(n) => Some(Probe::Church(n)),
                 _ => None,
             }
         })();
         self.probing = false;
         result
+    }
+
+    fn probe(&mut self, v: &Value, d: usize) -> Option<Linear> {
+        match self.probe_value(v, d)? {
+            Probe::Church(n) => Some(n),
+            Probe::Const(_) => None,
+        }
     }
 
     fn iterate(&mut self, g: &Value, k: &Linear, x: &Value, d: usize) -> Option<Value> {
@@ -524,17 +676,41 @@ impl Eval<'_> {
                 X(n) => Some(X(n.add(&Linear::new(1))?)),
                 _ => None,
             },
-            X(_) => None,
+            X(_) | Dead => None,
+            Const(m) => {
+                if m.small() == Some(0) {
+                    Some(x)
+                } else if m.positive() {
+                    Some(Wrap(m.clone(), Rc::new(x)))
+                } else {
+                    None
+                }
+            }
+            Wrap(w, v) => {
+                if w.small() == Some(1) {
+                    Some((**v).clone())
+                } else if w.exact().is_some() || w.b.small().is_none_or(|b| b >= 2) {
+                    Some(Wrap(w.sub_one()?, v.clone()))
+                } else {
+                    None
+                }
+            }
             Num(k) => {
                 if k.small() == Some(0) {
-                    return Some(Repeat(k.clone(), Rc::new(x)));
+                    return Some(Const(Linear::new(0)));
                 }
                 match x {
                     Num(n) => Some(Num(n.pow(k)?)),
+                    Const(m) => Some(Const(m.mul(k)?)),
                     Repeat(m, g) => Some(Repeat(m.mul(k)?, g)),
-                    Closure(..) if !self.probing => {
-                        if let Some(n) = self.probe(&x, d) {
-                            return Some(Num(n.pow(k)?));
+                    Wrap(w, v) if k.positive() => Some(Wrap(w, v)),
+                    Closure(body, _) if k.positive() && self.is_dead_lam(body) => Some(x),
+                    Closure(..) if !self.probing && k.positive() => {
+                        if let Some(p) = self.probe_value(&x, d) {
+                            return match p {
+                                Probe::Church(n) => Some(Num(n.pow(k)?)),
+                                Probe::Const(m) => Some(Const(m.mul(k)?)),
+                            };
                         }
                         Some(Repeat(k.clone(), Rc::new(x)))
                     }
@@ -547,6 +723,23 @@ impl Eval<'_> {
                 }
                 if let (F, X(n)) = (&**g, &x) {
                     return Some(X(k.add(n)?));
+                }
+                if let Const(m) = &**g {
+                    let km = m.mul(k)?;
+                    return self.apply(&Const(km), x, d + 1);
+                }
+                if k.positive() {
+                    match &**g {
+                        Wrap(..) => return self.apply(g, x, d + 1),
+                        Closure(body, env) if self.is_dead_lam(*body) => {
+                            self.spend(env.len(), d)?;
+                            let mut args = Vec::with_capacity(env.len() + 1);
+                            args.extend(env.iter().cloned());
+                            args.push(Dead);
+                            return self.eval(*body, &Rc::new(args), d + 1);
+                        }
+                        _ => {}
+                    }
                 }
                 if k.small().is_none_or(|n| n > 4) {
                     if let Some(y) = self.iterate(g, k, &x, d) {
@@ -567,19 +760,32 @@ impl Eval<'_> {
     }
 
     fn finish(&mut self, v: Value) -> Option<Symbol> {
-        if let Num(n) = v {
-            return Some(Symbol::Church(n.exact()?.clone()));
-        }
-        if let Repeat(n, g) = &v {
-            if let Closure(id, _) = &**g {
-                if n.small() != Some(0) {
-                    if let Some(t) = Template::read(self.ts, *id) {
-                        return Some(Symbol::Iterate(Arc::new(t), n.exact()?.clone()));
+        let (dead, cur) = self.peel_dead(v, 0)?;
+        let dl = dead.exact()?.clone();
+        match cur {
+            Num(n) => Symbol::wrapped(dl, SymbolCore::Church(n.exact()?.clone())),
+            Const(m) => Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone())),
+            Repeat(ref n, ref g) => {
+                if let Closure(id, _) = &**g {
+                    if n.small() != Some(0) {
+                        if let Some(t) = Template::read(self.ts, *id) {
+                            return Symbol::wrapped(
+                                dl,
+                                SymbolCore::Iterate(Arc::new(t), n.exact()?.clone()),
+                            );
+                        }
                     }
                 }
+                match self.probe_value(&cur, 0)? {
+                    Probe::Church(k) => Symbol::wrapped(dl, SymbolCore::Church(k.exact()?.clone())),
+                    Probe::Const(m) => Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone())),
+                }
             }
+            other => match self.probe_value(&other, 0)? {
+                Probe::Church(k) => Symbol::wrapped(dl, SymbolCore::Church(k.exact()?.clone())),
+                Probe::Const(m) => Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone())),
+            },
         }
-        Some(Symbol::Church(self.probe(&v, 0)?.exact()?.clone()))
     }
 }
 
@@ -605,6 +811,7 @@ impl Engine {
             left: cap.checked_sub(graph.spent())?,
             probing: false,
             parameter: false,
+            dead_cache: HashMap::new(),
         };
         let symbol = ev.eval(root, &Rc::default(), 0).and_then(|v| ev.finish(v));
         let spent = cap - ev.left;
@@ -631,6 +838,7 @@ impl Engine {
             left: cap.checked_sub(graph.spent())?,
             probing: false,
             parameter: false,
+            dead_cache: HashMap::new(),
         };
         let symbol = ev.eval(root, &Rc::default(), 0).and_then(|v| ev.finish(v));
         Some((root, symbol.map(|s| (s, cap - ev.left))))
@@ -683,5 +891,102 @@ mod tests {
             .unwrap();
         assert_eq!(b2_sym.blc_bits(), Some(BigUint::from(nf.len())));
         assert_eq!(nf.len(), 70);
+    }
+
+    #[test]
+    fn pure_beta_const_wrap_and_golden_lids() {
+        let mut engine = Engine::default();
+        let b = Budget::default();
+
+        // LID 216732188 (38b): \a. (\b. b b) (\b. b (b 2)) -> \a. 2^256
+        let (s1, _) = engine.symbolic(&Rank::Small(216_732_188), b).unwrap();
+        assert_eq!(s1.label(), "L(1,N(2^256))");
+        assert!(!s1.is_church());
+        let expected_s1_bits = (BigUint::from(1u8) << 256usize) * 5u8 + 8u8;
+        assert_eq!(s1.blc_bits(), Some(expected_s1_bits));
+
+        // LID 575275769 (45b): (\a b. a a a a) 3 -> \b. 3^(3^27) = \b. 3^7625597484987
+        let (s2, _) = engine.symbolic(&Rank::Small(575_275_769), b).unwrap();
+        assert_eq!(s2.label(), "L(1,N(3^7625597484987))");
+        assert!(!s2.is_church());
+        assert_eq!(s2.blc_bits(), None);
+        assert!(s2.blc_bits_lower_bound() >= 7_625_597_484_987);
+
+        // LID 515992243 (45b): (\a. a a a a) 3 I -> I (4 bits, NOT Church(1))
+        let (s3, _) = engine.symbolic(&Rank::Small(515_992_243), b).unwrap();
+        assert_eq!(s3.label(), "C(0)");
+        assert!(!s3.is_church());
+        assert_eq!(s3.blc_bits(), Some(BigUint::from(4u8)));
+        assert_eq!(s3.token(""), Some(0));
+        assert_eq!(s3.token("0"), Some(2));
+        assert_eq!(s3.token("00"), None);
+
+        // LID 439538467 (44b): (\a. a a a) 3 K -> Const(3^27) (3*3^27 + 4 bits)
+        let (s4, _) = engine.symbolic(&Rank::Small(439_538_467), b).unwrap();
+        assert_eq!(s4.label(), "C(7625597484987)");
+        assert!(!s4.is_church());
+        assert_eq!(
+            s4.blc_bits(),
+            Some(BigUint::from(3 * 7_625_597_484_987u64 + 4))
+        );
+        assert_eq!(s4.variable_mod(0, 7), Some(1));
+        assert_eq!(s4.variable_mod(1, 7), Some(0));
+
+        // Canonicalization: Wrap(1, Const(0)) == Church(0) (\a b. b, 6 bits)
+        let c0 = Symbol::wrapped(Nat::new(1), SymbolCore::Const(Nat::new(0))).unwrap();
+        let ch0 = Symbol::wrapped(Nat::new(0), SymbolCore::Church(Nat::new(0))).unwrap();
+        assert_eq!(c0, ch0);
+        assert!(c0.is_church());
+        assert_eq!(c0.label(), "N(0)");
+        assert_eq!(c0.blc_bits(), Some(BigUint::from(6u8)));
+
+        // Differential pure-beta check against Machine + compact grammar on LIDs 0..2048.
+        let mut tree = Vec::new();
+        let mut nf = Vec::new();
+        let lim = crate::Limits {
+            context: 0,
+            steps: 2048,
+            nodes: 8192,
+        };
+        for lid in 0..2048u64 {
+            limb_codec::lid::decode(lid, 0, &mut tree).unwrap();
+            let Some((sym, _)) = engine.symbolic_tree(&tree, b) else {
+                continue;
+            };
+            let (st, _) = engine.normalize_tree(&tree, lim, &mut nf).unwrap();
+            assert_eq!(
+                st,
+                crate::Status::Normal,
+                "symbolic non-normal at LID {lid}"
+            );
+            let nf_blc = limb_codec::blc::format_blc(&nf).unwrap();
+            assert_eq!(
+                sym.blc_bits(),
+                Some(BigUint::from(nf_blc.len())),
+                "blc_bits mismatch at LID {lid} ({})",
+                sym.label()
+            );
+            let compact = engine.normalize_compact_tree(&tree, 0, b).unwrap();
+            for p in ["", "0", "00", "000", "001", "0010", "0011"] {
+                assert_eq!(
+                    sym.token(p),
+                    compact.token(p, 100_000),
+                    "token({p}) mismatch at LID {lid} ({})",
+                    sym.label()
+                );
+            }
+            let m = 65521u32;
+            let rem = |x: &BigUint| u32::try_from(x % m).unwrap();
+            assert_eq!(
+                sym.measures_mod(m),
+                Some((
+                    rem(&compact.nodes),
+                    rem(&compact.binders),
+                    rem(&compact.height)
+                )),
+                "measures_mod mismatch at LID {lid} ({})",
+                sym.label()
+            );
+        }
     }
 }

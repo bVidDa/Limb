@@ -156,7 +156,10 @@ impl Engine {
             (None, None)
         };
         if let Some((s, cost)) = symbol {
-            let size = s.count().bits_lower_bound();
+            let size = s
+                .count()
+                .bits_lower_bound()
+                .max(s.dead_lams().bits_lower_bound());
             if size <= 8192 && (s.template().is_none() || size <= 64) {
                 if let Some((_, f)) = self.compact_sequence(n, context, bits, &[work], root) {
                     return Some((work, Candidate::Form(f)));
@@ -360,7 +363,8 @@ fn separate(
     use std::collections::HashSet;
     let mut ambiguous = HashSet::new();
     let mut groups = HashMap::new();
-    let mut possible = HashMap::new();
+    let mut possible_church: HashMap<BigUint, Vec<usize>> = HashMap::new();
+    let mut possible_other: HashMap<BigUint, Vec<(usize, &Symbol)>> = HashMap::new();
     let max_height = forms
         .iter()
         .flatten()
@@ -369,8 +373,11 @@ fn separate(
         .unwrap_or(0);
     for (&s, &i) in symbols {
         let n = s.count();
+        let dl = s.dead_lams();
         let fingerprint = (
-            s.template().is_some(),
+            s.core_tag(),
+            dl.modulo(65521),
+            dl.modulo(65519),
             s.measures_mod(65521),
             s.measures_mod(65519),
             s.measures_mod(65537),
@@ -380,13 +387,14 @@ fn separate(
         groups
             .entry(fingerprint)
             .or_insert_with(Vec::new)
-            .push((i, s.template(), n));
-        if n.bits_lower_bound() <= max_height {
+            .push((i, s));
+        if n.bits_lower_bound().max(dl.bits_lower_bound()) <= max_height {
             if let Some(h) = s.height(max_height) {
-                possible
-                    .entry((s.template().is_some(), h))
-                    .or_insert_with(Vec::new)
-                    .push(i);
+                if s.is_church() {
+                    possible_church.entry(h).or_default().push(i);
+                } else {
+                    possible_other.entry(h).or_default().push((i, s));
+                }
             } else if max_height > 1 << 20 {
                 ambiguous.insert(i);
                 for row in rows.iter_mut().flatten().filter(|x| x.symbol.is_none()) {
@@ -404,19 +412,19 @@ fn separate(
         let mut unavailable = Vec::new();
         let mut first = None;
         let mut uncertain = false;
-        for &(i, template, n) in &group {
-            let (body, k) = template.map(|t| t.primitive()).unwrap_or((&[], 1));
+        for &(i, s) in &group {
+            let (body, k) = s.template().map(|t| t.primitive()).unwrap_or((&[], 1));
             if first.get_or_insert(body) != &body {
                 uncertain = true;
             }
-            let Some(count) = n.mul(&super::nat::Nat::new(k)) else {
+            let Some(count) = s.count().mul(&super::nat::Nat::new(k)) else {
                 uncertain = true;
                 continue;
             };
-            if let Some(value) = count.value(65_536) {
-                alias.insert(i, *exact.entry((body, value)).or_insert(i));
+            if let (Some(dv), Some(cv)) = (s.dead_lams().value(65_536), count.value(65_536)) {
+                alias.insert(i, *exact.entry((dv, body, cv)).or_insert(i));
             } else {
-                let key = (body, count);
+                let key = (s.dead_lams().clone(), body, count);
                 let r = *structural.entry(key).or_insert(i);
                 alias.insert(i, r);
                 unavailable.push(i);
@@ -429,18 +437,33 @@ fn separate(
         }
     }
 
-    if !possible.is_empty() {
+    if !possible_church.is_empty() || !possible_other.is_empty() {
+        let rem65521 = |x: &BigUint| u32::try_from(x % 65521u32).unwrap();
         for (i, f) in forms.iter().enumerate() {
             let Some(f) = f else { continue };
             let row = rows[i].as_mut().unwrap();
-            if let Some(ids) = possible.get(&(true, f.height.clone())) {
-                if matches!(f.token("0", 1_000_000), None | Some(1)) {
-                    ambiguous.extend(ids);
+            if let Some(entries) = possible_other.get(&f.height) {
+                let fm = (
+                    rem65521(&f.nodes),
+                    rem65521(&f.binders),
+                    rem65521(&f.height),
+                );
+                for &(id, s) in entries {
+                    if s.measures_mod(65521) != Some(fm) {
+                        continue;
+                    }
+                    if s.template().is_some()
+                        && s.dead_lams().small() == Some(0)
+                        && !matches!(f.token("0", 1_000_000), None | Some(1))
+                    {
+                        continue;
+                    }
+                    ambiguous.insert(id);
                     row.ambiguous = true;
                 }
             }
             if f.binders == BigUint::from(2u8) {
-                if let Some(ids) = possible.get(&(false, f.height.clone())) {
+                if let Some(ids) = possible_church.get(&f.height) {
                     if church(f) {
                         let rep = ids
                             .iter()

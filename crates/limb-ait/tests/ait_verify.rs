@@ -239,3 +239,82 @@ fn census_4_to_35_zero_open_and_omega_upper_beats_blam_41bit() {
     let formatted = format_blc_certs(&[cert]);
     run_lean_blc_verify(&formatted, 1);
 }
+
+#[test]
+fn fast_bijection_matches_full_mode_4_to_32_bit_for_bit() {
+    let fast = census_range(
+        4,
+        32,
+        CensusConfig {
+            emit_certs: false,
+            ..Default::default()
+        },
+    );
+    let full = census_range(
+        4,
+        32,
+        CensusConfig {
+            emit_certs: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(fast.rows.len(), full.rows.len());
+    assert_eq!(fast.open_blc, full.open_blc);
+    for (a, b) in fast.rows.iter().zip(&full.rows) {
+        assert_eq!(a.bits, b.bits);
+        assert_eq!(a.closed, b.closed, "closed mismatch at {}", a.bits);
+        assert_eq!(a.normal, b.normal, "normal mismatch at {}", a.bits);
+        assert_eq!(
+            a.normal_bypass, b.normal_bypass,
+            "normal_bypass mismatch at {}",
+            a.bits
+        );
+        assert_eq!(
+            a.normal_phase_b, b.normal_phase_b,
+            "normal_phase_b mismatch at {}",
+            a.bits
+        );
+        assert_eq!(a.divergent, b.divergent, "divergent mismatch at {}", a.bits);
+        assert_eq!(a.open, b.open, "open mismatch at {}", a.bits);
+        assert_eq!(
+            a.beta_steps, b.beta_steps,
+            "beta_steps mismatch at {}",
+            a.bits
+        );
+        assert_eq!(
+            a.max_nf_bits, b.max_nf_bits,
+            "max_nf_bits mismatch at {}",
+            a.bits
+        );
+    }
+}
+
+#[test]
+fn unified_table_pool_and_bu_bnr_bi_verify_in_lean() {
+    use limb_ait::CensusReport;
+    let omega_blc = "010001101000011010".to_owned();
+    let wide_blc = "0000000000000000000000000000010001101000011010".to_owned();
+    let mut rep = CensusReport::default();
+    let omega_tbl = tables::catalog()[0].clone();
+    // Put a curated cert AND a synth cert using the exact same table -> must deduplicate to 1 T line.
+    rep.certs.push(limb_ait::BlcCert {
+        blc: omega_blc,
+        rounds: 0,
+        kind: ProofKind::Table(0),
+        paths: Vec::new(),
+    });
+    rep.synth_certs.push((wide_blc, Vec::new(), omega_tbl));
+    rep.extra_certs
+        .push("BU 01000110100001100001011100011001100111010 r 0 0".to_owned());
+    rep.extra_certs
+        .push("BNR 0100011010000110000111000011100111000110 r 0 0 0 1 0".to_owned());
+    rep.extra_certs
+        .push("BI 00010001101000011010 - 1:0:1 0:-:0 0:1:1 0:1:2 2:2:1".to_owned());
+    let formatted = rep.format_lean_certs();
+    let t_lines = formatted.lines().filter(|l| l.starts_with("T ")).count();
+    assert_eq!(
+        t_lines, 1,
+        "unified T pool must deduplicate identical tables:\n{formatted}"
+    );
+    run_lean_blc_verify(&formatted, 5);
+}

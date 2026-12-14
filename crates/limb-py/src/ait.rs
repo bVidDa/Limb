@@ -40,7 +40,7 @@ fn make_cfg(steps: u64, nodes: u64, emit_certs: bool, parallel: bool) -> CensusC
 }
 
 #[pyfunction]
-#[pyo3(signature = (min_bits, max_bits, steps=1024, nodes=4096, emit_certs=false, parallel=true))]
+#[pyo3(signature = (min_bits, max_bits, steps=128, nodes=512, emit_certs=false, parallel=true))]
 fn ait_census(
     py: Python<'_>,
     min_bits: usize,
@@ -83,14 +83,15 @@ fn ait_census(
         rows.push(d);
     }
     out.set_item("rows", rows)?;
-    out.set_item("cert_count", report.certs.len() + report.extra_certs.len())?;
+    out.set_item("cert_count", report.total_certs())?;
     let certs_text = emit_certs.then(|| report.format_lean_certs());
     out.set_item("certs_text", certs_text)?;
+    out.set_item("open_blc", &report.open_blc)?;
     Ok(out.unbind())
 }
 
 #[pyfunction]
-#[pyo3(signature = (min_bits, max_bits, steps=1024, nodes=4096, parallel=true))]
+#[pyo3(signature = (min_bits, max_bits, steps=128, nodes=512, parallel=true))]
 fn ait_bb(
     py: Python<'_>,
     min_bits: usize,
@@ -119,7 +120,7 @@ fn ait_bb(
 }
 
 #[pyfunction]
-#[pyo3(signature = (max_bits=30, steps=1024, nodes=4096, parallel=true))]
+#[pyo3(signature = (max_bits=30, steps=128, nodes=512, parallel=true))]
 fn ait_omega(
     py: Python<'_>,
     max_bits: usize,
@@ -166,7 +167,7 @@ fn ait_omega(
 }
 
 #[pyfunction]
-#[pyo3(signature = (max_bits, top_k=20, steps=1024, nodes=4096, parallel=true))]
+#[pyo3(signature = (max_bits, top_k=20, steps=128, nodes=512, parallel=true))]
 fn ait_solomonoff(
     py: Python<'_>,
     max_bits: usize,
