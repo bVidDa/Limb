@@ -17,8 +17,8 @@ This repository is explicitly structured for **human + AI collaboration**. Every
    - All evaluators (`Machine`, `Need`, `Dag`, `Grammar`, `batch`) MUST agree on normal forms and on exact logical contraction counts whenever limits are not exceeded.
 3. **Acyclic Crate Architecture & `wasm32` Portability**
    - Strictly acyclic dependency flow:
-     `limb-codec -> limb-arith -> limb-eval -> limb-prove -> limb-index -> {limb-cli, limb-py}`.
-   - All 5 pure core crates (`limb-codec`, `limb-arith`, `limb-eval`, `limb-prove`, `limb-index`) MUST compile cleanly on `wasm32-unknown-unknown`.
+     `limb-codec -> limb-arith -> limb-eval -> limb-prove -> {limb-index, limb-ait} -> {limb-cli, limb-py}`.
+   - All 6 pure core crates (`limb-codec`, `limb-arith`, `limb-eval`, `limb-prove`, `limb-index`, `limb-ait`) MUST compile cleanly on `wasm32-unknown-unknown`.
 4. **Soundness Over Speculation**
    - No heuristic may be reported as a proven divergence or exact arithmetic rule.
    - Every compiled affine rule (`Compiler::verify`) and every formal certificate MUST pass independent verification.

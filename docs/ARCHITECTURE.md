@@ -1,41 +1,42 @@
-# Architecture Overview
+# Architecture Overview (`v0.5.0`)
 
-`limb` is organized as a strictly **acyclic** 6-crate pure-core Rust workspace plus `limb-cli`, an optional PyO3 extension (`limb-py`), an independent Python reference oracle (`python/limb/oracle.py`), pure-Python algebraic DSL (`python/limb/expr.py`), stdlib `mmap` class reader (`python/limb/classes.py`), optional standalone SAT table synthesizer (`tools/synth_tables.py`), and a self-contained Lean 4.36.0 formal verification kernel + engine-theory suite (`lean/`).
+`limb` is organized as a strictly **acyclic** 6-crate pure-core Rust workspace plus `limb-cli` (incl. `limb rpc` NDJSON server and `limb extract-ir`), an optional 68-symbol PyO3 extension (`limb-py`), an independent Python reference oracle (`python/limb/oracle.py`), pure-Python algebraic DSL (`python/limb/expr.py`), stdlib `mmap` class reader (`python/limb/classes.py`), optional standalone SAT table synthesizer (`tools/synth_tables.py`), and a self-contained 28-file Lean 4.36.0 formal verification kernel + engine-theory suite (`lean/`).
 
 ## 1. Crate Dependency Graph
 
 ```text
-          limb-codec   (LID u64/BigUint/blocks/partial, Node tape, DagTerm, BLC, .lam frontend, boxchar, β edges)
+          limb-codec   (LID u64/BigUint/encode_bounded, Node tape, BLC, .lam frontend, pure-β prelude, boxchar, β edges)
               │
               ▼
-          limb-arith   (Affine rules a+bq -> c+eq, 2705-rule catalog, multi-step Compiler)
+          limb-arith   (Affine rules a+bq -> c+eq, 2705-rule catalog + exact paths, shortcut_with_path, Compiler)
               │
               ▼
-          limb-eval    (Machine, Need, Dag, Grammar/symbolic + direct &[Node] blc_bits, Engine, Prepared, batch)
+          limb-eval    (Machine, Need, Dag + normalize_dag_tree, Grammar + blc_bits, ScanSeed/neg-filter batch)
               │
               ▼
-          limb-prove   (461 curated + 2000 Tier-3 tables, TriSigns, fast Scratch, Queue, Routes, Patterns, Rates, Schemes, Memory)
-          (+ lean/)    (15-module limb_verify.exe + 16-module lean/Theory/ formal suite)
+          limb-prove   (CSR FastTable, 461+2000 tables, TriSigns, fused Queue, Routes, Patterns, Rates, Unitaries,
+                        CDCL synth_safe, demand_pos, Schemes, Memory, prove_tree, counter_ir)
+          (+ lean/)    (17-module limb_verify.exe [10 modes] + 28/28 Lean files / 114/114 audited theorems)
              / \
             ▼   ▼
-   limb-index   limb-ait   (6th wasm32-clean core crate: BLC census, exact BBλ, Q0.128 Chaitin Ω, Solomonoff/Levin)
+   limb-index   limb-ait   (6th wasm32-clean core crate: 0-open BLC 4..35, BBλ(35), Q0.128 Chaitin Ω, Solomonoff/Levin)
    (InverseIndex, DP extract, synthesis, NL-classes-1, OMIT OpenForest, bridges, certified pure-β golf)
             \   /
              ▼ ▼
-          limb-cli     |   limb-py (excluded from default workspace; optional PyO3 0.23.5 cdylib, 36 symbols)
+          limb-cli     |   limb-py (excluded from default workspace; optional PyO3 0.23.5 cdylib, 68 symbols)
 ```
 
 ### Design Rules
 - **Pure core crates** (`limb-codec`, `limb-arith`, `limb-eval`, `limb-prove`, `limb-index`, `limb-ait`) keep OS/filesystem/Rayon paths gated under `#[cfg(not(target_arch = "wasm32"))]` and **all 6 compile cleanly on `wasm32-unknown-unknown`** with zero warnings.
-- **First-class BLC/tree path:** External λ-terms and BLC enumerations enter `limb-eval` and `limb-prove` directly via `&[Node]` (`normalize_blc`, `symbolic_tree`, `normalize_compact_tree`, `Scratch::find_nodes`) without round-tripping through `BigUint` LIDs.
-- **Zero circular dependencies & zero private-field coupling:** Every crate communicates strictly through public APIs.
-- **Immutable curated table indices:** `crates/limb-prove/src/curated_tables.txt` (`0..461`) is immutable for historical certificate stability; the 2,000 hit-ranked Tier-3 safe tables live separately in `extended_tables.txt`.
-- **Pure β without η:** Every evaluator, prover, `.lam` parser, and `limb golf` strategy enforces strict β-equivalence without η.
+- **Zero `u64` ceiling on `&[Node]` paths:** External λ-terms and BLC programs enter `limb-eval` (`normalize_tree`, `normalize_dag_tree`, `symbolic_tree`, `normalize_compact_tree`), `limb-prove` (`prove_tree`, `Scratch::find_nodes`, `RouteArena::load_nodes`, `find_*_nodes`, `counter_ir`), and `BlcVerify.lean` directly on preorder `&[Node]` / BLC bitstrings.
+- **Zero circular dependencies & zero coupling to Layer 3 (`Blind`):** `limb` exports frozen, self-contained interfaces (`limb-py`, `limb-rpc-1`, `limb-counter-ir-1`, Lean verifier CLI) without importing any external orchestrator.
+- **Immutable curated table indices:** `crates/limb-prove/src/curated_tables.txt` (`0..461`) is immutable; the 2,000 hit-ranked Tier-3 safe tables live separately in `extended_tables.txt`.
+- **Pure β without η:** Every evaluator, prover, `.lam` parser, prelude combinator (`pow`, `mul`), and `limb golf` strategy enforces strict β-equivalence without η.
 - **Self-contained Lean 4.36.0 formalization (`lean/`):**
-  - **15-module native verifier (`target\lean\limb_verify.exe`)** (`Trap`, `Confluence`, `Verify` [Tier-1 zero-alloc `fastCheck` + closed-subterm `closedReader`, up to 4,096 consecutive binders], `Omega`, `Links`, `Recurrence`, `Height`, `Routes`, `BlcVerify`, `Theory/Common`, `Theory/Schemes`, `Theory/Memory`, `Theory/Patterns`, `Theory/Rates`, `Audit`) supporting streaming `certs`, `links`, `routes`, `blc`, `schemes`, `memory`, `patterns`, and `rates` modes + inline C# streaming parallel runner `scripts/verify_lean_parallel.ps1`.
-  - **16-module engine-theory suite** (`lean/Theory/{Common,Tape,Church,Towers,Iterators,Inversion,Families,Closures,Passive,Traces,Demand,Separation,Schemes,Memory,Patterns,Rates}.lean`), zero Mathlib dependencies, `0 sorry`, 65 theorems axiom-audited by `scripts/verify_lean_theory.ps1`.
+  - **17-module native verifier (`target\lean\limb_verify.exe`)** supporting 10 streaming modes (`certs`, `links`, `routes`, `blc` [7 tags: `BN`/`B`/`BH`/`BR`/`BP`/`BA`/`BS`], `schemes`, `memory`, `patterns`, `rates`, `intersections`, `unitaries`) + C# parallel runner `scripts/verify_lean_parallel.ps1`.
+  - **28 / 28 `.lean` files & 114 / 114 theorems audited (`scripts/audit_all_lean.ps1`):** `10` root kernel modules (`44` theorems) + `18` `lean/Theory/*` modules (`70` theorems), zero Mathlib dependencies, `0` warnings, `0` forbidden constructs, strictly `[propext, Classical.choice, Quot.sound]`.
 
-## 2. Complete Module Map (`v0.4.0`)
+## 2. Complete Module Map (`v0.5.0`)
 
 | Crate / Path | Responsibility | Key Entry Points |
 |---|---|---|
@@ -43,12 +44,12 @@
 | `python/limb/expr.py` | Pure-Python algebraic λ-expression DSL (arbitrary binder depth) | `compile_expr`, `evaluate_expr`, `ExpressionError`, `Result` |
 | `python/limb/classes.py` | Pure-stdlib `mmap` reader for `NL-classes-1` (+ `NL-rigid-1` overlay) | `ClassIndex`, `Fact` |
 | `tools/synth_tables.py` | Optional standalone SAT `Trap.Safe` table synthesizer (7 modes) | `build_cnf`, `is_safe_table`, `discover_table` |
-| `crates/limb-codec` | Bijective codec, BLC, `.lam` parser/formatter, Tromp `boxchar`, preorder tape, β-edges | `decode`, `encode`, `blc`, `lambda`, `boxchar`, `edges` |
-| `crates/limb-arith` | Exact affine progression rules & multi-step compiler | `catalog`, `project_into`, `shortcut`, `Compiler` |
-| `crates/limb-eval` | 4 strong β-evaluators, symbolic grammar + direct `&[Node]` `blc_bits`, batch census | `Engine`, `Prepared`, `machine`, `need`, `dag`, `grammar`, `batch`, `compiled` |
-| `crates/limb-prove` | 461 curated + 2,000 Tier-3 tables, `TriSigns`, `fast`, `Queue`, `routes`, `patterns`, `rates`, `schemes`, `memory`, `meet`, `rigid` | `TriSigns`, `Queue`, `Scratch::{find_nodes,find_deep}`, `find_pattern`, `find_rate`, `find_scheme_multiphase`, `extended_tables` |
-| `crates/limb-ait` | Native BLC exhaustive census, exact `BBλ(n)`, exact $2^{-128}$ Chaitin $\Omega$, Solomonoff/Levin | `enum_blc`, `census_range`, `bb_range`, `certify_omega`, `solomonoff_distribution` |
-| `lean/` + `lean/Theory/` | Lean 4.36.0 verifier binary (15 linked modules) + engine theory (16 modules) | `scripts/verify_lean.ps1`, `scripts/verify_lean_parallel.ps1`, `scripts/verify_lean_theory.ps1` |
+| `crates/limb-codec` | Bijective codec (`encode_bounded`), BLC, `.lam` parser, pure-β `prelude`, Tromp `boxchar`, β-edges | `decode`, `encode`, `encode_bounded`, `blc`, `lambda`, `prelude`, `boxchar`, `edges` |
+| `crates/limb-arith` | Exact affine progression rules + compressed paths & multi-step compiler | `catalog_with_paths`, `shortcut_with_path`, `project_into_buf`, `Compiler` |
+| `crates/limb-eval` | 4 strong β-evaluators, symbolic grammar + `&[Node]` `blc_bits`, `ScanSeed` batch census | `Engine`, `Prepared`, `machine`, `need`, `dag`, `grammar`, `batch`, `compiled` |
+| `crates/limb-prove` | CSR `FastTable`, 461+2,000 tables, `TriSigns`, fused `Queue`, `routes`, `patterns`, `rates`, `unitaries`, `synth_safe`, `demand_pos`, `schemes`, `memory`, `tree`, `counter_ir` | `Queue`, `prove_tree`, `synth_safe`, `find_unitary`, `prove_normal_demand`, `extract_counter_ir_nodes` |
+| `crates/limb-ait` | Native BLC exhaustive census (`4..=35` 0-open), exact `BBλ(n)`, exact `Q0.128` Chaitin $\Omega$, Solomonoff/Levin | `enum_blc`, `census_range`, `bb_range`, `certify_omega`, `solomonoff_distribution` |
+| `lean/` + `lean/Theory/` | Lean 4.36.0 verifier binary (17 modules, 10 modes) + 18-module theory suite (28 files / 114 theorems audited) | `scripts/verify_lean.ps1`, `scripts/audit_all_lean.ps1`, `scripts/verify_lean_parallel.ps1` |
 | `crates/limb-index` | Inverse β-index, DP extraction, synthesis, `NL-classes-1`, `OMIT` forest, `bridges`, certified pure-β `golf` | `InverseIndex`, `best_expansion`, `synthesis`, `golf`, `classes::{builder,audit,reader,omit,bridges,fs}` |
-| `crates/limb-cli` | Unified `limb` binary (`eval`, `codec`, `golf`, `census`, `prove`, `close`, `ait`, `classes`, `index`, `bench`) | `main.rs`, `cmd_prove.rs`, `cmd_close.rs`, `cmd_ait.rs`, `cmd_golf.rs`, `cmd_classes.rs`, `bench.rs` |
-| `crates/limb-py` | Modular 7-file PyO3 extension (`limb._native`, 36 symbols) | `scripts/build_py.py`, `tests/test_{differential,py_api,expr,classes,synth_tables}.py` |
+| `crates/limb-cli` | Unified `limb` binary (`eval`, `codec`, `golf`, `census`, `prove`, `close`, `extract-ir`, `ait`, `classes`, `index`, `rpc`, `bench`) | `main.rs`, `cmd_prove.rs`, `cmd_prove_tree.rs`, `cmd_close.rs`, `cmd_extract_ir.rs`, `cmd_ait.rs`, `cmd_golf.rs`, `cmd_rpc.rs`, `json.rs` |
+| `crates/limb-py` | Modular 11-file PyO3 extension (`limb._native`, **68 symbols**, `v0.5.0`) | `scripts/build_py.py`, `tests/test_{differential,py_api,py_v05,fuzz_differential,expr,classes,synth_tables}.py` |
