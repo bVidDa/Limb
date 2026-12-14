@@ -32,10 +32,11 @@ try {
     cargo test --release --workspace
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "==> 6. File size cap check (< 1000 LOC)" -ForegroundColor Cyan
-    $oversized = Get-ChildItem -Path "$Root\crates", "$Root\python", "$Root\tests", "$Root\lean" -Recurse -Include *.rs, *.py, *.lean |
+    Write-Host "==> 6. File size cap check (< 1000 physical LOC)" -ForegroundColor Cyan
+    $oversized = Get-ChildItem -Path "$Root\crates", "$Root\python", "$Root\tests", "$Root\lean", "$Root\scripts" -Recurse -Include *.rs, *.py, *.lean, *.ps1 |
+        Where-Object { $_.FullName -notmatch '\\(target|\.lake|__pycache__)\\' } |
         ForEach-Object {
-            $lines = (Get-Content $_.FullName | Measure-Object -Line).Lines
+            $lines = [System.IO.File]::ReadAllLines($_.FullName).Length
             if ($lines -ge 1000) { "$($_.FullName): $lines lines" }
         }
     if ($oversized) {

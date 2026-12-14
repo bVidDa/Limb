@@ -1,0 +1,253 @@
+<#
+.SYNOPSIS
+Full 100% Lean 4 audit across all 28 modules (10 root kernel + 18 Theory) and 114 theorems.
+
+.DESCRIPTION
+1. Static scan rejecting sorry/axiom/unsafe/implemented_by/ofReduceBool/trustCompiler/native_decide/partial
+   outside `--` line comments and nested `/- ... -/` block comments across all 28 `.lean` files.
+2. Strict zero-warning compilation of all 28 `.lean` files in exact dependency order.
+3. Single `lean --stdin -R lean` `#print axioms` session verifying all 114 theorems
+   (44 root kernel + 70 Theory) depend only on standard Lean axioms.
+#>
+$ErrorActionPreference = "Stop"
+
+$Root = Split-Path -Parent $PSScriptRoot
+$LeanBin = Join-Path (& lean --print-prefix) "bin"
+$lean = Join-Path $LeanBin "lean.exe"
+$OutDir = Join-Path $Root "target\lean"
+New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "Theory") | Out-Null
+
+$RootBaseModules = @("Trap", "Confluence", "Verify", "Omega", "Links", "Recurrence", "Height", "Routes")
+$TheoryModules = @(
+    "Common", "Tape", "Church", "Towers", "Iterators", "Inversion",
+    "Families", "Closures", "Passive", "Traces", "Demand", "Separation",
+    "Schemes", "Memory", "Patterns", "Rates", "Intersections", "Unitaries"
+)
+$RootTailModules = @("BlcVerify", "Audit")
+
+$AllModules = @($RootBaseModules) + @($TheoryModules | ForEach-Object { "Theory\$_" }) + @($RootTailModules)
+
+$RootTheorems = @(
+    # Trap (3)
+    "Limb.Trap.Marked.closed", "Limb.Trap.noNormalForm", "Limb.Trap.sound",
+    # Confluence (5)
+    "Limb.Trap.confluence", "Limb.Trap.backwards", "Limb.Trap.cofinal",
+    "Limb.Trap.complete", "Limb.Trap.fixed",
+    # Verify (7)
+    "Limb.Verify.periodic", "Limb.Verify.verified", "Limb.Verify.irreducible",
+    "Limb.Verify.normalVerified", "Limb.Verify.periodic735273",
+    "Limb.Verify.Batch.accepts_eq", "Limb.Verify.Batch.verified",
+    # Omega (5)
+    "Limb.Omega.stable", "Limb.Omega.bad", "Limb.Omega.separation",
+    "Limb.Omega.characterization", "Limb.Omega.reachable",
+    # Links (7)
+    "Limb.Links.Joined.symm", "Limb.Links.Joined.trans", "Limb.Links.Joined.transfer",
+    "Limb.Links.Joined.normalizes", "Limb.Links.Arrival.negative",
+    "Limb.Links.Arrival.classify", "Limb.Links.Arrival.distinct",
+    # Recurrence (3)
+    "Limb.Recurrence.project", "Limb.Recurrence.recurrence", "Limb.Recurrence.endless",
+    # Height (3)
+    "Limb.Height.standard", "Limb.Height.Stops.mono", "Limb.Height.project",
+    # Routes (3)
+    "Limb.Routes.projectSpine", "Limb.Routes.grows", "Limb.Routes.required",
+    # BlcVerify (8)
+    "Limb.BlcVerify.blcVerified", "Limb.BlcVerify.verifyBlcTable_eq",
+    "Limb.BlcVerify.blcTableVerified", "Limb.BlcVerify.blcNormalVerified",
+    "Limb.BlcVerify.blcRouteVerified", "Limb.BlcVerify.blcPatternVerified",
+    "Limb.BlcVerify.blcRateVerified", "Limb.BlcVerify.blcSchemeVerified"
+)
+
+$TheoryTheorems = @(
+    "Limb.Theory.Common.normal_I", "Limb.Theory.Tape.one",
+    "Limb.Theory.Church.exp", "Limb.Theory.Church.lid2844105", "Limb.Theory.Church.lid2844153",
+    "Limb.Theory.Church.lid3201873", "Limb.Theory.Church.lid3202017", "Limb.Theory.Church.lid8315577",
+    "Limb.Theory.Towers.sound",
+    "Limb.Theory.Iterators.sum", "Limb.Theory.Iterators.mul", "Limb.Theory.Iterators.pow",
+    "Limb.Theory.Iterators.zero_ne_num", "Limb.Theory.Iterators.Arith.reduce",
+    "Limb.Theory.Iterators.repeat_repeat", "Limb.Theory.Iterators.sum_repeated",
+    "Limb.Theory.Iterators.mul_repeated", "Limb.Theory.Iterators.iterate",
+    "Limb.Theory.Iterators.counts_B", "Limb.Theory.Iterators.iterate_unique",
+    "Limb.Theory.Iterators.num_unique", "Limb.Theory.Iterators.iterate_ne_num",
+    "Limb.Theory.Inversion.bodies_iff", "Limb.Theory.Inversion.lower_iff",
+    "Limb.Theory.Inversion.survives", "Limb.Theory.Inversion.sources_iff",
+    "Limb.Theory.Inversion.all_steps", "Limb.Theory.Inversion.encounter",
+    "Limb.Theory.Inversion.normalGoal", "Limb.Theory.Inversion.minimum",
+    "Limb.Theory.Inversion.minimum_five", "Limb.Theory.Inversion.Cursor.optimal",
+    "Limb.Theory.Families.compose", "Limb.Theory.Families.steps",
+    "Limb.Theory.Families.Entry.transfer", "Limb.Theory.Families.check",
+    "Limb.Theory.Closures.sound",
+    "Limb.Theory.Passive.lid50118297", "Limb.Theory.Passive.lid50149401",
+    "Limb.Theory.Passive.lid51673497", "Limb.Theory.Passive.sizeA",
+    "Limb.Theory.Passive.sizeB", "Limb.Theory.Passive.sizeC",
+    "Limb.Theory.Traces.closed", "Limb.Theory.Traces.accept",
+    "Limb.Theory.Demand.lid38700297",
+    "Limb.Theory.Separation.cert", "Limb.Theory.Separation.disjoint",
+    "Limb.Theory.Separation.excludes", "Limb.Theory.Separation.excludes_power256",
+    "Limb.Theory.Schemes.composeSub", "Limb.Theory.Schemes.bySize",
+    "Limb.Theory.Schemes.byHead", "Limb.Theory.Schemes.Decreases.endless",
+    "Limb.Theory.Schemes.family", "Limb.Theory.Schemes.verified", "Limb.Theory.Schemes.checkLine",
+    "Limb.Theory.Memory.headFamily", "Limb.Theory.Memory.loopHead",
+    "Limb.Theory.Memory.Entry.bad", "Limb.Theory.Memory.check",
+    "Limb.Theory.Patterns.verified", "Limb.Theory.Patterns.checkLine",
+    "Limb.Theory.Rates.verified", "Limb.Theory.Rates.checkLine",
+    "Limb.Theory.Intersections.verified", "Limb.Theory.Intersections.checkLine",
+    "Limb.Theory.Unitaries.verifiedN", "Limb.Theory.Unitaries.verifiedU",
+    "Limb.Theory.Unitaries.checkLine"
+)
+
+$AuditTheorems = @($RootTheorems) + @($TheoryTheorems)
+$AllowedAxioms = @("propext", "Classical.choice", "Quot.sound")
+$ForbiddenRe = [regex]'\b(sorry|axiom|unsafe|implemented_by|ofReduceBool|trustCompiler|native_decide|partial)\b'
+
+function Strip-LeanComments {
+    param([string]$Text)
+    $sb = New-Object System.Text.StringBuilder($Text.Length)
+    $n = $Text.Length
+    $i = 0
+    $blockDepth = 0
+    $inLine = $false
+    $inString = $false
+    while ($i -lt $n) {
+        $c = $Text[$i]
+        $next = if ($i + 1 -lt $n) { $Text[$i + 1] } else { [char]0 }
+        if ($inLine) {
+            if ($c -eq "`n") {
+                $inLine = $false
+                [void]$sb.Append($c)
+            }
+            $i++
+        } elseif ($blockDepth -gt 0) {
+            if ($c -eq '/' -and $next -eq '-') {
+                $blockDepth++
+                $i += 2
+            } elseif ($c -eq '-' -and $next -eq '/') {
+                $blockDepth--
+                $i += 2
+            } else {
+                if ($c -eq "`n") { [void]$sb.Append($c) }
+                $i++
+            }
+        } elseif ($inString) {
+            [void]$sb.Append($c)
+            if ($c -eq '\' -and $i + 1 -lt $n) {
+                [void]$sb.Append($next)
+                $i += 2
+            } else {
+                if ($c -eq '"') { $inString = $false }
+                $i++
+            }
+        } else {
+            if ($c -eq '-' -and $next -eq '-') {
+                $inLine = $true
+                $i += 2
+            } elseif ($c -eq '/' -and $next -eq '-') {
+                $blockDepth = 1
+                $i += 2
+            } elseif ($c -eq '"') {
+                $inString = $true
+                [void]$sb.Append($c)
+                $i++
+            } else {
+                [void]$sb.Append($c)
+                $i++
+            }
+        }
+    }
+    return $sb.ToString()
+}
+
+$prevPath = $env:PATH
+$prevLeanPath = $env:LEAN_PATH
+Push-Location $Root
+try {
+    $env:PATH = "$LeanBin;$env:PATH"
+    $env:LEAN_PATH = $OutDir
+
+    $discovered = @(Get-ChildItem -Path (Join-Path $Root "lean") -Recurse -Filter *.lean |
+        ForEach-Object { $_.FullName.Substring((Join-Path $Root "lean").Length + 1) -replace '\.lean$', '' })
+    if ($discovered.Count -ne $AllModules.Count) {
+        throw "Lean file count drift: disk has $($discovered.Count) files, audit expects $($AllModules.Count)"
+    }
+    foreach ($d in $discovered) {
+        if ($AllModules -notcontains $d) { throw "Unaudited Lean module on disk: lean\$d.lean" }
+    }
+
+    Write-Host "==> 1. Static forbidden-construct scan ($($AllModules.Count) Lean files)" -ForegroundColor Cyan
+    foreach ($mod in $AllModules) {
+        $src = Join-Path $Root "lean\$mod.lean"
+        $stripped = Strip-LeanComments ([System.IO.File]::ReadAllText($src))
+        $lines = $stripped -split "`r?`n"
+        for ($ln = 0; $ln -lt $lines.Length; $ln++) {
+            $m = $ForbiddenRe.Match($lines[$ln])
+            if ($m.Success) {
+                throw "Forbidden construct '$($m.Value)' in lean\$mod.lean:$($ln + 1): $($lines[$ln].Trim())"
+            }
+        }
+    }
+    Write-Host "  [ok] 0 forbidden constructs across $($AllModules.Count)/$($AllModules.Count) files"
+
+    Write-Host "==> 2. Strict zero-warning compilation ($($AllModules.Count) modules)" -ForegroundColor Cyan
+    $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
+    foreach ($mod in $AllModules) {
+        $src = Join-Path $Root "lean\$mod.lean"
+        $olean = Join-Path $OutDir "$mod.olean"
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $out = & $lean -R lean -o $olean $src 2>&1
+        $code = $LASTEXITCODE
+        $sw.Stop()
+        if ($code -ne 0) {
+            throw "Lean compilation failed on lean\$mod.lean:`n$($out -join "`n")"
+        }
+        $nonEmpty = @($out | Where-Object { $_.ToString().Trim().Length -gt 0 })
+        if ($nonEmpty.Count -gt 0) {
+            throw "Warnings/output on lean\$mod.lean:`n$($nonEmpty -join "`n")"
+        }
+        Write-Host ("  [ok] {0,-22} ({1,4} ms)" -f ($mod -replace '\\', '.'), $sw.ElapsedMilliseconds)
+    }
+    $totalSw.Stop()
+
+    Write-Host "==> 3. Single-session kernel axiom audit ($($AuditTheorems.Count) theorems)" -ForegroundColor Cyan
+    $stdinLines = New-Object System.Collections.Generic.List[string]
+    foreach ($mod in $AllModules) {
+        $stdinLines.Add("import " + ($mod -replace '\\', '.'))
+    }
+    foreach ($thm in $AuditTheorems) {
+        $stdinLines.Add("#print axioms $thm")
+    }
+    $auditOut = (($stdinLines -join "`n") + "`n") | & $lean --stdin -R lean 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Kernel axiom audit failed:`n$($auditOut -join "`n")"
+    }
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($line in $auditOut) {
+        $text = $line.ToString()
+        if ($text -match "sorryAx|ofReduceBool|trustCompiler") {
+            throw "Disallowed axiom detected: $text"
+        }
+        if ($text -match "^'([^']+)' does not depend on any axioms$") {
+            [void]$seen.Add($Matches[1])
+        } elseif ($text -match "^'([^']+)' depends on axioms: \[([^\]]+)\]$") {
+            [void]$seen.Add($Matches[1])
+            foreach ($ax in ($Matches[2] -split ",\s*")) {
+                if ($AllowedAxioms -notcontains $ax) {
+                    throw "Non-standard axiom '$ax' in: $text"
+                }
+            }
+        } elseif ($text.Trim().Length -gt 0) {
+            throw "Unexpected axiom audit output: $text"
+        }
+    }
+    foreach ($thm in $AuditTheorems) {
+        if (-not $seen.Contains($thm)) { throw "Missing theorem in axiom audit output: $thm" }
+    }
+    if ($seen.Count -ne $AuditTheorems.Count) {
+        throw "Expected $($AuditTheorems.Count) audited theorems, saw $($seen.Count)"
+    }
+
+    Write-Host ("LEAN FULL AUDIT PASSED: {0}/{0} modules ({1} ms), {2}/{2} theorems ({3} root + {4} theory), 0 warnings, standard axioms only." -f $AllModules.Count, $totalSw.ElapsedMilliseconds, $seen.Count, $RootTheorems.Count, $TheoryTheorems.Count) -ForegroundColor Green
+} finally {
+    Pop-Location
+    $env:PATH = $prevPath
+    $env:LEAN_PATH = $prevLeanPath
+}
