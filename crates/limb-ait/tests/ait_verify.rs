@@ -9,9 +9,53 @@ use limb_ait::{
     a114852_table, census_range, certify_omega_from_census, eval_bb_witness, format_blc_certs,
     prove_blc_divergence, solomonoff_distribution, CensusConfig, BB35_EXPECTED_BITS, BB35_WITNESS,
 };
-use limb_codec::blc;
+use limb_codec::{blc, lid};
+use limb_prove::extended_tables::{extended_plan, extended_tables};
+use limb_prove::fast::Scratch;
+use limb_prove::tables;
+use limb_prove::trap::ProofKind;
 use num_bigint::BigUint;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Instant;
+
+fn run_lean_blc_verify(payload: &str, expected: usize) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates")
+        .parent()
+        .expect("workspace")
+        .to_path_buf();
+    let olean_dir = root.join("target").join("lean");
+    if !olean_dir.join("Audit.olean").exists() {
+        return;
+    }
+    let cnt = expected.to_string();
+    let mut child = Command::new("lean")
+        .env("LEAN_PATH", &olean_dir)
+        .arg("--run")
+        .arg(root.join("lean").join("Audit.lean"))
+        .args(["blc", "-", &cnt])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lean Audit.lean blc");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(payload.as_bytes())
+        .expect("write blc certs");
+    let out = child.wait_with_output().expect("wait lean");
+    assert!(
+        out.status.success(),
+        "BlcVerify.lean rejected batch:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
 
 #[test]
 fn census_4_to_32_zero_open_exact_a114852_and_omega_9_bits() {
@@ -62,10 +106,15 @@ fn census_4_to_32_zero_open_exact_a114852_and_omega_9_bits() {
     let text = report.format_lean_certs();
     assert!(text.contains("T "));
     assert!(text.contains("B 010001101000011010 "));
+    run_lean_blc_verify(&text, report.certs.len());
 
     // Certified Chaitin's Omega proves at least 9 leading binary digits: 0.001000000...
     let omega = certify_omega_from_census(&report);
     assert!(omega.lower_q128 < omega.upper_q128);
+    assert!(
+        omega.div_structural_prefix_q128 <= omega.census_divergent_q128,
+        "divergent structural DP must never exceed exhaustive census divergent mass"
+    );
     assert!(
         omega.certified_digits >= 9,
         "expected >= 9 certified binary digits, got {} ({})",
@@ -116,4 +165,77 @@ fn solomonoff_exact_prior_and_compression() {
         assert!(e.speed_prior_lo_q128 <= e.speed_prior_hi_q128);
         assert!(e.speed_prior_hi_q128 <= e.prior_q128);
     }
+}
+
+#[test]
+fn census_4_to_35_zero_open_and_omega_upper_beats_blam_41bit() {
+    let t0 = Instant::now();
+    let cfg = CensusConfig {
+        emit_certs: false,
+        ..Default::default()
+    };
+    let report = census_range(4, 35, cfg);
+    let elapsed = t0.elapsed();
+
+    assert_eq!(report.total_closed(), 13_177_198);
+    assert_eq!(
+        report.total_open(),
+        0,
+        "4..=35 BLC census must have 0 open terms"
+    );
+
+    let omega = certify_omega_from_census(&report);
+    let lo_dec = omega.lower_decimal(10);
+    let hi_dec = omega.upper_decimal(10);
+    eprintln!(
+        "BLC 4..=35: closed={} normal={} div={} open={} time={:.3}s | omega=[{lo_dec}, {hi_dec}] bits={} | div_census={} div_tot={} div_pre={} div_tail={}",
+        report.total_closed(),
+        report.total_normal(),
+        report.total_divergent(),
+        report.total_open(),
+        elapsed.as_secs_f64(),
+        omega.certified_digits,
+        limb_ait::format_q128_decimal(omega.census_divergent_q128, 10),
+        limb_ait::format_q128_decimal(omega.div_structural_total_lo_q128, 10),
+        limb_ait::format_q128_decimal(omega.div_structural_prefix_q128, 10),
+        limb_ait::format_q128_decimal(omega.div_structural_tail_lo_q128, 10),
+    );
+    assert!(omega.lower_q128 < omega.upper_q128);
+    assert!(
+        omega.div_structural_prefix_q128 <= omega.census_divergent_q128,
+        "divergent structural prefix exceeded census divergent mass at 35 bits"
+    );
+    assert!(
+        omega.div_structural_tail_lo_q128 > 0,
+        "divergent structural tail must be positive"
+    );
+    // Exact Q0.128 comparison: omega_upper(35) < 0.125985 (zero floats!).
+    // 0.125985 = 125985 / 1_000_000 => upper_q128 * 1_000_000 < 125985 * 2^128.
+    let lhs = BigUint::from(omega.upper_q128) * 1_000_000u64;
+    let rhs = BigUint::from(125_985u64) << 128;
+    assert!(
+        lhs < rhs,
+        "expected omega_upper(35) < 0.125985, got {hi_dec}"
+    );
+
+    // Verify LID 11160297 (35-bit Tier-3 extended-table term) emits a valid BlcVerify.lean cert!
+    let mut tree = Vec::new();
+    lid::decode(11_160_297, 0, &mut tree).expect("decode 11160297");
+    let blc_str = blc::format_blc(&tree).expect("format blc 11160297");
+    let ext_plan = extended_plan(4, extended_tables().len());
+    let mut scratch = Scratch::default();
+    let mut proof = scratch
+        .find_nodes(&tree, &ext_plan, false)
+        .expect("11160297 proved by Tier-3 extended tables");
+    if let ProofKind::Table(i) = proof.kind {
+        proof.kind = ProofKind::Table(tables::catalog().len() + i);
+    }
+    let cert = limb_ait::BlcCert {
+        blc: blc_str,
+        rounds: proof.rounds,
+        kind: proof.kind,
+        paths: Vec::new(),
+    };
+    let formatted = format_blc_certs(&[cert]);
+    run_lean_blc_verify(&formatted, 1);
 }

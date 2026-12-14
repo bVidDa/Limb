@@ -6,11 +6,16 @@
 //! for every positive outer rate `r + 1`. Every emitted [`RateCert`] is guaranteed
 //! verifiable by `Limb.Theory.Rates.checkLine`.
 
-use crate::schemes::{decode_term, SchemeTerm};
+use crate::schemes::{contract, decode_term, SchemeTerm};
+use limb_codec::{Node, APP};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use SchemeTerm::{App, Lam, Var};
 
 const MAX_TERM_NODES: usize = 512;
+const MAX_BINDER_RUN: u64 = 256;
+const MAX_BFS_STATES: usize = 64;
+const MAX_REDEXES_PER_TERM: usize = 24;
 
 /// Affine-rate divergence certificate checkable by `lean/Theory/Rates.lean`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,10 +53,12 @@ pub fn format_rate_batch(certs: &[RateCert]) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Cap {
+pub(crate) enum CapPub {
     Z(usize),
     B(usize, usize),
 }
+
+use CapPub as Cap;
 
 impl Cap {
     fn r#box(self) -> Self {
@@ -93,10 +100,28 @@ impl Cap {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Sym {
+pub(crate) enum SymPub {
     Cap(Cap),
     X(usize),
     Y(usize, usize, usize, usize, usize, Cap),
+}
+
+use SymPub as Sym;
+
+pub(crate) fn sym_box_pub(sv: Sym) -> Sym {
+    match sv {
+        Sym::Cap(c) => Sym::Cap(c.r#box()),
+        Sym::X(c) => Sym::X(c + 1),
+        Sym::Y(a, b, add, ta, tb, bl) => Sym::Y(a, b, add + 1, ta, tb, bl.r#box()),
+    }
+}
+
+pub(crate) fn sym_act_pub(sx: Sym, sy: Sym) -> Option<Sym> {
+    sym_act(sx, sy)
+}
+
+pub(crate) fn eval_sym_pub(d: usize, t: &SchemeTerm) -> Option<Sym> {
+    eval_sym(d, t)
 }
 
 fn below_cap(sv: Sym, ka: usize, kb: usize) -> Cap {
@@ -222,10 +247,80 @@ fn head_step(t: &SchemeTerm, path: &mut String) -> Option<SchemeTerm> {
     }
 }
 
-/// Search for an affine-rate divergence certificate for closed natural rank `lid`.
-pub fn find_rate(lid_rank: u64, max_steps: usize) -> Option<RateCert> {
-    let (mut cur, mut pre) = (decode_term(lid_rank)?, Vec::new());
-    for step in 0..=max_steps {
+/// Decode a closed preorder `Node` slice into a [`SchemeTerm`], rejecting binder runs > 256.
+pub(crate) fn nodes_to_term(tree: &[Node]) -> Option<SchemeTerm> {
+    let mut frames: Vec<(u64, u64, Option<SchemeTerm>)> = Vec::new();
+    let mut depth = 0u64;
+    for (i, node) in tree.iter().enumerate() {
+        if node.k > MAX_BINDER_RUN {
+            return None;
+        }
+        depth = depth.checked_add(node.k)?;
+        if node.v == APP {
+            frames.push((depth, node.k, None));
+            continue;
+        }
+        let idx = usize::try_from(depth.checked_sub(node.v)?.checked_sub(1)?).ok()?;
+        let mut cur = Var(idx);
+        let mut binders = node.k;
+        loop {
+            for _ in 0..binders {
+                cur = Lam(Arc::new(cur));
+            }
+            match frames.last_mut() {
+                None => return (i + 1 == tree.len()).then_some(cur),
+                Some((d, k, slot)) => match slot.take() {
+                    None => {
+                        *slot = Some(cur);
+                        depth = *d;
+                        break;
+                    }
+                    Some(f) => {
+                        binders = *k;
+                        frames.pop();
+                        cur = App(Arc::new(f), Arc::new(cur));
+                    }
+                },
+            }
+        }
+    }
+    None
+}
+
+fn collect_redex_paths(t: &SchemeTerm, path: &mut String, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match t {
+        Var(_) => {}
+        Lam(b) => {
+            path.push('0');
+            collect_redex_paths(b, path, out, limit);
+            path.pop();
+        }
+        App(f, a) => {
+            if matches!(f.as_ref(), Lam(_)) {
+                out.push(path.clone());
+            }
+            path.push('0');
+            collect_redex_paths(f, path, out, limit);
+            path.pop();
+            path.push('1');
+            collect_redex_paths(a, path, out, limit);
+            path.pop();
+        }
+    }
+}
+
+fn check_head_chain(
+    lid_rank: u64,
+    start: &SchemeTerm,
+    base_pre: &[String],
+    rem_steps: usize,
+) -> Option<RateCert> {
+    let mut cur = start.clone();
+    let mut pre = base_pre.to_vec();
+    for step in 0..=rem_steps {
         if let Some((lams, extra, p, a, b)) = match_self_rate(&cur) {
             return Some(RateCert {
                 lid: lid_rank,
@@ -237,7 +332,7 @@ pub fn find_rate(lid_rank: u64, max_steps: usize) -> Option<RateCert> {
                 b,
             });
         }
-        if step == max_steps || !cur.fits_budget(MAX_TERM_NODES) {
+        if step == rem_steps || !cur.fits_budget(MAX_TERM_NODES) {
             break;
         }
         let mut path = String::from("r");
@@ -245,6 +340,59 @@ pub fn find_rate(lid_rank: u64, max_steps: usize) -> Option<RateCert> {
         pre.push(path);
     }
     None
+}
+
+fn find_rate_term(lid_rank: u64, root: SchemeTerm, max_steps: usize) -> Option<RateCert> {
+    if let Some(cert) = check_head_chain(lid_rank, &root, &[], max_steps) {
+        return Some(cert);
+    }
+    let bfs_depth = max_steps.min(2);
+    if bfs_depth == 0 || !root.fits_budget(MAX_TERM_NODES) {
+        return None;
+    }
+    let mut visited = HashSet::with_capacity(MAX_BFS_STATES);
+    visited.insert(root.clone());
+    let mut queue: VecDeque<(SchemeTerm, Vec<String>)> = VecDeque::new();
+    queue.push_back((root, Vec::new()));
+    let mut path_buf = String::with_capacity(32);
+    let mut paths = Vec::with_capacity(MAX_REDEXES_PER_TERM);
+    while let Some((cur, pre)) = queue.pop_front() {
+        if pre.len() >= bfs_depth {
+            continue;
+        }
+        paths.clear();
+        path_buf.clear();
+        path_buf.push('r');
+        collect_redex_paths(&cur, &mut path_buf, &mut paths, MAX_REDEXES_PER_TERM);
+        for p in &paths {
+            let Some(next) = contract(&cur, p) else {
+                continue;
+            };
+            if !next.fits_budget(MAX_TERM_NODES) || !visited.insert(next.clone()) {
+                continue;
+            }
+            let mut next_pre = pre.clone();
+            next_pre.push(p.clone());
+            let rem = max_steps.saturating_sub(next_pre.len());
+            if let Some(cert) = check_head_chain(lid_rank, &next, &next_pre, rem) {
+                return Some(cert);
+            }
+            if next_pre.len() < bfs_depth && visited.len() < MAX_BFS_STATES {
+                queue.push_back((next, next_pre));
+            }
+        }
+    }
+    None
+}
+
+/// Search for an affine-rate divergence certificate on a closed preorder `Node` slice (`lid: 0`).
+pub fn find_rate_nodes(tree: &[Node], max_pre: usize) -> Option<RateCert> {
+    find_rate_term(0, nodes_to_term(tree)?, max_pre)
+}
+
+/// Search for an affine-rate divergence certificate for closed natural rank `lid`.
+pub fn find_rate(lid_rank: u64, max_steps: usize) -> Option<RateCert> {
+    find_rate_term(lid_rank, decode_term(lid_rank)?, max_steps)
 }
 
 #[cfg(test)]
@@ -263,6 +411,14 @@ mod tests {
         ] {
             assert_eq!(find_rate(lid, 6).unwrap().format_lean(), exp);
         }
+        // 2-step BFS argument contraction closes 70533621 automatically.
+        let c = find_rate(70_533_621, 6).expect("BFS rate cert for 70533621");
+        assert!(c.pre.iter().any(|p| p.contains('1')));
+        let mut tree = Vec::new();
+        limb_codec::lid::decode(70_533_621, 0, &mut tree).unwrap();
+        let cn = find_rate_nodes(&tree, 6).expect("find_rate_nodes");
+        assert_eq!(cn.lid, 0);
+        assert_eq!(cn.pre, c.pre);
         for n in [0u64, 1, 2, 13, 17, 21_185, 951_705, 187_976_169] {
             assert!(find_rate(n, 6).is_none(), "must not prove LID {n}");
         }

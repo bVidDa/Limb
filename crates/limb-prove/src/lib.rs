@@ -7,6 +7,7 @@
 //! is independently checkable by `lean/{Verify,Links,Routes,Theory/Schemes,Theory/Memory}.lean`.
 
 pub mod cert;
+pub mod demand_pos;
 pub mod extended_tables;
 pub mod fast;
 pub mod meet;
@@ -18,12 +19,17 @@ pub mod rigid;
 pub mod routes;
 pub mod schemes;
 pub mod signs;
+pub mod synth_safe;
 pub mod tables;
 pub mod trap;
+pub mod unitaries;
 
 pub use cert::{
     format_destination, format_link, format_one_way_link, format_route_batch, format_route_cert,
     CertBatch, DivergenceCert, NormalCert,
+};
+pub use demand_pos::{
+    demand_eval_nodes, prove_normal_demand, prove_normal_demand_nodes, DemandStatus,
 };
 pub use extended_tables::{
     extended_fast_catalog, extended_plan, extended_tables, format_lean_certs, EXTENDED_TABLES,
@@ -32,10 +38,11 @@ pub use fast::{fast_catalog, FastTable, Plan, Scratch, TableProof, TermOp};
 pub use meet::{follow, Groups, Link};
 pub use memory::{DivergenceMemory, MemoryEntry};
 pub use patterns::{
-    find_pattern, format_pattern_batch, solve_pattern, Generalize, PatternCert, PatternKind,
+    find_pattern, find_pattern_nodes, format_pattern_batch, solve_pattern, Generalize, PatternCert,
+    PatternKind,
 };
 pub use queue::{first_redex_path, pack_signs, ChunkResult, Outcome, Queue, QueueConfig};
-pub use rates::{find_rate, format_rate_batch, RateCert};
+pub use rates::{find_rate, find_rate_nodes, format_rate_batch, RateCert};
 pub use rigid::{rigid_destination, Destination};
 pub use routes::{
     find_fast_chain, search_route, RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome,
@@ -45,5 +52,11 @@ pub use schemes::{
     SchemeMode, SchemePhase,
 };
 pub use signs::{SignState, TriSigns};
+pub use synth_safe::{
+    format_inter_batch, format_synth_safe_batch, synth_safe, synth_safe_nodes, InterCert, SynthCert,
+};
 pub use tables::{expand_table, is_safe, RuleRow, Table, CURATED_TABLES, DEFAULT_TABLE_ORDER};
 pub use trap::{prove_divergence, prove_rigid_divergence, ProofKind};
+pub use unitaries::{
+    find_unitary, find_unitary_nodes, format_unitary_batch, UnitaryCert, UnitaryKind,
+};
