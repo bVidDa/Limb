@@ -13,6 +13,10 @@ param(
     [int]$PatternsExpected = 0,
     [string]$RatesFile = "",
     [int]$RatesExpected = 0,
+    [string]$IntersectionsFile = "",
+    [int]$IntersectionsExpected = 0,
+    [string]$UnitariesFile = "",
+    [int]$UnitariesExpected = 0,
     [string]$BlcFile = "",
     [int]$BlcExpected = 0,
     [switch]$Theory
@@ -35,12 +39,14 @@ $Modules = @(
     "Recurrence",
     "Height",
     "Routes",
-    "BlcVerify",
     "Theory\Common",
     "Theory\Schemes",
     "Theory\Memory",
     "Theory\Patterns",
     "Theory\Rates",
+    "Theory\Intersections",
+    "Theory\Unitaries",
+    "BlcVerify",
     "Audit"
 )
 
@@ -101,6 +107,16 @@ try {
         Write-Host "==> Verifying rates file: $RatesFile" -ForegroundColor Cyan
         & "$OutDir\limb_verify.exe" rates $RatesFile $RatesExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean rates verification failed" }
+    }
+    if ($IntersectionsFile) {
+        Write-Host "==> Verifying intersections file: $IntersectionsFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" intersections $IntersectionsFile $IntersectionsExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean intersections verification failed" }
+    }
+    if ($UnitariesFile) {
+        Write-Host "==> Verifying unitaries file: $UnitariesFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" unitaries $UnitariesFile $UnitariesExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean unitaries verification failed" }
     }
     if ($BlcFile) {
         Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan

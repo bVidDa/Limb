@@ -14,7 +14,7 @@ use crate::routes::{RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
 use crate::schemes::{self, SchemeCert, SchemeMode};
 use crate::tables::{self, format_lean_table, DEFAULT_TABLE_ORDER};
 use crate::trap::ProofKind;
-use limb_codec::{blc, edges, lid, Limits, Node, Rank, Status};
+use limb_codec::{blc, edges, Limits, Node, Status};
 use limb_eval::grammar::{Budget, Normal as CompactNormal, Symbol};
 use limb_eval::Engine;
 use num_bigint::BigUint;
@@ -434,21 +434,16 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         }
     }
 
-    // Stage 5: Affine-rate wrappers and hash-consed DAG pattern recurrences.
-    // COORDINATOR HOOK: wire rates::find_rate_nodes & patterns::find_pattern_nodes after r1-w2 merge
-    if let Some(Rank::Small(lid_u64)) = lid::encode(tree, 0) {
-        if let Some(mut cert) = rates::find_rate(lid_u64, if opts.deep { 12 } else { 6 }) {
-            cert.lid = 0;
-            return TreeProof::Divergent {
-                cert: TreeCert::Rate(cert),
-            };
-        }
-        if let Some(mut cert) = patterns::find_pattern(lid_u64, opts.deep) {
-            cert.lid = 0;
-            return TreeProof::Divergent {
-                cert: TreeCert::Pattern(cert),
-            };
-        }
+    // Stage 5: Affine-rate wrappers and hash-consed DAG pattern recurrences directly on &[Node].
+    if let Some(cert) = rates::find_rate_nodes(tree, if opts.deep { 12 } else { 6 }) {
+        return TreeProof::Divergent {
+            cert: TreeCert::Rate(cert),
+        };
+    }
+    if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
+        return TreeProof::Divergent {
+            cert: TreeCert::Pattern(cert),
+        };
     }
 
     // Stage 6: Tier-3 extended 2,000 tables (+ fresh RouteArena on `--deep`).

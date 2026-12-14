@@ -6,6 +6,8 @@ import Theory.Schemes
 import Theory.Memory
 import Theory.Patterns
 import Theory.Rates
+import Theory.Intersections
+import Theory.Unitaries
 
 def main (args : List String) : IO Unit :=
   match args with
@@ -35,4 +37,16 @@ def main (args : List String) : IO Unit :=
     Limb.Theory.Rates.audit (← Limb.Verify.openStream path) expected
   | "rates" :: _ =>
     throw (IO.userError "Usage: limb_verify rates <file|-> <expected>")
+  | "intersections" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.Intersections.audit (← Limb.Verify.openStream path) expected
+  | "intersections" :: _ =>
+    throw (IO.userError "Usage: limb_verify intersections <file|-> <expected>")
+  | "unitaries" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.Unitaries.audit (← Limb.Verify.openStream path) expected
+  | "unitaries" :: _ =>
+    throw (IO.userError "Usage: limb_verify unitaries <file|-> <expected>")
   | _ => verifyMain args

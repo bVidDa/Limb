@@ -27,7 +27,9 @@ $TheoryModules = @(
     "Schemes",
     "Memory",
     "Patterns",
-    "Rates"
+    "Rates",
+    "Intersections",
+    "Unitaries"
 )
 
 $AuditTheorems = @(
@@ -95,7 +97,12 @@ $AuditTheorems = @(
     "Limb.Theory.Patterns.verified",
     "Limb.Theory.Patterns.checkLine",
     "Limb.Theory.Rates.verified",
-    "Limb.Theory.Rates.checkLine"
+    "Limb.Theory.Rates.checkLine",
+    "Limb.Theory.Intersections.verified",
+    "Limb.Theory.Intersections.checkLine",
+    "Limb.Theory.Unitaries.verifiedN",
+    "Limb.Theory.Unitaries.verifiedU",
+    "Limb.Theory.Unitaries.checkLine"
 )
 
 $AllowedAxioms = @("propext", "Classical.choice", "Quot.sound")
