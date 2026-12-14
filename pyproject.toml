@@ -4,9 +4,15 @@ build-backend = "maturin"
 
 [project]
 name = "limb"
-version = "0.1.0"
-description = "Exact bijective lambda-calculus engine, strong beta evaluators, and arithmetic compiler"
+version = "0.5.1"
+description = "Exact bijective lambda-calculus engine, strong beta evaluators, AIT engine, and Lean 4 verifier"
 requires-python = ">=3.11"
+
+[tool.maturin]
+manifest-path = "crates/limb-py/Cargo.toml"
+python-source = "python"
+module-name = "limb._native"
+features = ["pyo3/extension-module"]
 
 [tool.pytest.ini_options]
 pythonpath = ["python"]

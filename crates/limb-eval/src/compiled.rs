@@ -38,7 +38,7 @@ pub fn normalize(
     limits: Limits,
 ) -> Option<ResultRow> {
     let jump = if limits.context == 0 {
-        compiler.jump(n, limits.steps as usize)
+        compiler.jump(n, usize::try_from(limits.steps).unwrap_or(usize::MAX))
     } else {
         None
     };
@@ -55,7 +55,11 @@ pub fn interval(
     if limits.context != 0 {
         return batch::interval(start, len, limits);
     }
-    let jumps = compiler.project(start, len, limits.steps as usize)?;
+    let jumps = compiler.project(
+        start,
+        len,
+        usize::try_from(limits.steps).unwrap_or(usize::MAX),
+    )?;
     #[cfg(not(target_arch = "wasm32"))]
     {
         jumps

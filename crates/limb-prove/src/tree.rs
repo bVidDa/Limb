@@ -12,7 +12,8 @@ use crate::patterns::{self, PatternCert, PatternKind};
 use crate::rates::{self, RateCert};
 use crate::routes::{RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
 use crate::schemes::{self, SchemeCert, SchemeMode};
-use crate::tables::{self, format_lean_table, DEFAULT_TABLE_ORDER};
+use crate::synth_safe::{self, SynthCert};
+use crate::tables::{self, format_lean_table, Table, DEFAULT_TABLE_ORDER};
 use crate::trap::ProofKind;
 use limb_codec::{blc, edges, Limits, Node, Status};
 use limb_eval::grammar::{Budget, Normal as CompactNormal, Symbol};
@@ -74,6 +75,10 @@ pub enum TreeCert {
     Pattern(PatternCert),
     Rate(RateCert),
     Scheme(SchemeCert),
+    SynthTable {
+        table: Table,
+        paths: Vec<String>,
+    },
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -128,6 +133,7 @@ impl TreeCert {
             Self::Rate(_) => "rate",
             Self::Scheme(s) if s.mode == SchemeMode::H => "scheme(H)",
             Self::Scheme(_) => "scheme(R)",
+            Self::SynthTable { .. } => "table(synth)",
         }
     }
 
@@ -223,6 +229,11 @@ impl TreeCert {
                         ph.next
                     ));
                 }
+                out
+            }
+            Self::SynthTable { table, paths } => {
+                let mut out = format!("{}\nB {blc_bits} 0 0", format_lean_table(table));
+                append_paths(&mut out, paths);
                 out
             }
         }
@@ -476,12 +487,19 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         }
     }
 
-    // Stage 7: Parametric divergence schemes (single- and multi-phase on `--deep`).
+    // Stage 7: Parametric divergence schemes (single- and multi-phase on `--deep`) + CDCL SAT safe tables.
     let (limit, cap) = if opts.deep { (128, 4096) } else { (64, 2048) };
     if let Some(cert) = schemes::find_scheme_nodes(tree, limit, cap, opts.deep) {
         return TreeProof::Divergent {
             cert: TreeCert::Scheme(cert),
         };
+    }
+    if opts.deep {
+        if let Some(SynthCert::Safe { paths, table, .. }) = synth_safe::synth_safe_nodes(tree, 2) {
+            return TreeProof::Divergent {
+                cert: TreeCert::SynthTable { table, paths },
+            };
+        }
     }
 
     // Stage 8: Full compact tree grammar normalization.

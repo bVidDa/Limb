@@ -57,8 +57,8 @@ def assert_no_floats(tc: unittest.TestCase, obj: object, path: str = "root") -> 
 @unittest.skipIf(native is None, "native extension not built (run scripts/build_py.py)")
 class NativeV05Tests(unittest.TestCase):
     def test_version_symbol_count_and_reexports(self) -> None:
-        self.assertEqual(limb.__version__, "0.5.0")
-        self.assertEqual(native.__version__, "0.5.0")
+        self.assertEqual(limb.__version__, "0.5.1")
+        self.assertEqual(native.__version__, "0.5.1")
         exported = {
             name
             for name in dir(native)
@@ -66,7 +66,7 @@ class NativeV05Tests(unittest.TestCase):
         }
         self.assertEqual(len(exported), 68)
         self.assertTrue(EXPECTED_V05_SYMBOLS.issubset(exported))
-        for name in EXPECTED_V05_SYMBOLS - {"__version__"}:
+        for name in exported - {"__version__"}:
             self.assertIs(getattr(limb, name), getattr(native, name))
 
     def test_lambda_parsers_formatters_boxchar_and_metrics(self) -> None:

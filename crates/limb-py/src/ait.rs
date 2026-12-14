@@ -83,7 +83,7 @@ fn ait_census(
         rows.push(d);
     }
     out.set_item("rows", rows)?;
-    out.set_item("cert_count", report.certs.len())?;
+    out.set_item("cert_count", report.certs.len() + report.extra_certs.len())?;
     let certs_text = emit_certs.then(|| report.format_lean_certs());
     out.set_item("certs_text", certs_text)?;
     Ok(out.unbind())
@@ -175,7 +175,12 @@ fn ait_solomonoff(
     nodes: u64,
     parallel: bool,
 ) -> PyResult<Py<PyDict>> {
-    check_max_bits(max_bits)?;
+    if !(4..=limb_ait::solomonoff::MAX_SOLOMONOFF_BITS).contains(&max_bits) {
+        return Err(PyValueError::new_err(format!(
+            "max_bits must be in 4..={} for solomonoff (got {max_bits})",
+            limb_ait::solomonoff::MAX_SOLOMONOFF_BITS
+        )));
+    }
     let cfg = make_cfg(steps, nodes, false, parallel);
     let report = py.allow_threads(|| solomonoff_distribution(max_bits, top_k, cfg));
 

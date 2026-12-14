@@ -160,6 +160,9 @@ fn merge_maps(dst: &mut HashMap<NfKey, Acc>, src: HashMap<NfKey, Acc>) {
     }
 }
 
+/// Maximum BLC bit length supported by exact `Q0.128` Solomonoff weighting (`1u128 << (128 - L)`).
+pub const MAX_SOLOMONOFF_BITS: usize = 127;
+
 /// Compute exact bounded Solomonoff prior `m(x)`, Kolmogorov complexity `K(x)`, and Levin
 /// speed prior `S(x)` over all closed BLC programs of length `4..=max_bits`.
 /// If `top_k > 0`, returns only the top `top_k` normal forms ranked by `m(x)` (descending).
@@ -168,7 +171,7 @@ pub fn solomonoff_distribution(
     top_k: usize,
     cfg: CensusConfig,
 ) -> SolomonoffReport {
-    if !(4..=MAX_BLC_BITS).contains(&max_bits) {
+    if !(4..=MAX_SOLOMONOFF_BITS.min(MAX_BLC_BITS)).contains(&max_bits) {
         return SolomonoffReport {
             max_bits,
             total_programs: 0,
@@ -295,5 +298,12 @@ mod tests {
         assert!(rep.entries[0].speed_prior_hi_q128 <= rep.entries[0].prior_q128);
         // First BLC compression occurs at 21 bits (22-bit normal form produced by 21-bit program).
         assert!(rep.compressed_count >= 1);
+    }
+
+    #[test]
+    fn rejects_bits_above_127_without_shift_panic() {
+        let rep = solomonoff_distribution(128, 10, CensusConfig::default());
+        assert_eq!(rep.total_programs, 0);
+        assert!(rep.entries.is_empty());
     }
 }

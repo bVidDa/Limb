@@ -676,7 +676,10 @@ fn cdiff(seq: &[i128], ord: usize) -> Option<i128> {
     }
     let mut cur = seq.to_vec();
     for _ in 0..ord {
-        cur = cur.windows(2).map(|w| w[1] - w[0]).collect();
+        cur = cur
+            .windows(2)
+            .map(|w| w[1].checked_sub(w[0]))
+            .collect::<Option<Vec<_>>>()?;
     }
     let f = *cur.first()?;
     cur.iter().all(|&v| v == f).then_some(f)

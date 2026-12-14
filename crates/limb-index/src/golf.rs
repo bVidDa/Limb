@@ -329,9 +329,17 @@ fn splice_site(
     Some((out, rel_paths))
 }
 
-fn expand_blc_let_step(tree: &[Node]) -> Option<(Vec<Node>, String)> {
+fn score_tree_metric(tree: &[Node], metric: Metric) -> Option<BigUint> {
+    match metric {
+        Metric::Blc => Some(BigUint::from(blc_bit_len(tree))),
+        Metric::Nodes => Some(BigUint::from(ast_nodes(tree))),
+        Metric::Lid => lid::encode(tree, 0).map(|r| r.to_biguint()),
+    }
+}
+
+fn expand_let_step(tree: &[Node], metric: Metric) -> Option<(Vec<Node>, String)> {
     let (depth, end) = tree_meta_at(tree, 0)?;
-    let (mut best_bits, mut best) = (blc_bit_len(tree), None);
+    let (mut best_score, mut best) = (score_tree_metric(tree, metric)?, None);
     for (j, s) in collect_sites(tree, &end, 3, 64) {
         let d = depth[j] + s;
         let mut groups: HashMap<Vec<Node>, Vec<(usize, u64)>> = HashMap::new();
@@ -362,13 +370,15 @@ fn expand_blc_let_step(tree: &[Node]) -> Option<(Vec<Node>, String)> {
                 continue;
             }
             if let Some((cand, _)) = splice_site(tree, &end, j, s, d, &repls, &sub) {
-                let bits = blc_bit_len(&cand);
+                let Some(score) = score_tree_metric(&cand, metric) else {
+                    continue;
+                };
                 let mut check = Vec::new();
-                if bits < best_bits
+                if score < best_score
                     && edges::contract(&cand, 0, j, &mut check).is_some()
                     && check == tree
                 {
-                    best_bits = bits;
+                    best_score = score;
                     best = Some((cand, redex_path(tree, j)));
                 }
             }
@@ -377,12 +387,14 @@ fn expand_blc_let_step(tree: &[Node]) -> Option<(Vec<Node>, String)> {
     best
 }
 
-/// Iteratively hoist repeated closed/open subterms via pure-β `let`-sharing (`(λx. M) S`).
-/// Returns `(expanded_tree, compressed_beta_path_to_input)` if BLC bit length decreased.
-pub fn expand_blc_let(tree: &[Node], max_rounds: usize) -> Option<(Vec<Node>, String)> {
+fn expand_let_metric(
+    tree: &[Node],
+    max_rounds: usize,
+    metric: Metric,
+) -> Option<(Vec<Node>, String)> {
     let (mut cur, mut rev_path, mut improved) = (tree.to_vec(), "-".to_owned(), false);
     for _ in 0..max_rounds {
-        let Some((next, step)) = expand_blc_let_step(&cur) else {
+        let Some((next, step)) = expand_let_step(&cur, metric) else {
             break;
         };
         rev_path = step_join(if step.is_empty() { "r" } else { &step }, &rev_path);
@@ -390,6 +402,12 @@ pub fn expand_blc_let(tree: &[Node], max_rounds: usize) -> Option<(Vec<Node>, St
         improved = true;
     }
     improved.then_some((cur, rev_path))
+}
+
+/// Iteratively hoist repeated closed/open subterms via pure-β `let`-sharing (`(λx. M) S`).
+/// Returns `(expanded_tree, compressed_beta_path_to_input)` if BLC bit length decreased.
+pub fn expand_blc_let(tree: &[Node], max_rounds: usize) -> Option<(Vec<Node>, String)> {
+    expand_let_metric(tree, max_rounds, Metric::Blc)
 }
 
 struct AuState<'a> {
@@ -481,10 +499,9 @@ fn replay_steps(start: &[Node], steps: &[&str]) -> Option<Vec<Node>> {
     Some(cur)
 }
 
-/// Pure-β 1-hole anti-unification sharing (`(λf. ... (f a) ... (f b) ...) (λh. G[h])`).
-pub fn expand_au(tree: &[Node]) -> Option<(Vec<Node>, String)> {
+fn expand_au_metric(tree: &[Node], metric: Metric) -> Option<(Vec<Node>, String)> {
     let (depth, end) = tree_meta_at(tree, 0)?;
-    let (mut best_bits, mut best) = (blc_bit_len(tree), None);
+    let (mut best_score, mut best) = (score_tree_metric(tree, metric)?, None);
     for (j, s) in collect_sites(tree, &end, 6, 32) {
         let d = depth[j] + s;
         let cands: Vec<(usize, Vec<Node>)> = ((j + 1)..end[j])
@@ -521,19 +538,26 @@ pub fn expand_au(tree: &[Node]) -> Option<(Vec<Node>, String)> {
                 else {
                     continue;
                 };
-                let bits = blc_bit_len(&cand);
+                let Some(score) = score_tree_metric(&cand, metric) else {
+                    continue;
+                };
                 let q_j = redex_path(tree, j);
                 let (p1, p2) = (join_bit_path(&q_j, &rels[0]), join_bit_path(&q_j, &rels[1]));
-                if bits < best_bits
+                if score < best_score
                     && replay_steps(&cand, &[&q_j, &p1, &p2]).as_deref() == Some(tree)
                 {
-                    best_bits = bits;
+                    best_score = score;
                     best = Some((cand, format!("{q_j},{p1},{p2}")));
                 }
             }
         }
     }
     best
+}
+
+/// Pure-β 1-hole anti-unification sharing (`(λf. ... (f a) ... (f b) ...) (λh. G[h])`).
+pub fn expand_au(tree: &[Node]) -> Option<(Vec<Node>, String)> {
+    expand_au_metric(tree, Metric::Blc)
 }
 
 struct Searcher<'a> {
@@ -701,19 +725,19 @@ pub fn golf_tree(tree: &[Node], config: &GolfConfig) -> Option<GolfResult> {
     }
     for (atree, apath) in &anchors {
         if config.let_rounds > 0 {
-            if let Some((exp, rev)) = expand_blc_let(atree, config.let_rounds) {
+            if let Some((exp, rev)) = expand_let_metric(atree, config.let_rounds, config.metric) {
                 s.consider(exp, apath, &rev, "let-sharing");
             }
         }
         if config.enable_au {
-            if let Some((exp, rev)) = expand_au(atree) {
+            if let Some((exp, rev)) = expand_au_metric(atree, config.metric) {
                 s.consider(exp, apath, &rev, "anti-unify");
             }
         }
     }
     if config.enable_au && s.path_best != "-" {
         let (ct, ci, cr) = (s.tree.clone(), s.path_in.clone(), s.path_best.clone());
-        if let Some((exp, extra)) = expand_au(&ct) {
+        if let Some((exp, extra)) = expand_au_metric(&ct, config.metric) {
             s.consider(exp, &ci, &format!("{extra},{cr}"), "let+anti-unify");
         }
     }

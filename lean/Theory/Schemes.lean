@@ -342,13 +342,20 @@ def checkLine (line : String) :
 #guard (checkLine "H 0 - r r v0 lv0 - r v0").isNone
 
 def audit (stream : IO.FS.Stream) (expected : Nat) : IO Unit := do
+  let mut seen : Std.HashMap Nat Unit := {}
   let mut count := 0
   repeat
     let line ← stream.getLine
     if line.isEmpty then break
+    if line.trimAscii.isEmpty then continue
     count := count + 1
-    unless count ≤ expected && (checkLine line).isSome do
-      throw (IO.userError s!"Scheme rejected at line {count}")
+    let some ⟨lid, _⟩ := checkLine line
+      | throw (IO.userError s!"Scheme rejected at line {count}")
+    if seen.contains lid then
+      throw (IO.userError s!"Duplicate scheme LID {lid} at line {count}")
+    unless count ≤ expected do
+      throw (IO.userError s!"Scheme count exceeded {expected} at line {count}")
+    seen := seen.insert lid ()
   unless count == expected do
     throw (IO.userError s!"Expected {expected} schemes, read {count}")
   IO.println s!"Verified {count} divergence schemes"

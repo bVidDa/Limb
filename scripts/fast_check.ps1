@@ -23,6 +23,10 @@ try {
     Write-Host "==> 3. cargo clippy --workspace --all-targets -- -D warnings" -ForegroundColor Cyan
     cargo clippy --workspace --all-targets -- -D warnings
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (Test-Path "$Root\crates\limb-py\Cargo.toml") {
+        cargo clippy --manifest-path "$Root\crates\limb-py\Cargo.toml" --all-targets -- -D warnings
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 
     Write-Host "==> 4. wasm32-unknown-unknown portability check (6 pure core crates)" -ForegroundColor Cyan
     cargo check -p limb-codec -p limb-arith -p limb-eval -p limb-prove -p limb-index -p limb-ait --lib --target wasm32-unknown-unknown

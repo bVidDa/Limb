@@ -155,10 +155,13 @@ pub fn project_into_buf<T: Copy + TryFrom<u64>>(
             continue;
         };
         let step = usize::try_from(b).unwrap_or(usize::MAX);
-        let mut y = c.saturating_add(e.saturating_mul(q));
+        let mut y = u128::from(c) + u128::from(e) * u128::from(q);
         while i < len {
-            targets[i] = T::try_from(y).unwrap_or(none);
-            y = y.saturating_add(e);
+            targets[i] = u64::try_from(y)
+                .ok()
+                .and_then(|v| T::try_from(v).ok())
+                .unwrap_or(none);
+            y += u128::from(e);
             i = i.saturating_add(step);
         }
     }
@@ -183,14 +186,14 @@ pub fn project_with_rules_into_buf<T: Copy + TryFrom<u64>>(
             continue;
         };
         let step = usize::try_from(b).unwrap_or(usize::MAX);
-        let mut y = c.saturating_add(e.saturating_mul(q));
+        let mut y = u128::from(c) + u128::from(e) * u128::from(q);
         let tag = idx as u16;
         while i < len {
-            if let Ok(val) = T::try_from(y) {
+            if let Some(val) = u64::try_from(y).ok().and_then(|v| T::try_from(v).ok()) {
                 targets[i] = val;
                 rule_ids[i] = tag;
             }
-            y = y.saturating_add(e);
+            y += u128::from(e);
             i = i.saturating_add(step);
         }
     }
@@ -332,6 +335,22 @@ mod tests {
             }
             if let Some(y) = repeat(&BigUint::from(n), &mut tree) {
                 assert_eq!(structural, Some(y), "repeat at {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn project_does_not_saturate_on_u64_overflow() {
+        let mut targets = Vec::new();
+        let mut rule_ids = Vec::new();
+        project_with_rules_into_buf(u64::MAX - 1024, 1024, u64::MAX, &mut targets, &mut rule_ids);
+        for (&t, &r) in targets.iter().zip(rule_ids.iter()) {
+            if r != u16::MAX {
+                assert_ne!(
+                    t,
+                    u64::MAX,
+                    "overflowing rule must not write sentinel u64::MAX"
+                );
             }
         }
     }

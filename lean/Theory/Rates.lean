@@ -334,12 +334,20 @@ def checkLine (line : String) : Option {n : Nat // ∃ t, readLid n = some t ∧
 #guard (checkLine "A 0 - 0 0 0 1 0").isNone
 #guard (checkLine "A 21185 r 0 0 0 1 0").isNone
 def audit (stream : IO.FS.Stream) (expected : Nat) : IO Unit := do
+  let mut seen : Std.HashMap Nat Unit := {}
   let mut count := 0
   repeat
     let line ← stream.getLine
     if line.isEmpty then break
+    if line.trimAscii.isEmpty then continue
     count := count + 1
-    unless count ≤ expected && (checkLine line).isSome do throw (IO.userError s!"Rate rejected at line {count}")
+    let some ⟨lid, _⟩ := checkLine line
+      | throw (IO.userError s!"Rate rejected at line {count}")
+    if seen.contains lid then
+      throw (IO.userError s!"Duplicate rate LID {lid} at line {count}")
+    unless count ≤ expected do
+      throw (IO.userError s!"Rate count exceeded {expected} at line {count}")
+    seen := seen.insert lid ()
   unless count == expected do throw (IO.userError s!"Expected {expected} rates, read {count}")
   IO.println s!"Verified {count} affine-rate divergences"
 end Limb.Theory.Rates

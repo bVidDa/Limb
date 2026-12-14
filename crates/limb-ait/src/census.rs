@@ -19,6 +19,7 @@ use limb_prove::rates::find_rate_nodes;
 use limb_prove::routes::{RouteArena, RouteMode, RouteOutcome};
 use limb_prove::tables::{self, format_lean_table};
 use limb_prove::trap::ProofKind;
+use limb_prove::tree::TreeCert;
 use limb_prove::unitaries::find_unitary_nodes;
 use num_bigint::BigUint;
 #[cfg(not(target_arch = "wasm32"))]
@@ -166,6 +167,7 @@ impl CensusRow {
 pub struct CensusReport {
     pub rows: Vec<CensusRow>,
     pub certs: Vec<BlcCert>,
+    pub extra_certs: Vec<String>,
 }
 
 impl CensusReport {
@@ -185,7 +187,17 @@ impl CensusReport {
         self.rows.iter().map(|r| r.beta_steps).sum()
     }
     pub fn format_lean_certs(&self) -> String {
-        format_blc_certs(&self.certs)
+        let mut out = format_blc_certs(&self.certs);
+        if !self.extra_certs.is_empty() {
+            let mut extra = self.extra_certs.clone();
+            extra.sort();
+            extra.dedup();
+            for line in extra {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        out
     }
 }
 
@@ -262,6 +274,7 @@ enum PhaseBOutcome {
     Divergent {
         kind: DivTag,
         cert: Option<BlcCert>,
+        extra_cert: Option<String>,
     },
     Open,
 }
@@ -341,9 +354,17 @@ fn resolve_survivor(
                     c.paths,
                     cfg.emit_certs,
                 ),
-                RouteOutcome::Route(_) => PhaseBOutcome::Divergent {
+                RouteOutcome::Route(rc) => PhaseBOutcome::Divergent {
                     kind: DivTag::Route,
                     cert: None,
+                    extra_cert: cfg
+                        .emit_certs
+                        .then(|| {
+                            blc::format_blc(tree)
+                                .map(|b| TreeCert::Route(rc).format_blc(&b))
+                                .unwrap_or_default()
+                        })
+                        .filter(|s| !s.is_empty()),
                 },
             };
         }
@@ -351,10 +372,18 @@ fn resolve_survivor(
             (RouteMode::HeadLinear, 256, 512),
             (RouteMode::LightLinear, 256, 512),
         ] {
-            if arena.find(0, root, mode, limit, cap, &[]).is_some() {
+            if let Some(RouteOutcome::Route(rc)) = arena.find(0, root, mode, limit, cap, &[]) {
                 return PhaseBOutcome::Divergent {
                     kind: DivTag::Route,
                     cert: None,
+                    extra_cert: cfg
+                        .emit_certs
+                        .then(|| {
+                            blc::format_blc(tree)
+                                .map(|b| TreeCert::Route(rc).format_blc(&b))
+                                .unwrap_or_default()
+                        })
+                        .filter(|s| !s.is_empty()),
                 };
             }
         }
@@ -381,20 +410,54 @@ fn resolve_survivor(
                     c.paths,
                     cfg.emit_certs,
                 ),
-                RouteOutcome::Route(_) => PhaseBOutcome::Divergent {
+                RouteOutcome::Route(rc) => PhaseBOutcome::Divergent {
                     kind: DivTag::Route,
                     cert: None,
+                    extra_cert: cfg
+                        .emit_certs
+                        .then(|| {
+                            blc::format_blc(tree)
+                                .map(|b| TreeCert::Route(rc).format_blc(&b))
+                                .unwrap_or_default()
+                        })
+                        .filter(|s| !s.is_empty()),
                 },
             };
         }
     }
-    if find_rate_nodes(tree, 6).is_some()
-        || find_unitary_nodes(tree, 6).is_some()
-        || find_pattern_nodes(tree, false).is_some()
-    {
+    if let Some(rc) = find_rate_nodes(tree, 6) {
         return PhaseBOutcome::Divergent {
             kind: DivTag::Route,
             cert: None,
+            extra_cert: cfg
+                .emit_certs
+                .then(|| {
+                    blc::format_blc(tree)
+                        .map(|b| TreeCert::Rate(rc).format_blc(&b))
+                        .unwrap_or_default()
+                })
+                .filter(|s| !s.is_empty()),
+        };
+    }
+    if let Some(pc) = find_pattern_nodes(tree, false) {
+        return PhaseBOutcome::Divergent {
+            kind: DivTag::Route,
+            cert: None,
+            extra_cert: cfg
+                .emit_certs
+                .then(|| {
+                    blc::format_blc(tree)
+                        .map(|b| TreeCert::Pattern(pc).format_blc(&b))
+                        .unwrap_or_default()
+                })
+                .filter(|s| !s.is_empty()),
+        };
+    }
+    if find_unitary_nodes(tree, 6).is_some() {
+        return PhaseBOutcome::Divergent {
+            kind: DivTag::Route,
+            cert: None,
+            extra_cert: None,
         };
     }
 
@@ -427,7 +490,11 @@ fn make_div_outcome(
         kind: proof.kind,
         paths,
     });
-    PhaseBOutcome::Divergent { kind, cert }
+    PhaseBOutcome::Divergent {
+        kind,
+        cert,
+        extra_cert: None,
+    }
 }
 
 /// Run an exhaustive two-phase BLC census over exact bit-lengths `min_bits..=max_bits`.
@@ -439,10 +506,11 @@ pub fn census_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Cens
     let plan = Plan::catalog_default(cfg.dev_rounds, cfg.table_width);
     let ext_plan = extended_plan(4, extended_tables().len());
     for bits in min_bits..=max_bits {
-        let (row, certs) = census_bits(bits, &cfg, &plan, &ext_plan);
+        let (row, certs, extra) = census_bits(bits, &cfg, &plan, &ext_plan);
         report.rows.push(row);
         if cfg.emit_certs {
             report.certs.extend(certs);
+            report.extra_certs.extend(extra);
         }
     }
     if cfg.emit_certs {
@@ -452,6 +520,8 @@ pub fn census_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Cens
                 .cmp(&b.blc.len())
                 .then_with(|| a.blc.cmp(&b.blc))
         });
+        report.extra_certs.sort();
+        report.extra_certs.dedup();
     }
     report
 }
@@ -461,9 +531,9 @@ fn census_bits(
     cfg: &CensusConfig,
     plan: &Plan<'_>,
     ext_plan: &Plan<'_>,
-) -> (CensusRow, Vec<BlcCert>) {
+) -> (CensusRow, Vec<BlcCert>, Vec<String>) {
     if bits < 4 {
-        return (CensusRow::empty(bits), Vec::new());
+        return (CensusRow::empty(bits), Vec::new(), Vec::new());
     }
     let tasks = if cfg.parallel {
         split_prefixes(bits, cfg.target_tasks)
@@ -471,7 +541,7 @@ fn census_bits(
         split_prefixes(bits, 1)
     };
     if tasks.is_empty() {
-        return (CensusRow::empty(bits), Vec::new());
+        return (CensusRow::empty(bits), Vec::new(), Vec::new());
     }
 
     let run_chunk = |state: &crate::enum_blc::PrefixState| -> PhaseAChunk {
@@ -540,7 +610,7 @@ fn census_bits(
     }
 
     if survivors.is_empty() {
-        return (row, Vec::new());
+        return (row, Vec::new(), Vec::new());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -568,6 +638,7 @@ fn census_bits(
     };
 
     let mut certs = Vec::new();
+    let mut extra_certs = Vec::new();
     for outcome in outcomes {
         match outcome {
             PhaseBOutcome::Normal {
@@ -585,7 +656,11 @@ fn census_bits(
                     row.max_nf_symbol = symbol;
                 }
             }
-            PhaseBOutcome::Divergent { kind, cert } => {
+            PhaseBOutcome::Divergent {
+                kind,
+                cert,
+                extra_cert,
+            } => {
                 row.divergent += 1;
                 match kind {
                     DivTag::Table => row.divergent_table += 1,
@@ -595,11 +670,14 @@ fn census_bits(
                 if let Some(c) = cert {
                     certs.push(c);
                 }
+                if let Some(ec) = extra_cert {
+                    extra_certs.push(ec);
+                }
             }
             PhaseBOutcome::Open => {
                 row.open += 1;
             }
         }
     }
-    (row, certs)
+    (row, certs, extra_certs)
 }

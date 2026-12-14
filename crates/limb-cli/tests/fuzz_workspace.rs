@@ -91,7 +91,11 @@ fn limb_verify_exe() -> PathBuf {
     } else {
         "limb_verify"
     });
-    assert!(exe.exists(), "missing Lean verifier at {}", exe.display());
+    assert!(
+        exe.exists(),
+        "missing Lean verifier at {} — build it first with `scripts/verify_lean.ps1`",
+        exe.display()
+    );
     exe
 }
 

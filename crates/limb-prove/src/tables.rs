@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 pub type RuleRow = (u32, Option<u32>, u32);
 
 /// Expanded, verified safe marking table indexed by function mark and result mark.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     pub rows: Vec<RuleRow>,
     pub max_mark: u32,

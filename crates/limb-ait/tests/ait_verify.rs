@@ -99,14 +99,14 @@ fn census_4_to_32_zero_open_exact_a114852_and_omega_9_bits() {
     assert_eq!(by_bits(31).max_nf_bits, BigUint::from(267u64));
     assert_eq!(by_bits(32).max_nf_bits, BigUint::from(298u64));
 
-    // Every table/periodic divergence emits a BlcVerify.lean B-certificate.
+    // Every divergent term (table, periodic, and route/rate/pattern) emits a BlcVerify.lean cert.
     let route_count: u64 = report.rows.iter().map(|r| r.divergent_route).sum();
     assert_eq!(report.certs.len() as u64 + route_count, 5_644);
-    assert!(report.certs.len() >= 5_643);
+    assert_eq!(report.certs.len() + report.extra_certs.len(), 5_644);
     let text = report.format_lean_certs();
     assert!(text.contains("T "));
     assert!(text.contains("B 010001101000011010 "));
-    run_lean_blc_verify(&text, report.certs.len());
+    run_lean_blc_verify(&text, 5_644);
 
     // Certified Chaitin's Omega proves at least 9 leading binary digits: 0.001000000...
     let omega = certify_omega_from_census(&report);

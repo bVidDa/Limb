@@ -25,7 +25,7 @@ use std::io::{self, BufRead, Write};
 
 /// Wire protocol identifier emitted in every `limb rpc` response envelope.
 pub const PROTOCOL_ID: &str = "limb-rpc-1";
-const SDK_VERSION: &str = "0.5.0";
+const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 const NORMAL_CERT_MAX_STEPS: u64 = 4_096;
 const NORMAL_CERT_MAX_NODES: usize = 16_384;
 const ARENA_RESET_CALLS: u64 = 2_048;
@@ -775,7 +775,7 @@ pub fn write_ait_census_json(
                 }
             });
         });
-        j.field_usize("cert_count", report.certs.len());
+        j.field_usize("cert_count", report.certs.len() + report.extra_certs.len());
         let certs_text = emit_certs.then(|| report.format_lean_certs());
         j.field_opt_str("certs_text", certs_text.as_deref());
     });

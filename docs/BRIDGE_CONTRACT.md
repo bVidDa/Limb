@@ -103,7 +103,7 @@ Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params
    - Result: `{"pong": true}`
 2. **`version`**
    - Params: `{}`
-   - Result: `{"sdk_version": "0.5.0", "crate_version": "0.4.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
+   - Result: `{"sdk_version": "0.5.1", "crate_version": "0.5.1", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
 3. **`eval`**
    - Params: exactly one of `lam` (str), `blc` (str), `lid` (int|str); optional `prelude` (bool, `false`), `mode` (`"auto"|"dag"|"compact"|"symbolic"`, `"auto"`), `steps` (`4096`), `nodes` (`100000`), `work` (`320000`), `context` (`0`), `decode` (`"church"|"bool"|"bin_nat"`).
    - Result (`auto`): `{"mode":"auto","status":"normal"|"steps"|"nodes"|"cycle","steps":u64,"blc"?:str,"lam"?:str,"lid"?:str,"decoded"?:str|bool|null}`.
@@ -148,25 +148,28 @@ limb ait   solomonoff 18 --top 10 --json
 
 ## 7. Lean 4.36.0 Certificate Verification Commands
 
-Every certificate emitted by `limb prove`, `limb golf`, `limb-py`, or `limb rpc` is independently checkable by the Lean 4.36.0 kernel under `lean/`:
+Every certificate emitted by `limb prove`, `limb golf`, `limb-py`, or `limb rpc` is independently checkable by the native Lean 4.36.0 verifier compiled via `scripts\verify_lean.ps1` (`target\lean\limb_verify.exe`):
 
 ```powershell
+# Build target\lean\limb_verify.exe (17 linked modules, 0 warnings)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_lean.ps1
+
 # Arbitrary BLC / .lam certificates (BN, T+B, BH, BR, BP, BA, BS) from prove_tree / limb prove --blc
-lake --dir lean exe blc_verify omega.cert
+.\target\lean\limb_verify.exe blc omega.cert
 
 # Pure-beta compression certificates (<left> <right> <path_left> <path_right>) from limb golf
-lake --dir lean exe links golf.cert
+.\target\lean\limb_verify.exe links golf.cert <count> <limit>
 
 # LID table & periodic development certificates (T + C) from prove_divergence / synth_safe (safe)
-lake --dir lean exe verify certs.txt
+.\target\lean\limb_verify.exe certs certs.txt <limit> <expected>
 
 # Head/recurrence routes (H / R) from search_route
-lake --dir lean exe routes routes.txt
+.\target\lean\limb_verify.exe routes routes.txt <limit> <expected>
 
-# Stage-5 / last-frontier Theory checkers
-lake --dir lean exe patterns      patterns.txt      # find_pattern
-lake --dir lean exe rates         rates.txt         # find_rate
-lake --dir lean exe unitaries     unitaries.txt     # find_unitary (U / N)
-lake --dir lean exe intersections inter.txt         # synth_safe (inter)
-lake --dir lean exe schemes       schemes.txt       # parametric schemes
+# Stage-5 / last-frontier Theory checkers (duplicate-LID guarded)
+.\target\lean\limb_verify.exe patterns      patterns.txt <expected> # find_pattern
+.\target\lean\limb_verify.exe rates         rates.txt <expected>    # find_rate
+.\target\lean\limb_verify.exe unitaries     unitaries.txt <expected># find_unitary (U / N)
+.\target\lean\limb_verify.exe intersections inter.txt <expected>    # synth_safe (inter)
+.\target\lean\limb_verify.exe schemes       schemes.txt <expected>  # parametric schemes
 ```

@@ -123,7 +123,7 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
     if let Some(path) = certs_path {
         println!(
             "wrote {} BlcVerify.lean certs to {path}",
-            report.certs.len()
+            report.certs.len() + report.extra_certs.len()
         );
     }
     Ok(())
