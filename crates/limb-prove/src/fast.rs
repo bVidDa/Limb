@@ -10,6 +10,7 @@ use crate::cert::DivergenceCert;
 use crate::tables::{self, Table, DEFAULT_TABLE_ORDER};
 use crate::trap::ProofKind;
 use limb_codec::{lid, Node, APP};
+use smallvec::SmallVec;
 use std::cmp::Reverse;
 use std::sync::OnceLock;
 
@@ -17,8 +18,8 @@ const FUEL: u32 = 10_000;
 const PREFIX_CAP: u32 = 256;
 const SUFFIX_CAP: u32 = 128;
 const MAX_BINDER_RUN: u64 = 256;
-const MAX_DEV_OPS: usize = 4096;
-const MAX_CHECK_OPS: usize = 96;
+pub(crate) const MAX_DEV_OPS: usize = 4096;
+pub(crate) const MAX_CHECK_OPS: usize = 96;
 const MAX_CYCLE_OPS: usize = 512;
 const MAX_DEV_ROUNDS: usize = 64;
 
@@ -32,6 +33,75 @@ pub enum TermOp {
 }
 
 use TermOp::*;
+
+/// Compact 4-byte preorder De Bruijn opcode used internally inside [`Scratch`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Op(u32);
+
+const OP_TAG_SHIFT: u32 = 30;
+const OP_PAYLOAD_MASK: u32 = (1 << 30) - 1;
+
+trait Token: Copy + Eq {
+    fn mk_lam() -> Self;
+    fn mk_var(v: usize) -> Option<Self>;
+    fn mk_app(jump: usize) -> Self;
+    fn decode(self) -> TermOp;
+}
+
+impl Token for TermOp {
+    #[inline(always)]
+    fn mk_lam() -> Self {
+        Lam
+    }
+    #[inline(always)]
+    fn mk_var(v: usize) -> Option<Self> {
+        Some(Var(v))
+    }
+    #[inline(always)]
+    fn mk_app(jump: usize) -> Self {
+        App(jump)
+    }
+    #[inline(always)]
+    fn decode(self) -> TermOp {
+        self
+    }
+}
+
+impl Token for Op {
+    #[inline(always)]
+    fn mk_lam() -> Self {
+        Self(0)
+    }
+    #[inline(always)]
+    fn mk_var(v: usize) -> Option<Self> {
+        u32::try_from(v)
+            .ok()
+            .filter(|&x| x <= OP_PAYLOAD_MASK)
+            .map(|x| Self((1 << OP_TAG_SHIFT) | x))
+    }
+    #[inline(always)]
+    fn mk_app(jump: usize) -> Self {
+        debug_assert!(jump <= OP_PAYLOAD_MASK as usize);
+        Self((2 << OP_TAG_SHIFT) | (jump as u32))
+    }
+    #[inline(always)]
+    fn decode(self) -> TermOp {
+        match self.0 >> OP_TAG_SHIFT {
+            0 => Lam,
+            1 => Var((self.0 & OP_PAYLOAD_MASK) as usize),
+            _ => App((self.0 & OP_PAYLOAD_MASK) as usize),
+        }
+    }
+}
+
+#[inline(always)]
+fn env_lookup(env: &[i16], v: usize) -> i16 {
+    if v < env.len() {
+        env[env.len() - 1 - v]
+    } else {
+        0
+    }
+}
 
 /// Verified candidate witness returned by [`Scratch::find`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -60,25 +130,94 @@ impl TableProof {
     }
 }
 
-/// Compact adjacency table for fast backtracking mark checking.
+/// Flat contiguous CSR adjacency table for fast backtracking mark checking.
 #[derive(Clone, Debug)]
 pub struct FastTable {
-    pub from: Vec<Vec<(i32, i32)>>,
-    pub to: Vec<Vec<(i32, i32)>>,
+    num_marks: usize,
+    from_off: Box<[u16]>,
+    from_edges: Box<[(i16, i16)]>,
+    to_off: Box<[u16]>,
+    to_edges: Box<[(i16, i16)]>,
+    unit_from1: bool,
+    to0_only_base: bool,
+}
+
+#[inline]
+fn has_mark0<T: Token>(t: &[T], env: &[i16], fuel: &mut u32) -> bool {
+    let mut pos = 0usize;
+    loop {
+        if *fuel == 0 {
+            return false;
+        }
+        *fuel -= 1;
+        match t[pos].decode() {
+            App(_) => pos += 1,
+            Var(v) => return env_lookup(env, v) == 0,
+            Lam => return false,
+        }
+    }
 }
 
 impl FastTable {
+    fn from_rows(max_mark: u32, rows: &[(u32, Option<u32>, u32)]) -> Option<Self> {
+        if max_mark > i16::MAX as u32 || rows.len() > u16::MAX as usize {
+            return None;
+        }
+        let num_marks = max_mark as usize + 1;
+        let mut from_deg = vec![0u16; num_marks];
+        let mut to_deg = vec![0u16; num_marks];
+        for &(f, _, b) in rows {
+            from_deg[f as usize] += 1;
+            to_deg[b as usize] += 1;
+        }
+        let mut from_off = vec![0u16; num_marks + 1];
+        let mut to_off = vec![0u16; num_marks + 1];
+        for i in 0..num_marks {
+            from_off[i + 1] = from_off[i] + from_deg[i];
+            to_off[i + 1] = to_off[i] + to_deg[i];
+        }
+        let mut from_cur = from_off[..num_marks].to_vec();
+        let mut to_cur = to_off[..num_marks].to_vec();
+        let mut from_edges = vec![(0i16, 0i16); rows.len()];
+        let mut to_edges = vec![(0i16, 0i16); rows.len()];
+        for &(f, a, b) in rows {
+            let arg = a.map_or(-1i16, |v| v as i16);
+            let fi = from_cur[f as usize] as usize;
+            from_edges[fi] = (arg, b as i16);
+            from_cur[f as usize] += 1;
+            let ti = to_cur[b as usize] as usize;
+            to_edges[ti] = (f as i16, arg);
+            to_cur[b as usize] += 1;
+        }
+        let unit_from1 = num_marks > 1
+            && from_edges[from_off[1] as usize..from_off[2] as usize] == [(0i16, 1i16)];
+        let to0_only_base =
+            num_marks > 0 && to_edges[to_off[0] as usize..to_off[1] as usize] == [(0i16, -1i16)];
+        Some(Self {
+            num_marks,
+            from_off: from_off.into_boxed_slice(),
+            from_edges: from_edges.into_boxed_slice(),
+            to_off: to_off.into_boxed_slice(),
+            to_edges: to_edges.into_boxed_slice(),
+            unit_from1,
+            to0_only_base,
+        })
+    }
+
+    #[inline(always)]
+    fn out_edges(&self, m: usize) -> &[(i16, i16)] {
+        &self.from_edges[self.from_off[m] as usize..self.from_off[m + 1] as usize]
+    }
+
+    #[inline(always)]
+    fn in_edges(&self, m: usize) -> &[(i16, i16)] {
+        &self.to_edges[self.to_off[m] as usize..self.to_off[m + 1] as usize]
+    }
+
     /// Build a [`FastTable`] from a verified [`Table`].
     pub fn from_table(table: &Table) -> Self {
-        let size = table.max_mark as usize + 1;
-        let mut from = vec![Vec::new(); size];
-        let mut to = vec![Vec::new(); size];
-        for &(f, a, b) in &table.rows {
-            let arg = a.map_or(-1, |v| v as i32);
-            from[f as usize].push((arg, b as i32));
-            to[b as usize].push((f as i32, arg));
-        }
-        Self { from, to }
+        Self::from_rows(table.max_mark, &table.rows)
+            .expect("table dimensions fit within CSR i16/u16 bounds")
     }
 
     /// Parse a Lean `T f a b ...` line into a [`FastTable`], verifying `Trap.Safe`.
@@ -113,86 +252,95 @@ impl FastTable {
         if !tables::is_safe(&rows) {
             return None;
         }
-        let size = max_mark as usize + 1;
-        let mut from = vec![Vec::new(); size];
-        let mut to = vec![Vec::new(); size];
-        for (f, a, b) in rows {
-            let arg = a.map_or(-1, |v| v as i32);
-            from[f as usize].push((arg, b as i32));
-            to[b as usize].push((f as i32, arg));
-        }
-        Some(Self { from, to })
+        Self::from_rows(max_mark, &rows)
     }
 
-    /// Backtracking check for `Marked R env t m` with a bounded step `fuel`.
-    pub fn has(&self, t: &[TermOp], env: &mut Vec<i32>, m: i32, fuel: &mut u32) -> bool {
-        if *fuel == 0 || m < 0 || (m as usize) >= self.from.len() {
+    fn has_token<T: Token>(
+        &self,
+        mut t: &[T],
+        env: &mut SmallVec<[i16; 32]>,
+        m: i16,
+        fuel: &mut u32,
+    ) -> bool {
+        if *fuel == 0 || m < 0 || (m as usize) >= self.num_marks {
             return false;
         }
-        *fuel -= 1;
-        match t[0] {
-            Var(v) => {
-                let mark = if v < env.len() {
-                    env[env.len() - 1 - v]
-                } else {
-                    0
-                };
-                mark == m
+        if m == 0 && self.to0_only_base {
+            return has_mark0(t, env, fuel);
+        }
+        if m == 1 && self.unit_from1 && env.is_empty() && matches!(t[0].decode(), Lam) {
+            let mut skip = 1usize;
+            while skip < t.len() && matches!(t[skip].decode(), Lam) {
+                skip += 1;
             }
+            if skip == t.len() || *fuel <= skip as u32 {
+                *fuel = 0;
+                return false;
+            }
+            *fuel -= skip as u32;
+            t = &t[skip..];
+        }
+        *fuel -= 1;
+        match t[0].decode() {
+            Var(v) => env_lookup(env, v) == m,
             Lam => {
                 m != 0
-                    && self.from[m as usize].iter().all(|&(a, b)| {
+                    && self.out_edges(m as usize).iter().all(|&(a, b)| {
                         env.push(a);
-                        let ok = self.has(&t[1..], env, b, fuel);
+                        let ok = self.has_token(&t[1..], env, b, fuel);
                         env.pop();
                         ok
                     })
             }
             App(i) => {
-                for &(f, a) in &self.to[m as usize] {
+                let (lh, rh) = (t[1].decode(), t[i].decode());
+                let lvm = match lh {
+                    Var(v) => Some(env_lookup(env, v)),
+                    _ => None,
+                };
+                let rvm = match rh {
+                    Var(v) => Some(env_lookup(env, v)),
+                    _ => None,
+                };
+                let (mut failed_f, mut passed_f) = (0u64, 0u64);
+                for &(f, a) in self.in_edges(m as usize) {
                     if *fuel == 0 {
                         break;
                     }
-                    let left = match t[1] {
-                        Var(v) => {
+                    if a >= 0 && ((matches!(rh, Lam) && a == 0) || rvm.is_some_and(|rm| rm != a)) {
+                        continue;
+                    }
+                    let bit = if (f as u16) < 64 { 1u64 << f } else { 0 };
+                    if failed_f & bit != 0 {
+                        continue;
+                    }
+                    let left = if passed_f & bit != 0 {
+                        true
+                    } else {
+                        let ok = if let Some(lm) = lvm {
                             *fuel -= 1;
-                            let mark = if v < env.len() {
-                                env[env.len() - 1 - v]
-                            } else {
-                                0
-                            };
-                            mark == f
-                        }
-                        Lam if f == 0 => {
+                            lm == f
+                        } else if matches!(lh, Lam) && f == 0 {
                             *fuel -= 1;
                             false
+                        } else {
+                            self.has_token(&t[1..i], env, f, fuel)
+                        };
+                        if ok {
+                            passed_f |= bit;
+                        } else if *fuel != 0 {
+                            failed_f |= bit;
                         }
-                        _ => self.has(&t[1..i], env, f, fuel),
+                        ok
                     };
                     if left {
-                        if a < 0 {
+                        if a < 0 || rvm.is_some() {
                             return true;
                         }
                         if *fuel == 0 {
                             break;
                         }
-                        let right = match t[i] {
-                            Var(v) => {
-                                *fuel -= 1;
-                                let mark = if v < env.len() {
-                                    env[env.len() - 1 - v]
-                                } else {
-                                    0
-                                };
-                                mark == a
-                            }
-                            Lam if a == 0 => {
-                                *fuel -= 1;
-                                false
-                            }
-                            _ => self.has(&t[i..], env, a, fuel),
-                        };
-                        if right {
+                        if self.has_token(&t[i..], env, a, fuel) {
                             return true;
                         }
                     }
@@ -200,6 +348,16 @@ impl FastTable {
                 false
             }
         }
+    }
+
+    /// Backtracking check for `Marked R env t m` with a bounded step `fuel`.
+    #[allow(clippy::ptr_arg)]
+    pub fn has(&self, t: &[TermOp], env: &mut Vec<i32>, m: i32, fuel: &mut u32) -> bool {
+        if m < 0 || (m as usize) >= self.num_marks {
+            return false;
+        }
+        let mut env16: SmallVec<[i16; 32]> = env.iter().map(|&x| x as i16).collect();
+        self.has_token(t, &mut env16, m as i16, fuel)
     }
 }
 
@@ -214,30 +372,39 @@ pub fn fast_catalog() -> &'static [FastTable] {
     })
 }
 
-/// Decode a compressed preorder `Node` slice into flat [`TermOp`] tokens.
-/// Allows binder runs up to `n.k <= 256`.
-pub fn read_term(tree: &[Node], pos: usize, mut depth: u64, out: &mut Vec<TermOp>) -> Option<()> {
+fn read_term_generic<T: Token>(
+    tree: &[Node],
+    pos: usize,
+    mut depth: u64,
+    out: &mut Vec<T>,
+) -> Option<()> {
     let n = tree.get(pos)?;
     if n.k > MAX_BINDER_RUN {
         return None;
     }
     depth = depth.checked_add(n.k)?;
-    out.extend(std::iter::repeat_n(Lam, n.k as usize));
+    out.extend(std::iter::repeat_n(T::mk_lam(), n.k as usize));
     if n.v == APP {
         let i = out.len();
-        out.push(App(0));
-        read_term(tree, pos + 1, depth, out)?;
-        out[i] = App(out.len() - i);
-        read_term(tree, n.right, depth, out)?;
+        out.push(T::mk_app(0));
+        read_term_generic(tree, pos + 1, depth, out)?;
+        out[i] = T::mk_app(out.len() - i);
+        read_term_generic(tree, n.right, depth, out)?;
     } else {
         let idx = usize::try_from(depth.checked_sub(1)?.checked_sub(n.v)?).ok()?;
-        out.push(Var(idx));
+        out.push(T::mk_var(idx)?);
     }
     Some(())
 }
 
-fn sub_pool(
-    pool: &mut Vec<TermOp>,
+/// Decode a compressed preorder `Node` slice into flat [`TermOp`] tokens.
+/// Allows binder runs up to `n.k <= 256`.
+pub fn read_term(tree: &[Node], pos: usize, depth: u64, out: &mut Vec<TermOp>) -> Option<()> {
+    read_term_generic(tree, pos, depth, out)
+}
+
+fn sub_pool<T: Token>(
+    pool: &mut Vec<T>,
     pos: usize,
     i: usize,
     arg: Option<usize>,
@@ -248,43 +415,43 @@ fn sub_pool(
     if pool.len() - base >= max_dev_ops || i > 256 {
         return None;
     }
-    match pool[pos] {
+    match pool[pos].decode() {
         Var(v) => {
             if let Some(a) = arg {
                 if v == i {
                     return sub_pool(pool, a, 0, None, i, base, max_dev_ops);
                 }
-                pool.push(Var(v - usize::from(v > i)));
+                pool.push(T::mk_var(v - usize::from(v > i))?);
             } else {
-                pool.push(Var(if v >= i { v + lift } else { v }));
+                pool.push(T::mk_var(if v >= i { v + lift } else { v })?);
             }
         }
         Lam => {
-            pool.push(Lam);
+            pool.push(T::mk_lam());
             sub_pool(pool, pos + 1, i + 1, arg, lift, base, max_dev_ops)?;
         }
         App(j) => {
             let p = pool.len();
-            pool.push(App(0));
+            pool.push(T::mk_app(0));
             sub_pool(pool, pos + 1, i, arg, lift, base, max_dev_ops)?;
-            pool[p] = App(pool.len() - p);
+            pool[p] = T::mk_app(pool.len() - p);
             sub_pool(pool, pos + j, i, arg, lift, base, max_dev_ops)?;
         }
     }
     Some(())
 }
 
-fn dev_pool(t: &[TermOp], out: &mut Vec<TermOp>, base: usize, max_dev_ops: usize) -> Option<()> {
+fn dev_pool<T: Token>(t: &[T], out: &mut Vec<T>, base: usize, max_dev_ops: usize) -> Option<()> {
     if out.len() - base >= max_dev_ops {
         return None;
     }
-    match t[0] {
-        Var(v) => out.push(Var(v)),
+    match t[0].decode() {
+        Var(_) => out.push(t[0]),
         Lam => {
-            out.push(Lam);
+            out.push(T::mk_lam());
             dev_pool(&t[1..], out, base, max_dev_ops)?;
         }
-        App(i) if t[1] == Lam => {
+        App(i) if matches!(t[1].decode(), Lam) => {
             let l_start = out.len();
             dev_pool(&t[2..i], out, l_start, max_dev_ops)?;
             let r_start = out.len();
@@ -297,9 +464,9 @@ fn dev_pool(t: &[TermOp], out: &mut Vec<TermOp>, base: usize, max_dev_ops: usize
         }
         App(i) => {
             let p = out.len();
-            out.push(App(0));
+            out.push(T::mk_app(0));
             dev_pool(&t[1..i], out, base, max_dev_ops)?;
-            out[p] = App(out.len() - p);
+            out[p] = T::mk_app(out.len() - p);
             dev_pool(&t[i..], out, base, max_dev_ops)?;
         }
     }
@@ -314,8 +481,9 @@ pub fn dev(t: &[TermOp], out: &mut Vec<TermOp>) -> Option<()> {
 }
 
 #[inline]
-fn has_redex(t: &[TermOp]) -> bool {
-    t.windows(2).any(|p| matches!(p, [App(_), Lam]))
+fn has_redex<T: Token>(t: &[T]) -> bool {
+    t.windows(2)
+        .any(|p| matches!((p[0].decode(), p[1].decode()), (App(_), Lam)))
 }
 
 /// Per-round table search schedule; table indices remain immutable.
@@ -437,8 +605,8 @@ impl<'a> Plan<'a> {
 #[derive(Default)]
 pub struct Scratch {
     raw: Vec<Node>,
-    levels: Vec<Vec<TermOp>>,
-    env: Vec<i32>,
+    levels: Vec<Vec<Op>>,
+    env: SmallVec<[i16; 32]>,
     retry: Vec<(usize, usize)>,
 }
 
@@ -453,7 +621,7 @@ impl Scratch {
     fn test(&mut self, plan: &Plan<'_>, k: usize, id: usize, cap: u32) -> bool {
         self.env.clear();
         let mut fuel = cap;
-        let ok = plan.tables[id].has(&self.levels[k], &mut self.env, 1, &mut fuel);
+        let ok = plan.tables[id].has_token(&self.levels[k], &mut self.env, 1, &mut fuel);
         if !ok && fuel == 0 && cap < FUEL {
             self.retry.push((k, id));
         }
@@ -474,13 +642,47 @@ impl Scratch {
         None
     }
 
-    fn find_loaded(
+    fn test_slice(
         &mut self,
         plan: &Plan<'_>,
-        short: bool,
+        depth: usize,
+        max_check_ops: usize,
+        suffix: bool,
+        cap: u32,
+    ) -> Option<TableProof> {
+        for k in 0..depth.min(plan.order.len()) {
+            if self.levels[k].len() > max_check_ops {
+                continue;
+            }
+            let w = plan.width_for(k);
+            let slice = if suffix {
+                &plan.order[k][w..]
+            } else {
+                &plan.order[k][..w]
+            };
+            for &id in slice {
+                if self.test(plan, k, id, cap) {
+                    return Some(TableProof {
+                        rounds: k,
+                        kind: ProofKind::Table(id),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn load_nodes(&mut self, tree: &[Node]) -> Option<()> {
+        self.slot(0);
+        read_term_generic(tree, 0, 0, &mut self.levels[0])
+    }
+
+    fn build_levels<const TEST_PREFIX: bool>(
+        &mut self,
+        plan: &Plan<'_>,
         max_check_ops: usize,
         max_dev_ops: usize,
-    ) -> Option<TableProof> {
+    ) -> Result<TableProof, usize> {
         self.retry.clear();
         let max_cycle_ops = MAX_CYCLE_OPS.max(max_check_ops);
         let mut depth = 0;
@@ -490,17 +692,17 @@ impl Scratch {
                 break;
             }
             if let Some(i) = self.levels[..k].iter().position(|v| v == t) {
-                return Some(TableProof {
+                return Ok(TableProof {
                     rounds: i,
                     kind: ProofKind::Periodic(k - i),
                 });
             }
             depth = k + 1;
-            let w = plan.width_for(k);
-            if t.len() <= max_check_ops {
+            if TEST_PREFIX && t.len() <= max_check_ops {
+                let w = plan.width_for(k);
                 for &id in &plan.order[k][..w] {
                     if self.test(plan, k, id, PREFIX_CAP) {
-                        return Some(TableProof {
+                        return Ok(TableProof {
                             rounds: k,
                             kind: ProofKind::Table(id),
                         });
@@ -516,27 +718,37 @@ impl Scratch {
                 break;
             }
         }
-        if short {
-            return None;
-        }
+        Err(depth)
+    }
+
+    /// Run Tier-1 search over the term already loaded in `levels[0]`.
+    /// On `Err(depth)`, `levels[0..depth]` and `retry` stay intact for [`Self::continue_tier2`].
+    pub(crate) fn find_tier1_loaded(
+        &mut self,
+        plan: &Plan<'_>,
+        max_check_ops: usize,
+        max_dev_ops: usize,
+    ) -> Result<TableProof, usize> {
+        self.build_levels::<true>(plan, max_check_ops, max_dev_ops)
+    }
+
+    /// Finish Tier-2 search directly from the `levels` and `retry` state left by
+    /// [`Self::find_tier1_loaded`] without re-decoding or recomputing developments.
+    pub(crate) fn continue_tier2(
+        &mut self,
+        plan: &Plan<'_>,
+        depth: usize,
+        max_check_ops: usize,
+        max_dev_ops: usize,
+    ) -> Option<TableProof> {
+        let max_cycle_ops = MAX_CYCLE_OPS.max(max_check_ops);
         if plan.priority {
             if let Some(proof) = self.retry_exhausted(plan) {
                 return Some(proof);
             }
         }
-        for k in 0..depth.min(plan.order.len()) {
-            if self.levels[k].len() > max_check_ops {
-                continue;
-            }
-            let w = plan.width_for(k);
-            for &id in &plan.order[k][w..] {
-                if self.test(plan, k, id, SUFFIX_CAP) {
-                    return Some(TableProof {
-                        rounds: k,
-                        kind: ProofKind::Table(id),
-                    });
-                }
-            }
+        if let Some(proof) = self.test_slice(plan, depth, max_check_ops, true, SUFFIX_CAP) {
+            return Some(proof);
         }
         if let Some(proof) = self.retry_exhausted(plan) {
             return Some(proof);
@@ -545,6 +757,20 @@ impl Scratch {
             return None;
         }
         self.find_cycles(depth, max_cycle_ops, max_dev_ops)
+    }
+
+    pub(crate) fn find_loaded(
+        &mut self,
+        plan: &Plan<'_>,
+        short: bool,
+        max_check_ops: usize,
+        max_dev_ops: usize,
+    ) -> Option<TableProof> {
+        match self.find_tier1_loaded(plan, max_check_ops, max_dev_ops) {
+            Ok(proof) => Some(proof),
+            Err(_) if short => None,
+            Err(depth) => self.continue_tier2(plan, depth, max_check_ops, max_dev_ops),
+        }
     }
 
     fn find_cycles(
@@ -582,8 +808,7 @@ impl Scratch {
         plan: &Plan<'_>,
         short: bool,
     ) -> Option<TableProof> {
-        self.slot(0);
-        read_term(tree, 0, 0, &mut self.levels[0])?;
+        self.load_nodes(tree)?;
         self.find_loaded(plan, short, MAX_CHECK_OPS, MAX_DEV_OPS)
     }
 
@@ -592,63 +817,19 @@ impl Scratch {
     /// checks suffix tables first, retries fuel-exhausted tables (including prefix at full
     /// `FUEL`), and finishes periodic development cycle detection.
     pub fn find_tier2_nodes(&mut self, tree: &[Node], plan: &Plan<'_>) -> Option<TableProof> {
-        self.retry.clear();
-        self.slot(0);
-        read_term(tree, 0, 0, &mut self.levels[0])?;
-        let mut depth = 0;
-        for k in 0..plan.order.len() {
-            let t = &self.levels[k];
-            if t.len() > MAX_CYCLE_OPS || !has_redex(t) {
-                break;
-            }
-            if let Some(i) = self.levels[..k].iter().position(|v| v == t) {
-                return Some(TableProof {
-                    rounds: i,
-                    kind: ProofKind::Periodic(k - i),
-                });
-            }
-            depth = k + 1;
-            if k + 1 >= plan.order.len() {
-                break;
-            }
-            self.slot(k + 1);
-            let (prev, next) = self.levels.split_at_mut(k + 1);
-            if dev_pool(&prev[k], &mut next[0], 0, MAX_DEV_OPS).is_none() {
-                break;
-            }
-        }
-        for k in 0..depth.min(plan.order.len()) {
-            if self.levels[k].len() > MAX_CHECK_OPS {
-                continue;
-            }
-            let w = plan.width_for(k);
-            for &id in &plan.order[k][w..] {
-                if self.test(plan, k, id, SUFFIX_CAP) {
-                    return Some(TableProof {
-                        rounds: k,
-                        kind: ProofKind::Table(id),
-                    });
-                }
-            }
+        self.load_nodes(tree)?;
+        let depth = match self.build_levels::<false>(plan, MAX_CHECK_OPS, MAX_DEV_OPS) {
+            Ok(proof) => return Some(proof),
+            Err(d) => d,
+        };
+        if let Some(proof) = self.test_slice(plan, depth, MAX_CHECK_OPS, true, SUFFIX_CAP) {
+            return Some(proof);
         }
         if let Some(proof) = self.retry_exhausted(plan) {
             return Some(proof);
         }
-        // Catch any prefix table that exhausted PREFIX_CAP during Pass 1 without burning
-        // full FUEL on prefix tables that fail fast.
-        for k in 0..depth.min(plan.order.len()) {
-            if self.levels[k].len() > MAX_CHECK_OPS {
-                continue;
-            }
-            let w = plan.width_for(k);
-            for &id in &plan.order[k][..w] {
-                if self.test(plan, k, id, PREFIX_CAP) {
-                    return Some(TableProof {
-                        rounds: k,
-                        kind: ProofKind::Table(id),
-                    });
-                }
-            }
+        if let Some(proof) = self.test_slice(plan, depth, MAX_CHECK_OPS, false, PREFIX_CAP) {
+            return Some(proof);
         }
         if let Some(proof) = self.retry_exhausted(plan) {
             return Some(proof);
@@ -670,7 +851,7 @@ impl Scratch {
     ) -> Option<TableProof> {
         lid::decode(lid, 0, &mut self.raw)?;
         self.slot(0);
-        read_term(&self.raw, 0, 0, &mut self.levels[0])?;
+        read_term_generic(&self.raw, 0, 0, &mut self.levels[0])?;
         self.find_loaded(plan, false, max_check_ops, max_dev_ops)
     }
 
@@ -681,7 +862,7 @@ impl Scratch {
     pub fn find(&mut self, lid: u64, plan: &Plan<'_>, short: bool) -> Option<TableProof> {
         lid::decode(lid, 0, &mut self.raw)?;
         self.slot(0);
-        read_term(&self.raw, 0, 0, &mut self.levels[0])?;
+        read_term_generic(&self.raw, 0, 0, &mut self.levels[0])?;
         self.find_loaded(plan, short, MAX_CHECK_OPS, MAX_DEV_OPS)
     }
 }
@@ -728,7 +909,10 @@ mod tests {
     #[test]
     fn exhausted_prefix_can_change_witness() {
         let tables = [
-            FastTable::from_lean_line("T 1 0 1 0 -1 0 0 1 1 0 1 2 2 2 1 2 2 2").unwrap(),
+            FastTable::from_lean_line(
+                "T 1 0 1 0 -1 0 0 1 1 0 1 2 3 -1 3 4 -1 3 5 -1 3 3 -1 4 4 -1 4 5 -1 4 3 -1 5 4 -1 5 5 -1 5 3 -1 1 4 -1 1 5 -1 1 2 2 1 2 2 2",
+            )
+            .unwrap(),
             FastTable::from_lean_line(
                 "T 1 0 1 0 -1 0 0 1 1 0 1 2 0 1 3 0 1 4 2 4 1 2 4 2 3 2 1 4 4 2",
             )

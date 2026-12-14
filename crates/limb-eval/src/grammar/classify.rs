@@ -167,6 +167,27 @@ impl Engine {
         let (quota, f) = self.compact_sequence(n, context, bits, quotas, root)?;
         Some((quota, Candidate::Form(f)))
     }
+
+    /// Find the smallest sufficient work quota for a single closed input rank,
+    /// reusing this [`Engine`]'s internal buffers across calls.
+    /// `quotas` must be sorted in strictly ascending order.
+    pub fn first_compact_one(
+        &mut self,
+        n: &Rank,
+        quotas: &[usize],
+        bits: u64,
+    ) -> Option<(usize, &'static str)> {
+        quotas
+            .chunk_by(|x, y| (*x).min(symbolic::CAP) == (*y).min(symbolic::CAP))
+            .find_map(|q| {
+                let (work, answer) = self.candidate(n, 0, bits, q)?;
+                let method = match answer {
+                    Candidate::Form(f) => f.method,
+                    Candidate::Symbolic(..) => "symbolic",
+                };
+                Some((work, method))
+            })
+    }
 }
 
 /// Find the smallest sufficient work quota for each closed input rank.
@@ -178,18 +199,7 @@ pub fn first_compact(
 ) -> Vec<Option<(usize, &'static str)>> {
     quotas.sort_unstable();
     quotas.dedup();
-    let reduce = |e: &mut Engine, n: &Rank| {
-        quotas
-            .chunk_by(|x, y| (*x).min(symbolic::CAP) == (*y).min(symbolic::CAP))
-            .find_map(|q| {
-                let (work, answer) = e.candidate(n, 0, bits, q)?;
-                let method = match answer {
-                    Candidate::Form(f) => f.method,
-                    Candidate::Symbolic(..) => "symbolic",
-                };
-                Some((work, method))
-            })
-    };
+    let reduce = |e: &mut Engine, n: &Rank| e.first_compact_one(n, &quotas, bits);
     #[cfg(not(target_arch = "wasm32"))]
     if parallel && inputs.len() > 1 {
         return inputs

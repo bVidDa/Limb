@@ -297,6 +297,35 @@ pub fn signature(tree: &[Node]) -> Option<(BigUint, BigUint)> {
     compose_big(tree, 0, true)
 }
 
+/// Encode a preorder `Node` slice into a `u64` rank strictly below `limit`,
+/// aborting immediately on `u64` overflow or once the running value reaches `limit`
+/// without heap allocation.
+pub fn encode_bounded(t: &[Node], context: u64, limit: u64) -> Option<u64> {
+    if limit == 0 {
+        return None;
+    }
+    let (mut value, mut weight) = (0u64, 1u64);
+    digits(t, context, false, t.len(), |digit, base| {
+        if digit != 0 {
+            if weight == 0 {
+                return None;
+            }
+            let d = u64::try_from(digit).ok()?;
+            let term = weight.checked_mul(d)?;
+            value = value.checked_add(term)?;
+            if value >= limit {
+                return None;
+            }
+        }
+        weight = u64::try_from(base)
+            .ok()
+            .and_then(|b| weight.checked_mul(b))
+            .unwrap_or(0);
+        Some(())
+    })?;
+    (value < limit).then_some(value)
+}
+
 /// Encode a preorder `Node` slice into a `Rank`, avoiding heap allocation when it fits in `u64`.
 pub fn encode(t: &[Node], context: u64) -> Option<Rank> {
     let (mut value, mut weight) = (0u64, 1u64);

@@ -16,7 +16,7 @@ pub enum Mode {
     Parallel,
 }
 
-const BLOCK: usize = 8192;
+const BLOCK: usize = 32_768;
 
 #[derive(Clone, Copy)]
 struct Cost(u16);
@@ -87,20 +87,30 @@ impl Row for Cost {
     }
 }
 
-fn block<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode, seed: &[R]) -> Option<Vec<R>> {
-    let mut engine = Engine::default();
-    let targets = if matches!(mode, Mode::Batch | Mode::Parallel)
+#[allow(clippy::too_many_arguments)]
+fn block_into<R: Row>(
+    start: u64,
+    len: usize,
+    limits: Limits,
+    mode: Mode,
+    seed: &[R],
+    engine: &mut Engine,
+    targets: &mut Vec<R::Target>,
+    rows: &mut Vec<R>,
+) -> Option<()> {
+    let use_proj = matches!(mode, Mode::Batch | Mode::Parallel)
         && limits.context == 0
         && limits.steps > 0
-        && len >= 1024
-    {
-        limb_arith::project_into(start, len, R::NONE)
+        && len >= 1024;
+    if use_proj {
+        limb_arith::project_into_buf(start, len, R::NONE, targets);
     } else {
-        Vec::new()
-    };
+        targets.clear();
+    }
     const SLOTS: usize = 128;
     let mut normal = [0usize; SLOTS];
-    let mut rows: Vec<R> = Vec::with_capacity(len);
+    rows.clear();
+    rows.reserve(len);
     for i in 0..len {
         let n = start + i as u64;
         if let Some(y) = targets
@@ -124,7 +134,7 @@ fn block<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode, seed: &[R])
                         continue;
                     }
                     let row = R::resolve(
-                        &mut engine,
+                        engine,
                         y,
                         Limits {
                             steps: limits.steps - 1,
@@ -144,9 +154,131 @@ fn block<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode, seed: &[R])
                 continue;
             }
         }
-        rows.push(R::resolve(&mut engine, n, limits, mode)?);
+        rows.push(R::resolve(engine, n, limits, mode)?);
     }
+    Some(())
+}
+
+fn block<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode, seed: &[R]) -> Option<Vec<R>> {
+    let mut engine = Engine::default();
+    let mut targets = Vec::new();
+    let mut rows = Vec::with_capacity(len);
+    block_into(
+        start,
+        len,
+        limits,
+        mode,
+        seed,
+        &mut engine,
+        &mut targets,
+        &mut rows,
+    )?;
     Some(rows)
+}
+
+/// Direct 1-step negative link `(lid, target, compressed_path)` short-circuited during scan.
+pub type DirectLink = (u64, u64, &'static str);
+
+#[allow(clippy::too_many_arguments)]
+fn block_scan_cost<const FILTER: bool>(
+    start: u64,
+    len: usize,
+    limits: Limits,
+    mode: Mode,
+    seed: &[Cost],
+    engine: &mut Engine,
+    targets: &mut Vec<u32>,
+    rules: &mut Vec<u16>,
+    rows: &mut Vec<Cost>,
+    is_known_neg: &(impl Fn(u64) -> bool + Sync),
+) -> Option<(Scan, Vec<DirectLink>)> {
+    let use_proj = matches!(mode, Mode::Batch | Mode::Parallel)
+        && limits.context == 0
+        && limits.steps > 0
+        && len >= 1024;
+    let catalog = if FILTER && use_proj {
+        limb_arith::project_with_rules_into_buf(start, len, u32::MAX, targets, rules);
+        limb_arith::catalog_with_paths()
+    } else {
+        if use_proj {
+            limb_arith::project_into_buf(start, len, u32::MAX, targets);
+        } else {
+            targets.clear();
+        }
+        &[]
+    };
+    const SLOTS: usize = 128;
+    let mut normal = [0usize; SLOTS];
+    rows.clear();
+    rows.reserve(len);
+    let mut scan = Scan::default();
+    let mut direct_links = Vec::new();
+    for i in 0..len {
+        let n = start + i as u64;
+        if let Some(y32) = targets.get(i).copied().filter(|&y| y != u32::MAX) {
+            let y = u64::from(y32);
+            if y != n {
+                let prev = if y >= start && y < n {
+                    rows.get((y - start) as usize).copied()
+                } else {
+                    usize::try_from(y)
+                        .ok()
+                        .and_then(|idx| seed.get(idx).copied())
+                };
+                if let Some(r) = prev {
+                    if let Some(reused) = r.reuse(limits.steps) {
+                        rows.push(reused);
+                        scan.counts[Status::Normal as usize] += 1;
+                        continue;
+                    }
+                    if FILTER && y < n && is_known_neg(y) {
+                        rows.push(Cost::new(Status::Cycle, 0));
+                        scan.counts[Status::Cycle as usize] += 1;
+                        direct_links.push((n, y, catalog[rules[i] as usize].1));
+                        continue;
+                    }
+                } else {
+                    let slot = &mut normal[y as usize % SLOTS];
+                    if *slot != 0 && targets[*slot - 1] == y32 {
+                        let reused = rows[*slot - 1];
+                        rows.push(reused);
+                        scan.counts[Status::Normal as usize] += 1;
+                        continue;
+                    }
+                    if FILTER && y < n && is_known_neg(y) {
+                        rows.push(Cost::new(Status::Cycle, 0));
+                        scan.counts[Status::Cycle as usize] += 1;
+                        direct_links.push((n, y, catalog[rules[i] as usize].1));
+                        continue;
+                    }
+                    if let Some(reused) = Cost::resolve(
+                        engine,
+                        y,
+                        Limits {
+                            steps: limits.steps - 1,
+                            ..limits
+                        },
+                        mode,
+                    )
+                    .and_then(|r| r.reuse(limits.steps))
+                    {
+                        *slot = i + 1;
+                        rows.push(reused);
+                        scan.counts[Status::Normal as usize] += 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let cost = Cost::resolve(engine, n, limits, mode)?;
+        let status = cost.status();
+        rows.push(cost);
+        scan.counts[status as usize] += 1;
+        if status != Status::Normal {
+            scan.exceptions.push((n, status));
+        }
+    }
+    Some((scan, direct_links))
 }
 
 fn valid(start: u64, len: usize) -> Option<()> {
@@ -254,34 +386,187 @@ fn totals<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<
     for r in &seed {
         initial[r.status() as usize] += 1;
     }
-    let work = |j: usize| {
-        let i = prefix + j * BLOCK;
-        let mut totals = [0; 4];
-        let begin = start + i as u64;
-        let size = BLOCK.min(len - i);
-        for r in block(begin, size, limits, mode, &seed)? {
-            totals[r.status() as usize] += 1;
-        }
-        Some(totals)
-    };
     let add = |mut a: [u64; 4], b: [u64; 4]| {
         for k in 0..4 {
             a[k] += b[k];
         }
         Some(a)
     };
-    let chunks = 0..(len - prefix).div_ceil(BLOCK);
+    let mut chunks = 0..(len - prefix).div_ceil(BLOCK);
     #[cfg(not(target_arch = "wasm32"))]
     if mode == Mode::Parallel {
         return add(
             initial,
             chunks
                 .into_par_iter()
-                .map(work)
+                .map_init(
+                    || (Engine::default(), Vec::<R::Target>::new(), Vec::<R>::new()),
+                    |(engine, targets, rows), j| {
+                        let i = prefix + j * BLOCK;
+                        let mut totals = [0; 4];
+                        let begin = start + i as u64;
+                        let size = BLOCK.min(len - i);
+                        block_into(begin, size, limits, mode, &seed, engine, targets, rows)?;
+                        for r in rows.iter() {
+                            totals[r.status() as usize] += 1;
+                        }
+                        Some(totals)
+                    },
+                )
                 .try_reduce(|| [0; 4], add)?,
         );
     }
-    chunks.map(work).try_fold(initial, |a, b| add(a, b?))
+    let (mut engine, mut targets, mut rows) = (Engine::default(), Vec::new(), Vec::new());
+    chunks.try_fold(initial, |acc, j| {
+        let i = prefix + j * BLOCK;
+        let mut totals = [0; 4];
+        let begin = start + i as u64;
+        let size = BLOCK.min(len - i);
+        block_into(
+            begin,
+            size,
+            limits,
+            mode,
+            &seed,
+            &mut engine,
+            &mut targets,
+            &mut rows,
+        )?;
+        for r in &rows {
+            totals[r.status() as usize] += 1;
+        }
+        add(acc, totals)
+    })
+}
+
+/// Precomputed read-only `Cost` seed prefix (`[0, len)`) reusable across `scan_with_seed` calls.
+pub struct ScanSeed {
+    rows: Vec<Cost>,
+    limits: Limits,
+}
+
+fn build_seed_rows(len: usize, limits: Limits, mode: Mode) -> Option<Vec<Cost>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    if len <= BLOCK {
+        return block::<Cost>(0, len, limits, mode, &[]);
+    }
+    let prefix_len = if limits.context == 0 && limits.steps > 0 {
+        (len / 12).min(1 << 18)
+    } else {
+        0
+    };
+    let mut out = if prefix_len > 0 {
+        build_seed_rows(prefix_len, limits, mode)?
+    } else {
+        Vec::new()
+    };
+    let chunks = 0..(len - prefix_len).div_ceil(BLOCK);
+    #[cfg(not(target_arch = "wasm32"))]
+    let parts: Vec<Option<Vec<Cost>>> = if mode == Mode::Parallel {
+        chunks
+            .into_par_iter()
+            .map_init(
+                || (Engine::default(), Vec::<u32>::new()),
+                |(engine, targets), j| {
+                    let offset = prefix_len + j * BLOCK;
+                    let size = BLOCK.min(len - offset);
+                    let mut rows = Vec::with_capacity(size);
+                    block_into(
+                        offset as u64,
+                        size,
+                        limits,
+                        mode,
+                        &out,
+                        engine,
+                        targets,
+                        &mut rows,
+                    )?;
+                    Some(rows)
+                },
+            )
+            .collect()
+    } else {
+        let (mut engine, mut targets) = (Engine::default(), Vec::new());
+        chunks
+            .map(|j| {
+                let offset = prefix_len + j * BLOCK;
+                let size = BLOCK.min(len - offset);
+                let mut rows = Vec::with_capacity(size);
+                block_into(
+                    offset as u64,
+                    size,
+                    limits,
+                    mode,
+                    &out,
+                    &mut engine,
+                    &mut targets,
+                    &mut rows,
+                )?;
+                Some(rows)
+            })
+            .collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let parts: Vec<Option<Vec<Cost>>> = {
+        let (mut engine, mut targets) = (Engine::default(), Vec::new());
+        chunks
+            .map(|j| {
+                let offset = prefix_len + j * BLOCK;
+                let size = BLOCK.min(len - offset);
+                let mut rows = Vec::with_capacity(size);
+                block_into(
+                    offset as u64,
+                    size,
+                    limits,
+                    mode,
+                    &out,
+                    &mut engine,
+                    &mut targets,
+                    &mut rows,
+                )?;
+                Some(rows)
+            })
+            .collect()
+    };
+    out.reserve(len - out.len());
+    for part in parts {
+        out.extend(part?);
+    }
+    Some(out)
+}
+
+impl ScanSeed {
+    /// Build a reusable 2-byte-per-LID `Cost` seed covering `[0, len)` under `limits`.
+    pub fn new(len: usize, limits: Limits, parallel: bool) -> Option<Self> {
+        valid(0, len)?;
+        let mode = if parallel {
+            Mode::Parallel
+        } else {
+            Mode::Batch
+        };
+        let rows = build_seed_rows(len, limits, mode)?;
+        Some(Self { rows, limits })
+    }
+
+    /// Number of LIDs covered by this seed (`[0, len)`).
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Returns `true` when the seed covers zero LIDs.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Evaluation [`Limits`] under which this seed was computed.
+    #[inline]
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
 }
 
 /// Range scan output preserving exact status counts and strictly ascending exceptions.
@@ -312,6 +597,101 @@ impl Scan {
     }
 }
 
+fn scan_impl<const FILTER: bool>(
+    start: u64,
+    len: usize,
+    limits: Limits,
+    parallel: bool,
+    seed_rows: &[Cost],
+    is_known_neg: impl Fn(u64) -> bool + Sync,
+) -> Option<(Scan, Vec<DirectLink>)> {
+    valid(start, len)?;
+    let mode = if parallel {
+        Mode::Parallel
+    } else {
+        Mode::Batch
+    };
+    let overlap_len = if start < seed_rows.len() as u64 {
+        len.min(seed_rows.len() - start as usize)
+    } else {
+        0
+    };
+    let mut result = if overlap_len > 0 {
+        Scan::from_rows(
+            start,
+            &seed_rows[start as usize..start as usize + overlap_len],
+        )
+    } else {
+        Scan::default()
+    };
+    let mut direct_links = Vec::new();
+    let rem_len = len - overlap_len;
+    if rem_len == 0 {
+        return Some((result, direct_links));
+    }
+    let rem_start = start + overlap_len as u64;
+    let chunks = 0..rem_len.div_ceil(BLOCK);
+    #[cfg(not(target_arch = "wasm32"))]
+    if parallel {
+        let parts: Vec<_> = chunks
+            .into_par_iter()
+            .map_init(
+                || {
+                    (
+                        Engine::default(),
+                        Vec::<u32>::new(),
+                        Vec::<u16>::new(),
+                        Vec::<Cost>::new(),
+                    )
+                },
+                |(engine, targets, rules, rows), j| {
+                    let offset = j * BLOCK;
+                    let begin = rem_start + offset as u64;
+                    block_scan_cost::<FILTER>(
+                        begin,
+                        BLOCK.min(rem_len - offset),
+                        limits,
+                        mode,
+                        seed_rows,
+                        engine,
+                        targets,
+                        rules,
+                        rows,
+                        &is_known_neg,
+                    )
+                },
+            )
+            .collect();
+        for part in parts {
+            let (s, dl) = part?;
+            result.append(s);
+            direct_links.extend(dl);
+        }
+        return Some((result, direct_links));
+    }
+    let (mut engine, mut targets, mut rules, mut rows) =
+        (Engine::default(), Vec::new(), Vec::new(), Vec::new());
+    for j in chunks {
+        let offset = j * BLOCK;
+        let begin = rem_start + offset as u64;
+        let (s, dl) = block_scan_cost::<FILTER>(
+            begin,
+            BLOCK.min(rem_len - offset),
+            limits,
+            mode,
+            seed_rows,
+            &mut engine,
+            &mut targets,
+            &mut rules,
+            &mut rows,
+            &is_known_neg,
+        )?;
+        result.append(s);
+        direct_links.extend(dl);
+    }
+    Some((result, direct_links))
+}
+
 /// Single-pass census + exception extraction without encoding normal forms.
 pub fn scan(start: u64, len: usize, limits: Limits, parallel: bool) -> Option<Scan> {
     let mode = if parallel {
@@ -319,27 +699,48 @@ pub fn scan(start: u64, len: usize, limits: Limits, parallel: bool) -> Option<Sc
     } else {
         Mode::Batch
     };
-    let seed = seed::<Cost>(start, len, limits, mode)?;
-    let mut result = Scan::from_rows(start, &seed);
-    let work = |j: usize| {
-        let offset = seed.len() + j * BLOCK;
-        let begin = start + offset as u64;
-        let rows = block(begin, BLOCK.min(len - offset), limits, mode, &seed)?;
-        Some(Scan::from_rows(begin, &rows))
+    let seed_rows = seed::<Cost>(start, len, limits, mode)?;
+    let (res, _) = scan_impl::<false>(start, len, limits, parallel, &seed_rows, |_| false)?;
+    Some(res)
+}
+
+/// Single-pass census + exception extraction reusing a precomputed [`ScanSeed`].
+pub fn scan_with_seed(
+    start: u64,
+    len: usize,
+    limits: Limits,
+    parallel: bool,
+    seed: &ScanSeed,
+) -> Option<Scan> {
+    let seed_rows = if seed.limits == limits {
+        seed.rows.as_slice()
+    } else {
+        &[]
     };
-    let chunks = 0..(len - seed.len()).div_ceil(BLOCK);
-    #[cfg(not(target_arch = "wasm32"))]
-    if parallel {
-        let parts: Vec<_> = chunks.into_par_iter().map(work).collect();
-        for part in parts {
-            result.append(part?);
-        }
-        return Some(result);
-    }
-    for part in chunks.map(work) {
-        result.append(part?);
-    }
-    Some(result)
+    let (res, _) = scan_impl::<false>(start, len, limits, parallel, seed_rows, |_| false)?;
+    Some(res)
+}
+
+/// Single-pass census + exception extraction reusing a precomputed [`ScanSeed`] and
+/// short-circuiting any projected 1-step target `y < n` for which `is_known_neg(y)` is `true`.
+///
+/// Sound by Church-Rosser confluence: if `n ->_β y` and `y` is known divergent, `n` cannot
+/// normalize and is returned directly in the second tuple element `(lid, target, path)`
+/// without running `Machine::evaluate`.
+pub fn scan_with_seed_and_filter(
+    start: u64,
+    len: usize,
+    limits: Limits,
+    parallel: bool,
+    seed: &ScanSeed,
+    is_known_neg: impl Fn(u64) -> bool + Sync,
+) -> Option<(Scan, Vec<DirectLink>)> {
+    let seed_rows = if seed.limits == limits {
+        seed.rows.as_slice()
+    } else {
+        &[]
+    };
+    scan_impl::<true>(start, len, limits, parallel, seed_rows, is_known_neg)
 }
 
 #[cfg(test)]

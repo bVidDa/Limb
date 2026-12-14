@@ -117,6 +117,18 @@ pub struct RouteArena {
 }
 
 impl RouteArena {
+    /// Reset all hash-consed terms and mark caches while preserving backing capacity for reuse.
+    pub fn clear(&mut self) {
+        self.terms.clear();
+        self.ids.clear();
+        self.size.clear();
+        self.width.clear();
+        self.lam_depth.clear();
+        self.beta.clear();
+        self.memo.clear();
+        self.big_memo.clear();
+    }
+
     fn make(&mut self, t: Term) -> Id {
         if let Some(&v) = self.ids.get(&t) {
             return v;
@@ -285,7 +297,8 @@ impl RouteArena {
             };
             return val == Some(m);
         }
-        if self.width[t] == 0 {
+        let cacheable = self.width[t] == 0 && self.size[t] >= 5;
+        if cacheable {
             if m < 16 {
                 let hit = 1u32 << m;
                 if let Some(&v) = self.memo[t].get(table_idx) {
@@ -308,15 +321,60 @@ impl RouteArena {
                         ans
                     })
             }
-            App(x, y) => tab.by_res[m as usize].iter().any(|&(f, a)| {
-                self.marked(x, env, f, table_idx, tab, fuel)
-                    && match a {
-                        None => true,
-                        Some(am) => self.marked(y, env, am, table_idx, tab, fuel),
+            App(x, y) => {
+                let y_term = self.terms[y];
+                let y_var = match y_term {
+                    Var(v) => Some(if v < env.len() {
+                        env[env.len() - 1 - v]
+                    } else {
+                        Some(0)
+                    }),
+                    _ => None,
+                };
+                let (mut failed_f, mut passed_f) = (0u64, 0u64);
+                let mut found = false;
+                for &(f, a) in &tab.by_res[m as usize] {
+                    if *fuel == 0 {
+                        break;
                     }
-            }),
+                    if let Some(am) = a {
+                        if (matches!(y_term, Lam(_)) && am == 0)
+                            || y_var.is_some_and(|val| val != Some(am))
+                        {
+                            continue;
+                        }
+                    }
+                    let bit = if f < 64 { 1u64 << f } else { 0 };
+                    if failed_f & bit != 0 {
+                        continue;
+                    }
+                    let left = if passed_f & bit != 0 {
+                        true
+                    } else if self.marked(x, env, f, table_idx, tab, fuel) {
+                        passed_f |= bit;
+                        true
+                    } else {
+                        if *fuel != 0 {
+                            failed_f |= bit;
+                        }
+                        false
+                    };
+                    if left {
+                        let right = match a {
+                            None => true,
+                            Some(_) if y_var.is_some() => true,
+                            Some(am) => self.marked(y, env, am, table_idx, tab, fuel),
+                        };
+                        if right {
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                found
+            }
         };
-        if self.width[t] == 0 && *fuel != 0 {
+        if cacheable && *fuel != 0 {
             if m < 16 {
                 let hit = 1u32 << m;
                 let memo = &mut self.memo[t];

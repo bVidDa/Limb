@@ -1,14 +1,14 @@
 //! `limb prove` subcommand — single-LID proving and streaming resumable census certification.
 
 use limb_codec::{Limits, Rank};
-use limb_eval::grammar::first_compact;
+use limb_eval::Engine;
 use limb_index::classes::sha256::Sha256;
-use limb_prove::cert::{
-    format_one_way_link, format_route_cert, prove_normal, CertBatch, DivergenceCert, NormalCert,
-};
+use limb_prove::cert::{format_route_cert, prove_normal, CertBatch, DivergenceCert, NormalCert};
 use limb_prove::memory::DivergenceMemory;
 use limb_prove::queue::{Queue, QueueConfig};
-use limb_prove::routes::{find_fast_chain, search_route, RouteCert, RouteMode, RouteOutcome};
+use limb_prove::routes::{
+    find_fast_chain, search_route, RouteArena, RouteCert, RouteMode, RouteOutcome,
+};
 use limb_prove::schemes::{find_scheme, format_scheme_batch};
 use limb_prove::signs::TriSigns;
 use limb_prove::tables;
@@ -169,10 +169,18 @@ fn write_checkpoint(
         s.divergences + s.normals, s.divergences, s.normals, s.links, s.routes, s.late_pos, s.open,
     );
     if final_hash {
-        let names = "certs.txt links.txt routes.txt late_pos.txt open.txt signos.bin known.bin";
+        let names = [
+            "certs.txt",
+            "links.txt",
+            "routes.txt",
+            "late_pos.txt",
+            "open.txt",
+            "signos.bin",
+            "known.bin",
+        ];
         let rows: Vec<String> = names
-            .split_whitespace()
-            .map(|n| Ok(format!("    \"{n}\": \"{}\"", sha256_file(&dir.join(n))?)))
+            .par_iter()
+            .map(|&n| Ok(format!("    \"{n}\": \"{}\"", sha256_file(&dir.join(n))?)))
             .collect::<Result<_, String>>()?;
         out.push_str(",\n  \"sha256\": {\n");
         out.push_str(&rows.join(",\n"));
@@ -224,33 +232,63 @@ fn load_checkpoint(dir: &Path, limit: u64) -> Result<(u64, CensusStats, TriSigns
     Ok((end, stats, tri))
 }
 
-fn resolve_head(
-    lid: u64,
-    max_nodes: usize,
-    want_routes: bool,
-) -> Option<Result<CertRow, RouteCert>> {
-    if let Some(div) = prove_rigid_divergence(lid, 6, max_nodes) {
-        return Some(Ok(CertRow::Div(div)));
-    }
-    if want_routes {
-        let steps: &[(RouteMode, usize, usize)] = &[
-            (RouteMode::HeadLinear, 48, 1024),
-            (RouteMode::LightLinear, 48, 1024),
-        ];
-        if let Some(out) = find_fast_chain(lid, steps, &[]) {
-            return Some(match out {
-                RouteOutcome::Route(rc) => Err(rc),
-                RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
-            });
-        }
-    }
-    None
+enum PendingOutcome {
+    Div(CertRow),
+    Route(RouteCert),
+    LateNormal(Option<NormalCert>),
+    Open,
 }
 
-fn resolve_tail(lid: u64, want_routes: bool, deep: bool) -> Option<Result<CertRow, RouteCert>> {
-    if want_routes {
+#[allow(clippy::too_many_arguments)]
+fn resolve_pending(
+    lid: u64,
+    engine: &mut Engine,
+    arena: &mut RouteArena,
+    max_nodes: usize,
+    want_routes: bool,
+    deep: bool,
+    cert_normals: bool,
+) -> PendingOutcome {
+    // Stage 1: rigid Ω + HeadLinear/LightLinear BEFORE first_compact.
+    if let Some(div) = prove_rigid_divergence(lid, 6, max_nodes) {
+        return PendingOutcome::Div(CertRow::Div(div));
+    }
+    let root = if want_routes {
+        arena.clear();
+        let root = arena.load_lid(lid);
+        if let Some(r) = root {
+            let head_steps: &[(RouteMode, usize, usize)] = &[
+                (RouteMode::HeadLinear, 48, 1024),
+                (RouteMode::LightLinear, 48, 1024),
+            ];
+            if let Some(out) = arena.find_chain(lid, r, head_steps, &[]) {
+                return match out {
+                    RouteOutcome::Route(rc) => PendingOutcome::Route(rc),
+                    RouteOutcome::Table(dc) => PendingOutcome::Div(CertRow::Div(dc)),
+                };
+            }
+        }
+        root
+    } else {
+        None
+    };
+
+    // Stage 2: cheap 16k first_compact probe catches ~95% of late positives BEFORE BestFirst.
+    let rank = Rank::Small(lid);
+    if engine
+        .first_compact_one(&rank, &[COMPACT_QUOTAS[0]], COMPACT_BITS)
+        .is_some()
+    {
+        let nc = cert_normals
+            .then(|| prove_normal(lid, 4096, max_nodes))
+            .flatten();
+        return PendingOutcome::LateNormal(nc);
+    }
+
+    // Stage 3: BestFirst [-> FullStrategies] reusing the already-loaded RouteArena from Stage 1.
+    if let Some(r) = root {
         let cat = tables::catalog();
-        let steps: &[(RouteMode, usize, usize)] = if deep {
+        let tail_steps: &[(RouteMode, usize, usize)] = if deep {
             &[
                 (RouteMode::BestFirst, 32, 512),
                 (RouteMode::FullStrategies, 48, 1024),
@@ -258,14 +296,25 @@ fn resolve_tail(lid: u64, want_routes: bool, deep: bool) -> Option<Result<CertRo
         } else {
             &[(RouteMode::BestFirst, 32, 512)]
         };
-        if let Some(out) = find_fast_chain(lid, steps, cat) {
-            return Some(match out {
-                RouteOutcome::Route(rc) => Err(rc),
-                RouteOutcome::Table(dc) => Ok(CertRow::Div(dc)),
-            });
+        if let Some(out) = arena.find_chain(lid, r, tail_steps, cat) {
+            return match out {
+                RouteOutcome::Route(rc) => PendingOutcome::Route(rc),
+                RouteOutcome::Table(dc) => PendingOutcome::Div(CertRow::Div(dc)),
+            };
         }
     }
-    None
+
+    // Stage 4: Deep [65k, 320k] first_compact ONLY on the tiny unresolved residual.
+    if engine
+        .first_compact_one(&rank, &COMPACT_QUOTAS[1..], COMPACT_BITS)
+        .is_some()
+    {
+        let nc = cert_normals
+            .then(|| prove_normal(lid, 4096, max_nodes))
+            .flatten();
+        return PendingOutcome::LateNormal(nc);
+    }
+    PendingOutcome::Open
 }
 
 fn next_str<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
@@ -446,7 +495,7 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
         }
         if let Some(lw) = &mut links_w {
             for (lid, target, path, neg) in chunk.links {
-                writeln!(lw, "{}", format_one_way_link(lid, target, &path))
+                writeln!(lw, "{lid} {target} {path} -")
                     .map_err(|e| format!("write links failed: {e}"))?;
                 stats.links += 1;
                 if neg {
@@ -457,93 +506,46 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
             }
         }
 
-        // Stage 1: rigid Ω + HeadLinear BEFORE first_compact.
-        let mut after_head = Vec::new();
-        for (lid, res) in chunk
-            .pending
-            .par_iter()
-            .map(|&lid| (lid, resolve_head(lid, opts.max_nodes, want_routes)))
-            .collect::<Vec<_>>()
-        {
-            match res {
-                Some(Ok(row)) => {
-                    chunk_negs.push(lid);
-                    chunk_certs.push(row);
-                }
-                Some(Err(rc)) => {
-                    chunk_routes.push(rc);
-                    chunk_negs.push(lid);
-                }
-                None => after_head.push(lid),
-            }
-        }
-
-        // Stage 2: cheap 16k first_compact probe catches ~95% of late positives BEFORE BestFirst
-        // without burning 320k work on divergent BestFirst terms.
-        if !after_head.is_empty() {
-            let ranks: Vec<Rank> = after_head.iter().copied().map(Rank::Small).collect();
-            let fast_compact = first_compact(&ranks, vec![COMPACT_QUOTAS[0]], COMPACT_BITS, true);
-            let mut rem = Vec::new();
-            let mut late_hits = Vec::new();
-            for (lid, hit) in after_head.into_iter().zip(fast_compact) {
-                if hit.is_some() {
-                    if opts.cert_normals {
-                        late_hits.push(lid);
-                    } else {
+        // Fused Stages 1-4 per-LID sharing one Engine and one RouteArena per Rayon worker.
+        if !chunk.pending.is_empty() {
+            let resolved: Vec<(u64, PendingOutcome)> = chunk
+                .pending
+                .par_iter()
+                .map_init(
+                    || (Engine::default(), RouteArena::default()),
+                    |(engine, arena), &lid| {
+                        (
+                            lid,
+                            resolve_pending(
+                                lid,
+                                engine,
+                                arena,
+                                opts.max_nodes,
+                                want_routes,
+                                opts.deep,
+                                opts.cert_normals,
+                            ),
+                        )
+                    },
+                )
+                .collect();
+            for (lid, outcome) in resolved {
+                match outcome {
+                    PendingOutcome::Div(row) => {
+                        chunk_negs.push(lid);
+                        chunk_certs.push(row);
+                    }
+                    PendingOutcome::Route(rc) => {
+                        chunk_routes.push(rc);
+                        chunk_negs.push(lid);
+                    }
+                    PendingOutcome::LateNormal(nc) => {
+                        if let Some(norm) = nc {
+                            chunk_certs.push(CertRow::Norm(norm));
+                        }
                         chunk_late.push(lid);
                     }
-                } else {
-                    rem.push(lid);
-                }
-            }
-            // Stage 3: BestFirst [-> FullStrategies] sharing a single RouteArena.
-            let mut after_tail = Vec::new();
-            if !rem.is_empty() {
-                for (lid, res) in rem
-                    .par_iter()
-                    .map(|&lid| (lid, resolve_tail(lid, want_routes, opts.deep)))
-                    .collect::<Vec<_>>()
-                {
-                    match res {
-                        Some(Ok(row)) => {
-                            chunk_negs.push(lid);
-                            chunk_certs.push(row);
-                        }
-                        Some(Err(rc)) => {
-                            chunk_routes.push(rc);
-                            chunk_negs.push(lid);
-                        }
-                        None => after_tail.push(lid),
-                    }
-                }
-            }
-            // Stage 4: Deep [65k, 320k] first_compact ONLY on the tiny unresolved residual.
-            if !after_tail.is_empty() {
-                let ranks: Vec<Rank> = after_tail.iter().copied().map(Rank::Small).collect();
-                let deep_compact =
-                    first_compact(&ranks, COMPACT_QUOTAS[1..].to_vec(), COMPACT_BITS, true);
-                for (lid, hit) in after_tail.into_iter().zip(deep_compact) {
-                    if hit.is_some() {
-                        if opts.cert_normals {
-                            late_hits.push(lid);
-                        } else {
-                            chunk_late.push(lid);
-                        }
-                    } else {
-                        chunk_open.push(lid);
-                    }
-                }
-            }
-            if opts.cert_normals && !late_hits.is_empty() {
-                for (lid, nc) in late_hits
-                    .par_iter()
-                    .map(|&lid| (lid, prove_normal(lid, 4096, opts.max_nodes)))
-                    .collect::<Vec<_>>()
-                {
-                    if let Some(norm) = nc {
-                        chunk_certs.push(CertRow::Norm(norm));
-                    }
-                    chunk_late.push(lid);
+                    PendingOutcome::Open => chunk_open.push(lid),
                 }
             }
         }
@@ -580,13 +582,13 @@ pub fn cmd_prove(args: &[String]) -> Result<(), String> {
             &mut tri_signs
         };
         active_signs.extend_chunk(start, end, &chunk_negs, &chunk_open);
-        flush_all(
-            &mut certs_w,
-            &mut [&mut links_w, &mut routes_w, &mut late_w, &mut open_w],
-        )?;
         start = end;
         chunks_done += 1;
         if chunks_done.is_multiple_of(32) {
+            flush_all(
+                &mut certs_w,
+                &mut [&mut links_w, &mut routes_w, &mut late_w, &mut open_w],
+            )?;
             if let Some(dir) = dir_buf.as_deref() {
                 write_checkpoint(dir, limit, start, stats, active_signs, false)?;
             }
