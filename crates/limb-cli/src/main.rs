@@ -5,6 +5,7 @@ mod bench;
 mod cmd_ait;
 mod cmd_classes;
 mod cmd_close;
+mod cmd_extract_ir;
 mod cmd_golf;
 mod cmd_prove;
 mod cmd_prove_tree;
@@ -27,6 +28,7 @@ fn usage() -> &'static str {
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
        limb prove   (--lam <expr|@file> | --blc <bits|@file> [--cert <file>] [--steps N] [--nodes N] [--work N] [--deep] | --lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
        limb close   <open.txt> --out-dir <dir> [--signs <bin> --known <bin> --limit <N>] [--fast]\n\
+       limb extract-ir (--lid <u64> | --lam <expr|@file> | --blc <bits|@file> | --batch <open.txt>) [--events N] [--mode strong|whnf] [--out <file.json>]\n\
        limb ait     (census <min> <max> [--certs <f>] | bb <min> <max> | omega [--max-bits N] | solomonoff <max_bits> [--top K])\n\
        limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
@@ -411,6 +413,7 @@ fn run() -> Result<(), String> {
         }
         Some("prove") => cmd_prove::cmd_prove(&args[1..]),
         Some("close") => cmd_close::cmd_close(&args[1..]),
+        Some("extract-ir") => cmd_extract_ir::cmd_extract_ir(&args[1..]),
         Some("classes") => cmd_classes::cmd_classes(&args[1..]),
         Some("ait") => cmd_ait::cmd_ait(&args[1..]),
         Some("index") => cmd_index(&args[1..]),
