@@ -98,6 +98,45 @@ pub fn a114852(bits: usize) -> u128 {
     count_table_u128(bits)[bits][0]
 }
 
+/// Exact beta-normal DP tables `(N, A_nf)` where `N[len][depth]` counts all beta-normal BLC
+/// terms of exact bit-length `len` with free variables `< depth`, and `A_nf[len][depth]` counts
+/// neutral (non-lambda) beta-normal terms.
+pub fn nf_count_tables_u128(max_bits: usize) -> (Vec<Vec<u128>>, Vec<Vec<u128>>) {
+    let max_d = max_bits / 2 + 2;
+    let mut nf = vec![vec![0u128; max_d + 1]; max_bits + 1];
+    let mut anf = vec![vec![0u128; max_d + 1]; max_bits + 1];
+    for n in 2..=max_bits {
+        let d_lim = max_d.min((max_bits - n) / 2 + 1);
+        for d in 0..=d_lim {
+            let mut neutral = u128::from(n - 2 < d);
+            if n >= 6 {
+                for j in 2..=n - 4 {
+                    let a = anf[j][d];
+                    let b = nf[n - 2 - j][d];
+                    if a != 0 && b != 0 {
+                        neutral = neutral.saturating_add(a.saturating_mul(b));
+                    }
+                }
+            }
+            anf[n][d] = neutral;
+            let mut total = neutral;
+            if d < max_d {
+                total = total.saturating_add(nf[n - 2][d + 1]);
+            }
+            nf[n][d] = total;
+        }
+    }
+    (nf, anf)
+}
+
+/// Exact closed beta-normal BLC term count `N(bits, 0)` as `u128` for `bits <= 130`.
+pub fn a114852_nf(bits: usize) -> u128 {
+    if bits < 4 {
+        return 0;
+    }
+    nf_count_tables_u128(bits).0[bits][0]
+}
+
 #[inline]
 const fn min_subterm_bits(depth: u64) -> u64 {
     if depth == 0 {
@@ -118,6 +157,7 @@ pub struct PrefixState {
     pub pending_len: usize,
     pub is_left: bool,
     pub has_redex: bool,
+    pub uses_outer: bool,
     pub weight: u128,
 }
 
@@ -133,14 +173,26 @@ impl PrefixState {
             pending_len: 0,
             is_left: false,
             has_redex: false,
+            uses_outer: false,
             weight,
         }
     }
 }
 
-/// Compute exact completion weight of a prefix state using `table[len][depth]`.
-fn completion_weight(
-    table: &[Vec<u128>],
+struct SplitTables {
+    total: Vec<Vec<u128>>,
+    nf: Vec<Vec<u128>>,
+    anf: Vec<Vec<u128>>,
+    skip_normal: bool,
+    skip_dead_outer: bool,
+}
+
+/// Compute exact completion count over `first_tbl` (current slot) and `rest_tbl` (pending slots),
+/// optionally shifting every slot depth down by `depth_shift` (0 or 1).
+fn convolve_weight(
+    first_tbl: &[Vec<u128>],
+    rest_tbl: &[Vec<u128>],
+    depth_shift: usize,
     depth: u64,
     budget: u64,
     pending: &[(usize, u64)],
@@ -149,34 +201,37 @@ fn completion_weight(
     for &(_, d) in pending {
         total_bits += min_subterm_bits(d) as usize;
     }
-    if total_bits >= table.len() {
+    if total_bits >= first_tbl.len() {
         return 0;
     }
-    let d0 = depth as usize;
-    if d0 >= table[0].len() {
+    let Some(d0) = (depth as usize).checked_sub(depth_shift) else {
+        return 0;
+    };
+    if d0 >= first_tbl[0].len() {
         return 0;
     }
     if pending.is_empty() {
-        return table[total_bits][d0];
+        return first_tbl[total_bits][d0];
     }
     let mut cur = vec![0u128; total_bits + 1];
     let mut next = vec![0u128; total_bits + 1];
     for l in 2..=total_bits {
-        cur[l] = table[l][d0];
+        cur[l] = first_tbl[l][d0];
     }
     for &(_, d) in pending {
-        let di = d as usize;
-        if di >= table[0].len() {
+        let Some(di) = (d as usize).checked_sub(depth_shift) else {
+            return 0;
+        };
+        if di >= rest_tbl[0].len() {
             return 0;
         }
         next.fill(0);
-        let min_l = min_subterm_bits(d) as usize;
         for (a, &ca) in cur.iter().enumerate() {
             if ca == 0 {
                 continue;
             }
-            for b in min_l..=(total_bits - a) {
-                let tb = table[b][di];
+            for b in 2..=(total_bits - a) {
+                let tb = rest_tbl[b][di];
                 if tb != 0 {
                     next[a + b] = next[a + b].saturating_add(ca.saturating_mul(tb));
                 }
@@ -187,32 +242,94 @@ fn completion_weight(
     cur[total_bits]
 }
 
+fn state_weight(tbl: &SplitTables, st: &PrefixState) -> u128 {
+    let pend = &st.pending[..st.pending_len];
+    if st.index == 0 {
+        let bits = st.budget as usize;
+        let all = tbl.total[bits][0];
+        let nf = if tbl.skip_normal { tbl.nf[bits][0] } else { 0 };
+        let red = all.saturating_sub(nf);
+        if tbl.skip_dead_outer && bits >= 6 {
+            let dead_all = tbl.total[bits - 2][0];
+            let dead_nf = if tbl.skip_normal {
+                tbl.nf[bits - 2][0]
+            } else {
+                0
+            };
+            return red.saturating_sub(dead_all.saturating_sub(dead_nf));
+        }
+        return red;
+    }
+    let c_all = convolve_weight(&tbl.total, &tbl.total, 0, st.depth, st.budget, pend);
+    let track_dead = tbl.skip_dead_outer && !st.uses_outer;
+    let c_dead = if track_dead {
+        convolve_weight(&tbl.total, &tbl.total, 1, st.depth, st.budget, pend)
+    } else {
+        0
+    };
+    let live = c_all.saturating_sub(c_dead);
+    if !tbl.skip_normal || st.has_redex {
+        return live;
+    }
+    let first_nf = if st.is_left { &tbl.anf } else { &tbl.nf };
+    let c_nf = convolve_weight(first_nf, &tbl.nf, 0, st.depth, st.budget, pend);
+    let c_nf_dead = if track_dead {
+        convolve_weight(first_nf, &tbl.nf, 1, st.depth, st.budget, pend)
+    } else {
+        0
+    };
+    live.saturating_sub(c_nf.saturating_sub(c_nf_dead))
+}
+
 /// Split the closed BLC enumeration space of exact length `bits` into weight-balanced
 /// independent [`PrefixState`] chunks, reordered by bit-reversal permutation for uniform
 /// Rayon work-stealing load balance.
 pub fn split_prefixes(bits: usize, target_tasks: usize) -> Vec<PrefixState> {
+    split_prefixes_filtered(bits, target_tasks, false, false)
+}
+
+/// Split the closed BLC enumeration space with optional exact normal-form and dead-outer-lambda
+/// filtering. Every returned `PrefixState.weight` equals the exact number of matching completions.
+pub fn split_prefixes_filtered(
+    bits: usize,
+    target_tasks: usize,
+    skip_normal: bool,
+    skip_dead_outer: bool,
+) -> Vec<PrefixState> {
     if !(4..=MAX_BLC_BITS).contains(&bits) {
         return Vec::new();
     }
-    let table = count_table_u128(bits);
-    let total = table[bits][0];
-    if total == 0 {
+    let total_tbl = count_table_u128(bits);
+    let (nf, anf) = if skip_normal {
+        nf_count_tables_u128(bits)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let tbl = SplitTables {
+        total: total_tbl,
+        nf,
+        anf,
+        skip_normal,
+        skip_dead_outer,
+    };
+    let mut root = PrefixState::root(bits, 0);
+    root.weight = state_weight(&tbl, &root);
+    if root.weight == 0 {
         return Vec::new();
     }
-    let root = PrefixState::root(bits, total);
     let tasks = target_tasks.max(1) as u128;
-    let threshold = (total / tasks).max(1024);
-    if total <= threshold || tasks <= 1 {
+    let threshold = (root.weight / tasks).max(1024);
+    if root.weight <= threshold || tasks <= 1 {
         return vec![root];
     }
     let mut out = Vec::with_capacity(target_tasks * 2);
-    split_recursive(&table, root, threshold, 0, &mut out);
+    split_recursive(&tbl, root, threshold, 0, &mut out);
     bit_reverse_interleave(&mut out);
     out
 }
 
 fn split_recursive(
-    table: &[Vec<u128>],
+    tbl: &SplitTables,
     state: PrefixState,
     threshold: u128,
     split_depth: usize,
@@ -221,7 +338,7 @@ fn split_recursive(
     if state.weight == 0 {
         return;
     }
-    if state.weight <= threshold || split_depth >= 12 || state.index + 2 >= MAX_NODES {
+    if state.weight <= threshold || split_depth >= 14 || state.index + 2 >= MAX_NODES {
         out.push(state);
         return;
     }
@@ -233,10 +350,15 @@ fn split_recursive(
         let rem = budget - 2 * k;
         let d = depth + k;
         let redex = state.has_redex || (state.is_left && k > 0);
+        let outer_ok = state.uses_outer || (i == 0 && k == 0);
         if state.pending_len > 0 {
             let (parent, a_depth) = state.pending[state.pending_len - 1];
             let min_a = min_subterm_bits(a_depth);
-            let max_dist = d.min(rem - 1);
+            let max_dist = if tbl.skip_normal && !redex {
+                d.min(rem.saturating_sub(7))
+            } else {
+                d.min(rem - 1)
+            };
             for distance in 1..=max_dist {
                 let mut child = state;
                 child.tree[parent].right = i + 1;
@@ -251,29 +373,28 @@ fn split_recursive(
                 child.pending_len -= 1;
                 child.is_left = false;
                 child.has_redex = redex;
-                child.weight = completion_weight(
-                    table,
-                    child.depth,
-                    child.budget,
-                    &child.pending[..child.pending_len],
-                );
+                child.uses_outer = outer_ok || distance == d;
+                child.weight = state_weight(tbl, &child);
                 if child.weight > 0 {
                     children.push(child);
                 }
             }
         } else if rem - 1 <= d {
-            // Single leaf completion right here: keep parent as a leaf task if we can't split cleanly.
-            let mut leaf = state;
-            leaf.tree[i] = Node {
-                k,
-                v: d - (rem - 1),
-                right: 0,
-            };
-            leaf.index = i + 1;
-            leaf.budget = 0;
-            leaf.has_redex = redex;
-            leaf.weight = 1;
-            children.push(leaf);
+            let leaf_outer = outer_ok || (rem - 1 == d);
+            if (!tbl.skip_normal || redex) && (!tbl.skip_dead_outer || leaf_outer) {
+                let mut leaf = state;
+                leaf.tree[i] = Node {
+                    k,
+                    v: d - (rem - 1),
+                    right: 0,
+                };
+                leaf.index = i + 1;
+                leaf.budget = 0;
+                leaf.has_redex = redex;
+                leaf.uses_outer = leaf_outer;
+                leaf.weight = 1;
+                children.push(leaf);
+            }
         }
         let min_d = min_subterm_bits(d);
         if rem >= 2 + 2 * min_d && state.pending_len < MAX_PENDING {
@@ -290,12 +411,8 @@ fn split_recursive(
             child.budget = rem - 2 - min_d;
             child.is_left = true;
             child.has_redex = redex;
-            child.weight = completion_weight(
-                table,
-                child.depth,
-                child.budget,
-                &child.pending[..child.pending_len],
-            );
+            child.uses_outer = outer_ok;
+            child.weight = state_weight(tbl, &child);
             if child.weight > 0 {
                 children.push(child);
             }
@@ -305,7 +422,7 @@ fn split_recursive(
         if child.budget == 0 {
             out.push(child);
         } else {
-            split_recursive(table, child, threshold, split_depth + 1, out);
+            split_recursive(tbl, child, threshold, split_depth + 1, out);
         }
     }
 }
@@ -337,25 +454,80 @@ pub fn enumerate_prefix<F>(state: &PrefixState, visit: &mut F)
 where
     F: FnMut(&[Node], bool),
 {
+    enumerate_prefix_filtered(state, false, false, visit);
+}
+
+/// Enumerate closed BLC completions of `state` with optional exact normal-form and
+/// dead-outer-lambda pruning (zero heap allocations).
+pub fn enumerate_prefix_filtered<F>(
+    state: &PrefixState,
+    skip_normal: bool,
+    skip_dead_outer: bool,
+    visit: &mut F,
+) where
+    F: FnMut(&[Node], bool),
+{
     if state.budget == 0 {
-        if state.index > 0 {
+        if state.index > 0
+            && (!skip_normal || state.has_redex)
+            && (!skip_dead_outer || state.uses_outer)
+        {
             visit(&state.tree[..state.index], state.has_redex);
         }
         return;
     }
     let mut tree = state.tree;
     let mut pending = state.pending;
-    generate(
-        &mut tree,
-        &mut pending,
-        state.index,
-        state.depth,
-        state.budget,
-        state.pending_len,
-        state.is_left,
-        state.has_redex,
-        visit,
-    );
+    match (skip_normal, skip_dead_outer) {
+        (false, false) => generate::<false, false, F>(
+            &mut tree,
+            &mut pending,
+            state.index,
+            state.depth,
+            state.budget,
+            state.pending_len,
+            state.is_left,
+            state.has_redex,
+            state.uses_outer,
+            visit,
+        ),
+        (true, false) => generate::<true, false, F>(
+            &mut tree,
+            &mut pending,
+            state.index,
+            state.depth,
+            state.budget,
+            state.pending_len,
+            state.is_left,
+            state.has_redex,
+            state.uses_outer,
+            visit,
+        ),
+        (false, true) => generate::<false, true, F>(
+            &mut tree,
+            &mut pending,
+            state.index,
+            state.depth,
+            state.budget,
+            state.pending_len,
+            state.is_left,
+            state.has_redex,
+            state.uses_outer,
+            visit,
+        ),
+        (true, true) => generate::<true, true, F>(
+            &mut tree,
+            &mut pending,
+            state.index,
+            state.depth,
+            state.budget,
+            state.pending_len,
+            state.is_left,
+            state.has_redex,
+            state.uses_outer,
+            visit,
+        ),
+    }
 }
 
 /// Enumerate every closed BLC term of exact bit-length `bits` (`4 <= bits <= 130`).
@@ -368,7 +540,7 @@ where
     }
     let mut tree = [Node::default(); MAX_NODES];
     let mut pending = [(0usize, 0u64); MAX_PENDING];
-    generate(
+    generate::<false, false, F>(
         &mut tree,
         &mut pending,
         0,
@@ -377,12 +549,13 @@ where
         0,
         false,
         false,
+        false,
         visit,
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn generate<F>(
+fn generate<const SKIP_NORMAL: bool, const SKIP_DEAD_OUTER: bool, F>(
     tree: &mut [Node; MAX_NODES],
     pending: &mut [(usize, u64); MAX_PENDING],
     i: usize,
@@ -391,27 +564,39 @@ fn generate<F>(
     pending_len: usize,
     is_left: bool,
     has_redex: bool,
+    uses_outer: bool,
     visit: &mut F,
 ) where
     F: FnMut(&[Node], bool),
 {
+    if SKIP_NORMAL && !has_redex && !is_left && budget < min_subterm_bits(depth) + 6 {
+        return;
+    }
+    if SKIP_DEAD_OUTER && !uses_outer && i > 0 && pending_len == 0 && budget < depth + 1 {
+        return;
+    }
     for k in 0..budget / 2 {
         let rem = budget - 2 * k;
         let d = depth + k;
         let redex = has_redex || (is_left && k > 0);
+        let outer_ok = uses_outer || (i == 0 && k == 0);
         if pending_len > 0 {
             let saved = pending[pending_len - 1];
             let (parent, a_depth) = saved;
             let min_a = min_subterm_bits(a_depth);
             tree[parent].right = i + 1;
-            let max_dist = d.min(rem - 1);
+            let max_dist = if SKIP_NORMAL && !redex {
+                d.min(rem.saturating_sub(7))
+            } else {
+                d.min(rem - 1)
+            };
             for distance in 1..=max_dist {
                 tree[i] = Node {
                     k,
                     v: d - distance,
                     right: 0,
                 };
-                generate(
+                generate::<SKIP_NORMAL, SKIP_DEAD_OUTER, F>(
                     tree,
                     pending,
                     i + 1,
@@ -420,27 +605,39 @@ fn generate<F>(
                     pending_len - 1,
                     false,
                     redex,
+                    outer_ok || distance == d,
                     visit,
                 );
             }
             pending[pending_len - 1] = saved;
         } else if rem - 1 <= d {
-            tree[i] = Node {
-                k,
-                v: d - (rem - 1),
-                right: 0,
-            };
-            visit(&tree[..=i], redex);
+            let leaf_outer = outer_ok || (rem - 1 == d);
+            if (!SKIP_NORMAL || redex) && (!SKIP_DEAD_OUTER || leaf_outer) {
+                tree[i] = Node {
+                    k,
+                    v: d - (rem - 1),
+                    right: 0,
+                };
+                visit(&tree[..=i], redex);
+            }
         }
         let min_d = min_subterm_bits(d);
-        if rem >= 2 + 2 * min_d {
+        let mut min_app = if SKIP_NORMAL && !redex && pending_len == 0 {
+            6 + min_d
+        } else {
+            2 + 2 * min_d
+        };
+        if SKIP_DEAD_OUTER && !outer_ok && pending_len == 0 {
+            min_app = min_app.max(d + 5);
+        }
+        if rem >= min_app {
             tree[i] = Node {
                 k,
                 v: APP,
                 right: 0,
             };
             pending[pending_len] = (i, d);
-            generate(
+            generate::<SKIP_NORMAL, SKIP_DEAD_OUTER, F>(
                 tree,
                 pending,
                 i + 1,
@@ -449,6 +646,7 @@ fn generate<F>(
                 pending_len + 1,
                 true,
                 redex,
+                outer_ok,
                 visit,
             );
         }
@@ -512,6 +710,87 @@ mod tests {
             }
             assert_eq!(sum_weights, a114852(bits));
             assert_eq!(split_count, a114852(bits));
+        }
+    }
+
+    #[test]
+    fn nf_dp_and_filtered_enumeration_match_full_set_exact() {
+        let total = count_table_u128(22);
+        let (nf, _) = nf_count_tables_u128(22);
+        for bits in 10..=22 {
+            let mut full_reducible = 0u128;
+            let mut full_normal = 0u128;
+            let mut full_live_red = 0u128;
+            let mut full_live_all = 0u128;
+            enumerate_closed(bits, &mut |tree, has_redex| {
+                let is_dead_outer = tree[0].k > 0 && !tree.iter().any(|n| n.v == 0);
+                if has_redex {
+                    full_reducible += 1;
+                    if !is_dead_outer {
+                        full_live_red += 1;
+                    }
+                } else {
+                    full_normal += 1;
+                }
+                if !is_dead_outer {
+                    full_live_all += 1;
+                }
+            });
+            assert_eq!(full_normal, nf[bits][0], "NF DP mismatch at {bits}");
+            assert_eq!(
+                full_reducible,
+                total[bits][0] - nf[bits][0],
+                "reducible count mismatch at {bits}"
+            );
+            assert_eq!(
+                full_live_all,
+                total[bits][0] - total[bits - 2][0],
+                "live count mismatch at {bits}"
+            );
+            assert_eq!(
+                full_live_red,
+                (total[bits][0] - nf[bits][0]) - (total[bits - 2][0] - nf[bits - 2][0]),
+                "live reducible count mismatch at {bits}"
+            );
+
+            for &(skip_n, skip_d, expected) in &[
+                (true, false, full_reducible),
+                (false, true, full_live_all),
+                (true, true, full_live_red),
+            ] {
+                let prefixes = split_prefixes_filtered(bits, 32, skip_n, skip_d);
+                let mut got = 0u128;
+                let mut wsum = 0u128;
+                for p in &prefixes {
+                    wsum += p.weight;
+                    let mut local = 0u128;
+                    enumerate_prefix_filtered(p, skip_n, skip_d, &mut |tree, has_redex| {
+                        local += 1;
+                        assert_eq!(blc_width(tree), bits as u64);
+                        assert_eq!(has_redex, edges::first_redex(tree).is_some());
+                        if skip_n {
+                            assert!(has_redex);
+                        }
+                        if skip_d {
+                            let is_dead = tree[0].k > 0 && !tree.iter().any(|n| n.v == 0);
+                            assert!(!is_dead);
+                        }
+                    });
+                    assert_eq!(
+                        local, p.weight,
+                        "weight mismatch at {bits} ({skip_n},{skip_d})"
+                    );
+                    got += local;
+                }
+                assert_eq!(
+                    wsum, expected,
+                    "total weight mismatch at {bits} ({skip_n},{skip_d})"
+                );
+                assert_eq!(
+                    got, expected,
+                    "total visited mismatch at {bits} ({skip_n},{skip_d})"
+                );
+            }
         }
     }
 }

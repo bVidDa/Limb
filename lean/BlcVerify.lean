@@ -3,12 +3,14 @@ import Routes
 import Theory.Schemes
 import Theory.Patterns
 import Theory.Rates
+import Theory.Unitaries
+import Theory.Intersections
 
 /-!
 Independent Lean 4 Binary Lambda Calculus (BLC) parser and certificate verifier.
 Parses Tromp's prefix-free BLC bitstrings (`0`/`1` ASCII) directly into `Limb.Trap.Term`
 (0-based De Bruijn indices, matching `limb-codec::blc` bit-for-bit) and proves soundness
-of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, and `BS` certificates with zero LID ceiling.
+of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, and `BI` certificates with zero LID ceiling.
 -/
 open Limb.Trap Limb.Trap.Term Limb.Verify
 namespace Limb.BlcVerify
@@ -268,6 +270,111 @@ theorem blcSchemeVerified {bits head pre required left w m rest}
   | none => rw [e] at h; contradiction
   | some res => exact res.down.1
 
+/-- Verify a BLC unitary-rate infinite marking table certificate (`BU`). -/
+def verifyBlcUnitary (bits : String) (pre : List Path) (lams extra : Nat) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match eq : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨v, hw⟩ ← walk t pre
+    match hl : Limb.Theory.Rates.stripLams lams v with
+    | none => none
+    | some u =>
+      match he : Limb.Theory.Rates.stripExtra extra u with
+      | none => none
+      | some w =>
+        if hu : Limb.Theory.Unitaries.evalU [] w = some (0, 0) then
+          return ⟨t, eq, backwards hw (Limb.Theory.Rates.stripLams_bad hl
+            (noNormalForm Limb.Theory.Unitaries.uSafe
+              (Limb.Theory.Unitaries.uStripExtra he
+                (Limb.Theory.Unitaries.evalU_sound hu initial (fun _ _ _ h => by simp at h)))))⟩
+        else none
+
+theorem blcUnitaryVerified {bits pre lams extra}
+    (h : (verifyBlcUnitary bits pre lams extra).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcUnitary bits pre lams extra with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Verify a BLC generalized nested-λ affine-rate certificate (`BNR`). -/
+def verifyBlcNestedRate (bits : String) (pre : List Path) (lams extra p a b : Nat) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match eq : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨v, hw⟩ ← walk t pre
+    match hl : Limb.Theory.Rates.stripLams lams v with
+    | none => none
+    | some u =>
+      match he : Limb.Theory.Rates.stripExtra extra u with
+      | some (app f g) =>
+        if hfg : f = g then
+          match hf : f with
+          | lam body =>
+            match hi : Limb.Theory.Rates.stripIter (p + 1) body with
+            | some (lam z) =>
+              if hsym : Limb.Theory.Unitaries.evalNested 0 z =
+                  some (.y a (b + 1) 0 a (b + 1) (.zcap 0)) then
+                return ⟨t, eq, backwards hw (Limb.Theory.Rates.stripLams_bad hl
+                  (noNormalForm Limb.Theory.Rates.safe
+                    (Limb.Theory.Rates.stripExtra_holds he (by
+                      have hF : ∀ Γ, Limb.Theory.Rates.holds Γ
+                          (lam (Limb.Theory.Rates.iter (p + 1) (var 0) (lam z))) (1, 0) :=
+                        fun Γ => Limb.Theory.Rates.finish p (fun r => a * r + b + 1) fun r =>
+                          Limb.Theory.Rates.function fun s k => by
+                            obtain ⟨v, mv, hv⟩ := Limb.Theory.Unitaries.evalNested_sound hsym
+                              (push (push Γ (some (Limb.Theory.Rates.C (r + 1) 0)))
+                                (some (Limb.Theory.Rates.C s k))) rfl rfl
+                            have veq : v = Limb.Theory.Rates.takes (a * r + b + 1) s k := by
+                              by_cases hk : a * r + (b + 1) ≤ k
+                              · obtain ⟨_, e⟩ := hv.1 hk
+                                rw [e, Limb.Theory.Rates.takes, ite_eq_left (by omega)]
+                                simp [Nat.add_assoc]
+                              · have hb := hv.2 (by omega)
+                                rw [Limb.Theory.Rates.takes, ite_eq_right (by omega)]
+                                exact Prod.ext hb.1 (Nat.eq_zero_of_le_zero hb.2)
+                            exact veq ▸ mv
+                      rw [← hfg, hf, Limb.Theory.Rates.stripIter_eq hi]
+                      exact Limb.Theory.Rates.use (hF initial) (hF initial)))))⟩
+              else none
+            | _ => none
+          | _ => none
+        else none
+      | _ => none
+
+theorem blcNestedRateVerified {bits pre lams extra p a b}
+    (h : (verifyBlcNestedRate bits pre lams extra p a b).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcNestedRate bits pre lams extra p a b with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Verify a BLC finite mark-intersection certificate (`BI`). -/
+def verifyBlcInter (bits : String) (rs : List Limb.Theory.Intersections.Row)
+    (paths : List Path) : Bool :=
+  match parseBlc bits with
+  | none => false
+  | some t =>
+    match walk t paths with
+    | none => false
+    | some ⟨u, _⟩ => Limb.Theory.Intersections.check rs u
+
+theorem blcInterVerified {bits rs paths}
+    (h : verifyBlcInter bits rs paths = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  unfold verifyBlcInter at h
+  cases e : parseBlc bits with
+  | none => rw [e] at h; contradiction
+  | some t =>
+    rw [e] at h
+    cases w : walk t paths with
+    | none => simp [w] at h
+    | some pair =>
+      obtain ⟨u, s⟩ := pair
+      simp only [w] at h
+      exact ⟨t, rfl, backwards s (Limb.Theory.Intersections.sound h)⟩
+
 -- Golden compile-time kernel checks across all BLC tags (including > 43-bit terms).
 #guard parseBlc "0010" == some (lam (var 0))
 #guard parseBlc "0000110" == some (lam (lam (var 1)))
@@ -285,6 +392,11 @@ theorem blcSchemeVerified {bits head pre required left w m rest}
   let nf40 := p18 ++ "0010"
   let rec46 := "0000000000000000000001000001110110000001110110" -- 46-bit: λ^{10}. (λx y. x x)^2
   let rate44 := "00000000000001000110000111010000110000111010" -- 44-bit: λ^6. (λx. x (λy. x y))^2
+  let unitary41 := "01000110100001100001011100011001100111010" -- 41-bit: LID 154798569
+  let nested40 := "0100011010000110000111000011100111000110" -- 40-bit: LID 31818537
+  let interRows : List Limb.Theory.Intersections.Row :=
+    [(1, [0], 1), (0, [], 0), (0, [1], 1), (0, [1], 2), (2, [2], 1)]
+  let badInterRows : List Limb.Theory.Intersections.Row := [(0, [0], 1), (1, [0], 1)]
   let scheme48 := "010100000101110110011010000001011101100110100010" -- 48-bit: (λx y. x x (y y))^2 I
   let schemePhase : Option Limb.Theory.Schemes.Phase :=
     parseSchemePhase "aallaav1v1av0v0llaav1v1av0v0v0" "r0,r" "r" "av0v0"
@@ -318,10 +430,21 @@ theorem blcSchemeVerified {bits head pre required left w m rest}
   (verifyBlcRate rate44 [] 6 0 0 1 0).isSome &&
   (verifyBlcRate norm46 [] 18 0 0 1 0).isNone &&
   -- BS (parametric scheme)
-  schemeOk
+  schemeOk &&
+  -- BU (unitary-rate infinite table)
+  (verifyBlcUnitary unitary41 [[]] 0 0).isSome &&
+  (verifyBlcUnitary norm46 [[]] 0 0).isNone &&
+  -- BNR (nested-λ affine rate)
+  (verifyBlcNestedRate nested40 [[]] 0 0 0 1 0).isSome &&
+  (verifyBlcNestedRate norm46 [[]] 0 0 0 1 0).isNone &&
+  -- BI (mark intersection table)
+  verifyBlcInter omegaBlc interRows [] &&
+  verifyBlcInter wideBlc interRows [] &&
+  !verifyBlcInter "0010" interRows [] &&
+  !verifyBlcInter omegaBlc badInterRows []
 
-/-- Streaming auditor for `T`, `B`, `BN`, `BH`, `BR`, `BP`, `BA`, and `BS` certificate files.
-Enforces distinct BLC bitstrings across all verified term lines. -/
+/-- Streaming auditor for `T`, `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, and `BI`
+certificate files. Enforces distinct BLC bitstrings across all verified term lines. -/
 def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
   let mut tables : Array Batch.Table := #[]
   let mut seen : Std.HashMap String Unit := {}
@@ -428,6 +551,41 @@ def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
         unless (verifyBlcScheme blcBits (kind == "H") preSteps reqPath leftPath w ph more).isSome do
           throw (IO.userError s!"BLC scheme certificate rejected: {line}")
         seen := seen.insert blcBits ()
+        count := count + 1
+      else if tag == "BU" then
+        let [ls, es] := rest | throw (IO.userError s!"Malformed BU line: {line}")
+        if seen.contains bits then
+          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
+        let some pre := Limb.Theory.Schemes.parseSteps start | throw (IO.userError line)
+        let some lams := ls.toNat? | throw (IO.userError line)
+        let some extra := es.toNat? | throw (IO.userError line)
+        unless (verifyBlcUnitary bits pre lams extra).isSome do
+          throw (IO.userError s!"BLC unitary certificate rejected: {line}")
+        seen := seen.insert bits ()
+        count := count + 1
+      else if tag == "BNR" then
+        let [ls, es, ps, as, bs] := rest | throw (IO.userError s!"Malformed BNR line: {line}")
+        if seen.contains bits then
+          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
+        let some pre := Limb.Theory.Schemes.parseSteps start | throw (IO.userError line)
+        let some lams := ls.toNat? | throw (IO.userError line)
+        let some extra := es.toNat? | throw (IO.userError line)
+        let some p := ps.toNat? | throw (IO.userError line)
+        let some a := as.toNat? | throw (IO.userError line)
+        let some b := bs.toNat? | throw (IO.userError line)
+        unless (verifyBlcNestedRate bits pre lams extra p a b).isSome do
+          throw (IO.userError s!"BLC nested-rate certificate rejected: {line}")
+        seen := seen.insert bits ()
+        count := count + 1
+      else if tag == "BI" then
+        if rest.isEmpty then throw (IO.userError s!"Malformed BI line: {line}")
+        if seen.contains bits then
+          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
+        let some pre := Limb.Theory.Intersections.parseSteps start | throw (IO.userError line)
+        let some rs := rest.mapM Limb.Theory.Intersections.parseRow | throw (IO.userError line)
+        unless verifyBlcInter bits rs pre do
+          throw (IO.userError s!"BLC intersection certificate rejected: {line}")
+        seen := seen.insert bits ()
         count := count + 1
       else
         throw (IO.userError s!"Malformed BLC certificate line: {line}")

@@ -209,6 +209,45 @@ impl Nat {
         self.expr(Op::Add, b)
     }
 
+    pub fn sub_one(&self) -> Option<Self> {
+        match &self.0 {
+            Value::Small(0) => None,
+            Value::Small(n) => Some(Self::new(n - 1)),
+            Value::Expr(x) => match x.op {
+                Op::Add => {
+                    x.a.sub_one()
+                        .and_then(|a1| a1.add(&x.b))
+                        .or_else(|| x.b.sub_one().and_then(|b1| x.a.add(&b1)))
+                }
+                Op::Mul => {
+                    let a1 = x.a.sub_one()?;
+                    let b1 = x.b.sub_one()?;
+                    a1.mul(&x.b)?.add(&b1)
+                }
+                Op::Pow => {
+                    let k = x.b.small()?;
+                    if k == 0 {
+                        return None;
+                    }
+                    if k == 1 {
+                        return x.a.sub_one();
+                    }
+                    if k.is_multiple_of(2) {
+                        let half = x.a.pow(&Self::new(k / 2))?;
+                        let lo = half.sub_one()?;
+                        let hi = half.add(&Self::new(1))?;
+                        lo.mul(&hi)
+                    } else {
+                        let even = x.a.pow(&Self::new(k - 1))?;
+                        let even_m1 = even.sub_one()?;
+                        let a1 = x.a.sub_one()?;
+                        x.a.mul(&even_m1)?.add(&a1)
+                    }
+                }
+            },
+        }
+    }
+
     fn factor(&self) -> (Self, Self) {
         match &self.0 {
             Value::Small(n) => {
@@ -443,6 +482,81 @@ impl Nat {
     }
 }
 
+/// Exact affine symbolic natural `a * n + b` used by symbolic partial evaluation.
+#[derive(Clone)]
+pub(super) struct Linear {
+    pub(super) a: Nat,
+    pub(super) b: Nat,
+}
+
+impl Linear {
+    pub(super) fn new(n: u64) -> Self {
+        Self::constant(Nat::new(n))
+    }
+    pub(super) fn constant(b: Nat) -> Self {
+        Self { a: Nat::new(0), b }
+    }
+    pub(super) fn exact(&self) -> Option<&Nat> {
+        (self.a.small() == Some(0)).then_some(&self.b)
+    }
+    pub(super) fn small(&self) -> Option<u64> {
+        self.exact()?.small()
+    }
+    pub(super) fn positive(&self) -> bool {
+        self.b.small() != Some(0)
+    }
+    pub(super) fn sub_one(&self) -> Option<Self> {
+        Some(Self {
+            a: self.a.clone(),
+            b: self.b.sub_one()?,
+        })
+    }
+    pub(super) fn add(&self, x: &Self) -> Option<Self> {
+        Some(Self {
+            a: self.a.add(&x.a)?,
+            b: self.b.add(&x.b)?,
+        })
+    }
+    pub(super) fn mul(&self, x: &Self) -> Option<Self> {
+        if self.exact().is_none() && x.exact().is_none() {
+            return None;
+        }
+        Some(Self {
+            a: self.a.mul(&x.b)?.add(&self.b.mul(&x.a)?)?,
+            b: self.b.mul(&x.b)?,
+        })
+    }
+    pub(super) fn pow(&self, x: &Self) -> Option<Self> {
+        Some(Self::constant(self.exact()?.pow(x.exact()?)?))
+    }
+    pub(super) fn iterate(&self, k: &Nat, start: &Nat) -> Option<Self> {
+        let result = if k.small() == Some(0) {
+            start.clone()
+        } else if self.a.small() == Some(0) {
+            self.b.clone()
+        } else if self.a.small() == Some(1) {
+            start.add(&k.mul(&self.b)?)?
+        } else if self.b.small() == Some(0) {
+            start.mul(&self.a.pow(k)?)?
+        } else {
+            let mut k = k.small()?;
+            let (mut a, mut b, mut x) = (self.a.clone(), self.b.clone(), start.clone());
+            while k > 0 {
+                if k & 1 != 0 {
+                    x = a.mul(&x)?.add(&b)?;
+                }
+                k >>= 1;
+                if k != 0 {
+                    b = a.mul(&b)?.add(&b)?;
+                    a = a.mul(&a)?;
+                }
+            }
+            x
+        };
+        Some(Self::constant(result))
+    }
+}
+
 fn limited_mul(a: &BigUint, b: &BigUint, limit: u64) -> Option<BigUint> {
     if a.bits() + b.bits() > limit + 1 {
         return None;
@@ -514,6 +628,15 @@ mod tests {
         assert_eq!(n(1).pow_mod(u64::MAX, 0), None);
         assert_eq!(n(2).pow_mod(u64::MAX, 10), Some(5));
         assert_eq!(n(2).pow(&n(u64::MAX)).unwrap().value(u64::MAX), None);
+        assert_eq!(n(0).sub_one(), None);
+        assert_eq!(n(1).sub_one(), Some(n(0)));
+        assert_eq!(large.sub_one(), Some(n(u64::MAX)));
+        let p256 = n(2).pow(&n(256)).unwrap();
+        let p256_m1 = p256.sub_one().unwrap();
+        assert_eq!(
+            p256_m1.value(256),
+            Some((BigUint::from(1u8) << 256usize) - 1u8)
+        );
     }
 
     #[test]

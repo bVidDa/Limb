@@ -775,9 +775,16 @@ pub fn write_ait_census_json(
                 }
             });
         });
-        j.field_usize("cert_count", report.certs.len() + report.extra_certs.len());
+        j.field_usize("cert_count", report.total_certs());
         let certs_text = emit_certs.then(|| report.format_lean_certs());
         j.field_opt_str("certs_text", certs_text.as_deref());
+        j.field_raw_fn("open_blc", |arr| {
+            arr.arr(|a| {
+                for b in &report.open_blc {
+                    a.elem(|e| e.str_val(b));
+                }
+            });
+        });
     });
 }
 

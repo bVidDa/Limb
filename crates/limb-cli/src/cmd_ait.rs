@@ -14,7 +14,7 @@ use std::time::Instant;
 
 fn ait_usage() -> &'static str {
     "USAGE:\n  \
-       limb ait census <min_bits> <max_bits> [--certs <file>] [--steps N] [--nodes N] [--json]\n  \
+       limb ait census <min_bits> <max_bits> [--certs <file>] [--open-out <file>] [--steps N] [--nodes N] [--json]\n  \
        limb ait bb <min_bits> <max_bits> [--json]\n  \
        limb ait omega [--max-bits N] [--json]\n  \
        limb ait solomonoff <max_bits> [--top K] [--json]\n"
@@ -62,6 +62,7 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
 
     let mut cfg = CensusConfig::default();
     let mut certs_path: Option<&str> = None;
+    let mut open_out_path: Option<&str> = None;
     let mut as_json = false;
     let mut i = 2;
     while i < args.len() {
@@ -70,6 +71,10 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
                 i += 1;
                 certs_path = Some(args.get(i).ok_or("--certs requires a file path")?);
                 cfg.emit_certs = true;
+            }
+            "--open-out" => {
+                i += 1;
+                open_out_path = Some(args.get(i).ok_or("--open-out requires a file path")?);
             }
             "--steps" => {
                 i += 1;
@@ -93,6 +98,14 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
         let text = report.format_lean_certs();
         fs::write(path, text).map_err(|e| format!("failed to write certs to {path}: {e}"))?;
     }
+    if let Some(path) = open_out_path {
+        let mut text = String::new();
+        for b in &report.open_blc {
+            text.push_str(b);
+            text.push('\n');
+        }
+        fs::write(path, text).map_err(|e| format!("failed to write open BLC to {path}: {e}"))?;
+    }
     if as_json {
         let mut j = JsonBuf::new();
         write_ait_census_json(min_bits, max_bits, &report, cfg.emit_certs, &mut j);
@@ -105,9 +118,14 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
         "bits", "closed", "normal", "divergent", "open", "max_nf_bits", "beta_steps"
     );
     for r in &report.rows {
+        let max_nf = if r.max_nf_is_astronomical() {
+            format!(">2^{}", r.max_nf_bits_lb)
+        } else {
+            r.max_nf_bits.to_string()
+        };
         println!(
             "{:>4} {:>12} {:>12} {:>10} {:>8} {:>16} {:>14}",
-            r.bits, r.closed, r.normal, r.divergent, r.open, r.max_nf_bits, r.beta_steps
+            r.bits, r.closed, r.normal, r.divergent, r.open, max_nf, r.beta_steps
         );
     }
     println!(
@@ -123,8 +141,11 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
     if let Some(path) = certs_path {
         println!(
             "wrote {} BlcVerify.lean certs to {path}",
-            report.certs.len() + report.extra_certs.len()
+            report.total_certs()
         );
+    }
+    if let Some(path) = open_out_path {
+        println!("wrote {} open BLC terms to {path}", report.open_blc.len());
     }
     Ok(())
 }
@@ -174,9 +195,14 @@ fn cmd_ait_bb(args: &[String]) -> Result<(), String> {
             .as_deref()
             .map(|s| format!(" [{s}]"))
             .unwrap_or_default();
+        let bb = if e.bb_bits == num_bigint::BigUint::ZERO && e.bb_bits_lb > 0 {
+            format!(">2^{}", e.bb_bits_lb)
+        } else {
+            e.bb_bits.to_string()
+        };
         println!(
             "{:>4} {:>12} {:>18} {:>18}  {}{}",
-            e.bits, e.closed, e.bb_bits, e.cumulative_max, e.witness_blc, sym
+            e.bits, e.closed, bb, e.cumulative_max, e.witness_blc, sym
         );
     }
     println!("elapsed={}ms", elapsed_ms);

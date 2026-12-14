@@ -99,6 +99,47 @@ impl Machine {
         }
     }
 
+    /// Normalize a valid preorder `Node` slice and compute its exact normal-form BLC bit-length
+    /// inline with zero `Vec<Node>` allocation. Returns `Some((status, steps, blc_bits))`
+    /// where `blc_bits` is exact on `Status::Normal` (and `0` otherwise), or `None` on overflow.
+    pub fn run_blc_width(
+        &mut self,
+        tree: &[Node],
+        context: u64,
+        max_steps: u64,
+        max_nodes: u64,
+    ) -> Option<(Status, u64, u64)> {
+        let mut dummy = Vec::new();
+        let probe = probe_limit(max_steps);
+        let first = if probe < max_steps && tree.len() >= 128 {
+            8
+        } else {
+            probe
+        };
+        let (status, steps, width) = self.evaluate_until_width::<false, true>(
+            tree, context, first, probe, max_nodes, &mut dummy,
+        )?;
+        if status == Status::Steps && probe < max_steps {
+            let limits = Limits {
+                context,
+                steps: max_steps,
+                nodes: max_nodes,
+            };
+            if let Some((st, s)) = self.by_need(tree, limits, &mut dummy) {
+                let w = if st == Status::Normal {
+                    blc_width_nodes(&dummy, context)?
+                } else {
+                    0
+                };
+                return Some((st, s, w));
+            }
+            return self.evaluate_until_width::<false, true>(
+                tree, context, max_steps, max_steps, max_nodes, &mut dummy,
+            );
+        }
+        Some((status, steps, width))
+    }
+
     #[inline]
     pub(crate) fn attempt<const OUTPUT: bool, const DAG: bool>(
         &mut self,
@@ -186,12 +227,28 @@ impl Machine {
         &mut self,
         tree: &[Node],
         context: u64,
-        mut cut: u64,
+        cut: u64,
         max_steps: u64,
         max_nodes: u64,
         out: &mut Vec<Node>,
     ) -> Option<(Status, u64)> {
-        out.clear();
+        let (status, steps, _) = self
+            .evaluate_until_width::<OUTPUT, false>(tree, context, cut, max_steps, max_nodes, out)?;
+        Some((status, steps))
+    }
+
+    fn evaluate_until_width<const OUTPUT: bool, const WIDTH: bool>(
+        &mut self,
+        tree: &[Node],
+        context: u64,
+        mut cut: u64,
+        max_steps: u64,
+        max_nodes: u64,
+        out: &mut Vec<Node>,
+    ) -> Option<(Status, u64, u64)> {
+        if OUTPUT {
+            out.clear();
+        }
         self.args.clear();
         self.branches.clear();
         self.scopes.clear();
@@ -209,6 +266,7 @@ impl Machine {
         let mut pending = 0;
         let mut steps = 0;
         let mut written = 0;
+        let mut width = 0u64;
         loop {
             let node = *tree.get(current.node)?;
             let mut value = node.v;
@@ -221,11 +279,11 @@ impl Machine {
                 let keep = count - used as usize;
                 if used > cut - steps {
                     if cut == max_steps || !self.captured.is_empty() {
-                        return Some((Status::Steps, cut));
+                        return Some((Status::Steps, cut, 0));
                     }
                     cut = max_steps;
                     if used > cut - steps {
-                        return Some((Status::Steps, cut));
+                        return Some((Status::Steps, cut, 0));
                     }
                 }
                 steps += used;
@@ -252,7 +310,7 @@ impl Machine {
                         if delta(tree, current.node, start) {
                             let arg = self.args[count - 1];
                             if delta(tree, arg.node, self.scopes[arg.env].depth) {
-                                return Some((Status::Cycle, steps));
+                                return Some((Status::Cycle, steps, 0));
                             }
                         }
                         self.captured.extend_from_slice(&self.args[keep..]);
@@ -305,10 +363,17 @@ impl Machine {
 
             let used = if OUTPUT { out.len() as u64 } else { written };
             if self.args.len() as u64 >= max_nodes - used {
-                return Some((Status::Nodes, steps));
+                return Some((Status::Nodes, steps, 0));
             }
             if !OUTPUT {
                 written += self.args.len() as u64 + 1;
+            }
+            if WIDTH {
+                let add = pending
+                    .checked_mul(2)?
+                    .checked_add((self.args.len() as u64).checked_mul(2)?)?
+                    .checked_add(depth.checked_sub(value)?.checked_add(1)?)?;
+                width = width.checked_add(add)?;
             }
             for argument in self.args.drain(..) {
                 self.branches.push(Branch {
@@ -333,7 +398,7 @@ impl Machine {
                 });
             }
             let Some(branch) = self.branches.pop() else {
-                return Some((Status::Normal, steps));
+                return Some((Status::Normal, steps, width));
             };
             if OUTPUT {
                 out[branch.parent].right = out.len();
@@ -343,6 +408,26 @@ impl Machine {
             pending = 0;
         }
     }
+}
+
+fn blc_width_nodes(tree: &[Node], context: u64) -> Option<u64> {
+    let mut pending = Vec::new();
+    let mut depth = context;
+    let mut total = 0u64;
+    for &node in tree {
+        depth = depth.checked_add(node.k)?;
+        total = total.checked_add(node.k.checked_mul(2)?)?;
+        if node.v == APP {
+            total = total.checked_add(2)?;
+            pending.push(depth);
+        } else {
+            total = total.checked_add(depth.checked_sub(node.v)?.checked_add(1)?)?;
+            if let Some(d) = pending.pop() {
+                depth = d;
+            }
+        }
+    }
+    Some(total)
 }
 
 #[cfg(test)]
@@ -507,5 +592,28 @@ mod tests {
             Some((Status::Normal, 1))
         );
         assert_eq!(out, [app(3, 4), app(0, 3), var(0, 0), var(0, 1), var(0, 2)]);
+    }
+
+    #[test]
+    fn run_blc_width_matches_unfolded_blc_exact() {
+        let mut m = Machine::default();
+        let mut tree = Vec::new();
+        let mut out = Vec::new();
+        for lid in 0..2048u64 {
+            limb_codec::lid::decode(lid, 0, &mut tree).unwrap();
+            for &(steps, nodes) in &[(128, 512), (4096, 8192)] {
+                let (st_r, s_r) = m.run(&tree, 0, steps, nodes, &mut out).unwrap();
+                let (st_w, s_w, w) = m.run_blc_width(&tree, 0, steps, nodes).unwrap();
+                assert_eq!(
+                    (st_w, s_w),
+                    (st_r, s_r),
+                    "status/steps mismatch at LID {lid}"
+                );
+                if st_r == Status::Normal {
+                    let expected = limb_codec::blc::format_blc(&out).unwrap().len() as u64;
+                    assert_eq!(w, expected, "BLC width mismatch at LID {lid}");
+                }
+            }
+        }
     }
 }

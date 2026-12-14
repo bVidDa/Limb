@@ -149,7 +149,7 @@ impl Symbolic {
 
     #[getter]
     fn is_church(&self) -> bool {
-        self.0.template().is_none()
+        self.0.is_church()
     }
 
     #[getter]
