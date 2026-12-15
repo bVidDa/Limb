@@ -349,13 +349,18 @@ def verifyI (t : Term) (pre : List Path) (lams extra Q : Nat) (badQs : List Nat)
 -- ============================================================================
 -- Part 2 (`Tag R`): Generalized Rate-Guard Evaluator `GR2` + `PreU`
 -- ============================================================================
-inductive Policy2 where | plainSub | sumShift (δ : Nat) | midClamp | parityClamp deriving DecidableEq
-def Policy2.isSub : Policy2 → Bool | .plainSub | .sumShift _ => true | _ => false
+inductive Policy2 where | plainSub | sumShift (δ : Nat) | sum1_2 | midClamp | midClamp2 | parityClamp deriving DecidableEq
+def Policy2.isSub : Policy2 → Bool | .plainSub | .sumShift _ | .sum1_2 => true | _ => false
+def subConst (e : RLin) (k : Nat) : RLin := ⟨e.c - k, e.vs⟩
 def gGuard2 (pol : Policy2) (rate s k : Nat) : Bool := match pol with
-  | .plainSub => true | .sumShift δ => (s == 0) || decide (rate + δ ≤ s + k) | .midClamp | .parityClamp => (k == 0) || (s == 0) || decide (rate ≤ k) || decide (k < s)
+  | .plainSub => true
+  | .sumShift δ => (s == 0) || decide (rate + δ ≤ s + k)
+  | .sum1_2 => (s == 0) || decide (rate + 2 ≤ s + k + if rate == 1 then 1 else 0)
+  | .midClamp | .parityClamp => (k == 0) || (s == 0) || decide (rate ≤ k) || decide (k < s)
+  | .midClamp2 => (s == 0) || decide (rate ≤ k) || (decide (k != 1) && decide (k < s) && decide (2 ≤ s))
 def gDrop2 (pol : Policy2) (rate s k : Nat) : Nat :=
   if rate ≤ k then C s (k - rate) else match pol with
-  | .midClamp => if k > 0 && s > 0 then C s 0 else 1
+  | .midClamp | .midClamp2 => if k > 0 && s > 0 then C s 0 else 1
   | .parityClamp => if k > 0 && s > 0 then C s (if (s - k) % 2 == 1 then (rate - k) % 2 else 0) else 1 | _ => 1
 inductive GR2 (pol : Policy2) : Rule where
   | base : GR2 pol 1 (some 0) 1 | absorb : GR2 pol 1 none 1 | unwrap : GR2 pol (C r (k + 1)) none (C r k)
@@ -380,8 +385,8 @@ theorem gPreSafeB2 (pol : Policy2) : PreSafeB (GR2 pol) PreU (· = 1) where
         | call _ =>
           unfold gDrop2; split; exact Nat.ne_of_gt (C_pos _ _)
           cases pol with
-          | plainSub | sumShift _ => dsimp only; decide
-          | midClamp | parityClamp => dsimp only; split; exact Nat.ne_of_gt (C_pos _ _); decide
+          | plainSub | sumShift _ | sum1_2 => dsimp only; decide
+          | midClamp | midClamp2 | parityClamp => dsimp only; split; exact Nat.ne_of_gt (C_pos _ _); decide
       exact ⟨none, 1, .absorb, (fun _ hx => by cases hx), Or.inr ⟨rfl, hb0⟩⟩
 abbrev GM2 (pol : Policy2) := MarkedB (GR2 pol) PreU
 theorem gWrap2 {pol Γ t r k} (h : GM2 pol (push Γ none) t (C r k)) : GM2 pol Γ (lam t) (C r (k + 1)) := by
@@ -405,13 +410,18 @@ theorem gSub1 {pol Γ t r k} (h : GM2 pol Γ t 1) : GM2 pol Γ t (C r k) := .sub
 theorem gDrop2_chain {pol Γ f a r' m s k R} (hsub : pol.isSub = true) (hg : gGuard2 pol R s k = true) (hle : pol = .plainSub ∨ m + (r' + 1) ≤ R)
     (hf : GM2 pol Γ f (C (r' + 1) 0)) (ha : GM2 pol Γ a (if m == 0 then C s k else gDrop2 pol m s k)) : GM2 pol Γ (app f a) (gDrop2 pol (m + (r' + 1)) s k) := by
   have hmk_g : ∀ d, d ≤ m → d ≤ k → gGuard2 pol (r' + 1) s (k - d) = true := fun d _ _ => by
-    cases pol with | plainSub => rfl | midClamp | parityClamp => cases hsub | sumShift δ =>
+    cases pol with
+    | plainSub => rfl | midClamp | midClamp2 | parityClamp => cases hsub
+    | sumShift δ =>
       have hle' : m + (r' + 1) ≤ R := hle.resolve_left (fun h => by cases h)
       simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; exact Or.inr (by omega)
+    | sum1_2 =>
+      have hle' : m + (r' + 1) ≤ R := hle.resolve_left (fun h => by cases h)
+      simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; right; split at hR <;> split <;> simp_all <;> omega
   by_cases hm0 : m = 0
   · subst hm0; simp only [BEq.refl, ↓reduceIte, Nat.zero_add] at ha ⊢; exact gCall2 hf ha (by simpa using hmk_g 0 (Nat.le_refl 0) (Nat.zero_le k))
   · have hmB : (m == 0) = false := beq_false_of_ne hm0; simp only [hmB, Bool.false_eq_true, ↓reduceIte] at ha
-    cases pol with | midClamp | parityClamp => cases hsub | plainSub | sumShift δ =>
+    cases pol with | midClamp | midClamp2 | parityClamp => cases hsub | plainSub | sumShift δ | sum1_2 =>
       unfold gDrop2 at ha ⊢; by_cases hmk : m ≤ k
       · simp only [hmk, ↓reduceIte] at ha; have hres := gCall2 hf ha (hmk_g m (Nat.le_refl m) hmk); unfold gDrop2 at hres
         by_cases hmr : m + (r' + 1) ≤ k
@@ -419,19 +429,21 @@ theorem gDrop2_chain {pol Γ f a r' m s k R} (hsub : pol.isSub = true) (hg : gGu
         · simp only [hmr, ↓reduceIte]; simpa [show ¬ (r' + 1 ≤ k - m) by omega] using hres
       · simp only [hmk, ↓reduceIte] at ha; simp only [show ¬ (m + (r' + 1) ≤ k) by omega, ↓reduceIte]
         simpa [gDrop2] using gCall2 hf (by simpa [C] using ha) (by simp [gGuard2] : gGuard2 _ (r' + 1) 0 0 = true)
-theorem gDrop2_midStep {Γ f a m s k R} (hk : 1 ≤ k) (_hm1 : 1 ≤ m) (hle : m + 1 ≤ R) (hg : gGuard2 .midClamp R s k = true)
-    (hf : GM2 .midClamp Γ f (gDrop2 .midClamp m s k)) (ha : GM2 .midClamp Γ a (C s (k + 1))) : GM2 .midClamp Γ (app f a) (gDrop2 .midClamp (m + 1) s k) := by
-  unfold gDrop2 at hf ⊢; by_cases hgt : m + 1 ≤ k
+theorem gDrop2_midStep {pol Γ f a m s k R} (hpol : pol = .midClamp ∨ pol = .midClamp2) (hk : 1 ≤ k) (_hm1 : 1 ≤ m) (hle : m + 1 ≤ R) (hg : gGuard2 pol R s k = true)
+    (hf : GM2 pol Γ f (gDrop2 pol m s k)) (ha : GM2 pol Γ a (C s (k + 1))) : GM2 pol Γ (app f a) (gDrop2 pol (m + 1) s k) := by
+  have hd : ∀ r, gDrop2 pol r s k = if r ≤ k then C s (k - r) else if k > 0 && s > 0 then C s 0 else 1 := fun r => by rcases hpol with rfl | rfl <;> rfl
+  rw [hd m] at hf; rw [hd (m + 1)]; by_cases hgt : m + 1 ≤ k
   · simp only [show m ≤ k by omega, ↓reduceIte] at hf; simp only [hgt, ↓reduceIte]; rw [show k - m = (k - (m + 1)) + 1 by omega] at hf; exact gPeel2 hf
   · simp only [hgt, ↓reduceIte]
-    have hks : s = 0 ∨ k < s := by simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg; rcases hg with ((h1 | h2) | h3) | h4; omega; exact Or.inl h2; omega; exact Or.inr h4
+    have hks : s = 0 ∨ k < s := by rcases hpol with rfl | rfl <;> simp only [gGuard2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at hg; rcases hg with ((h1 | h2) | h3) | h4; omega; exact Or.inl h2; omega; exact Or.inr h4; rcases hg with (h1 | h2) | ⟨⟨_, h4⟩, _⟩; exact Or.inl h1; omega; exact Or.inr h4
     rcases hks with rfl | hks
     · simp only [Nat.lt_irrefl, decide_false, Bool.and_false]; by_cases hmk : m ≤ k; simp only [hmk, ↓reduceIte] at hf; rw [show k - m = 0 by omega] at hf; exact gIgnore2 hf; simp only [hmk, ↓reduceIte, Nat.lt_irrefl, decide_false, Bool.and_false] at hf; exact gIgnore2 hf
     · have hkpos : k > 0 ∧ s > 0 := ⟨by omega, by omega⟩; simp only [decide_eq_true hkpos.1, decide_eq_true hkpos.2, Bool.and_self, ↓reduceIte]
       obtain ⟨s', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : s ≠ 0)
-      have hmf0 : GM2 .midClamp Γ f (C (s' + 1) 0) := by by_cases hmk : m ≤ k; simp only [hmk, ↓reduceIte] at hf; rwa [show k - m = 0 by omega] at hf; simpa [hmk, decide_eq_true hkpos.1, decide_eq_true hkpos.2] using hf
-      have hgr : gGuard2 .midClamp (s' + 1) (s' + 1) (k + 1) = true := by simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; by_cases he : k + 1 = s' + 1; exact Or.inl (Or.inr (by omega)); exact Or.inr (by omega)
-      have hc := gCall2 hmf0 ha hgr; unfold gDrop2 at hc; by_cases he : s' + 1 ≤ k + 1
+      have hmf0 : GM2 pol Γ f (C (s' + 1) 0) := by by_cases hmk : m ≤ k; simp only [hmk, ↓reduceIte] at hf; rwa [show k - m = 0 by omega] at hf; simpa [hmk, decide_eq_true hkpos.1, decide_eq_true hkpos.2] using hf
+      have hgr : gGuard2 pol (s' + 1) (s' + 1) (k + 1) = true := by rcases hpol with rfl | rfl <;> (simp only [gGuard2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq]; by_cases he : k + 1 = s' + 1); exact Or.inl (Or.inr (by omega)); exact Or.inr (by omega); exact Or.inl (Or.inr (by omega)); exact Or.inr ⟨⟨by omega, by omega⟩, by omega⟩
+      have hc := gCall2 hmf0 ha hgr; have hd1 : gDrop2 pol (s' + 1) (s' + 1) (k + 1) = if s' + 1 ≤ k + 1 then C (s' + 1) (k + 1 - (s' + 1)) else if k + 1 > 0 && s' + 1 > 0 then C (s' + 1) 0 else 1 := by rcases hpol with rfl | rfl <;> rfl
+      rw [hd1] at hc; by_cases he : s' + 1 ≤ k + 1
       · simp only [he, ↓reduceIte] at hc; simpa [show k + 1 - (s' + 1) = 0 by omega] using hc
       · have hk1 : k + 1 > 0 ∧ s' + 1 > 0 := ⟨by omega, by omega⟩; simpa [he, decide_eq_true hk1.1, decide_eq_true hk1.2] using hc
 theorem gDrop2_parityStep {Γ f a m s k R} (hk : 1 ≤ k) (_hm1 : 1 ≤ m) (hle : m + 1 ≤ R) (hg : gGuard2 .parityClamp R s k = true)
@@ -468,11 +480,19 @@ theorem gDrop2_parityStep {Γ f a m s k R} (hk : 1 ≤ k) (_hm1 : 1 ≤ m) (hle 
 def gGuardSym2 (pol : Policy2) (lbs : List RLin) (rf ra : RLin) (ka : Nat) : Bool := match pol with
   | .plainSub => true
   | .sumShift δ => (ra == RLin.const 0) || leRate lbs (rf.addConst δ) (ra.addConst ka)
+  | .sum1_2 => (ra == RLin.const 0) || leRate lbs (rf.addConst 2) (ra.addConst ka) || (rf == RLin.const 1 && leRate lbs (RLin.const 2) (ra.addConst ka))
   | .midClamp | .parityClamp => (ka == 0) || (ra == RLin.const 0) || leRate lbs rf (RLin.const ka) || leRate lbs (RLin.const (ka + 1)) ra || leRate lbs rf ra
+  | .midClamp2 => (ra == RLin.const 0) || leRate lbs rf (RLin.const ka) || (ka != 1 && leRate lbs (RLin.const 2) ra && (leRate lbs (RLin.const (ka + 1)) ra || leRate lbs rf ra))
 theorem gGuardSym2_sound {pol lbs rf ra ka} (h : gGuardSym2 pol lbs rf ra ka = true) (ρ) (hlb : LbsOk lbs ρ) : gGuard2 pol (rf.eval ρ) (ra.eval ρ) ka = true := by
   cases pol with
   | plainSub => rfl
   | sumShift δ => simp only [gGuardSym2, Bool.or_eq_true, beq_iff_eq] at h; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; rcases h with h0 | hle; left; rw [h0]; rfl; right; have := leRate_sound hle ρ hlb; rw [RLin.eval_addConst, RLin.eval_addConst] at this; omega
+  | sum1_2 =>
+    simp only [gGuardSym2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
+    rcases h with (h0 | hle) | ⟨hr1, hle⟩
+    · left; rw [h0]; rfl
+    · right; have := leRate_sound hle ρ hlb; rw [RLin.eval_addConst, RLin.eval_addConst] at this; split <;> omega
+    · right; rw [hr1, RLin.eval_const]; have := leRate_sound hle ρ hlb; rw [RLin.eval_const, RLin.eval_addConst] at this; simp only [↓reduceIte]; omega
   | midClamp | parityClamp =>
     simp only [gGuardSym2, Bool.or_eq_true, beq_iff_eq] at h; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
     rcases h with (((h0 | h1) | h2) | h3) | h4
@@ -481,15 +501,24 @@ theorem gGuardSym2_sound {pol lbs rf ra ka} (h : gGuardSym2 pol lbs rf ra ka = t
     · exact Or.inl (Or.inr (by have := leRate_sound h2 ρ hlb; rw [RLin.eval_const] at this; omega))
     · exact Or.inr (by have := leRate_sound h3 ρ hlb; rw [RLin.eval_const] at this; omega)
     · have := leRate_sound h4 ρ hlb; by_cases hle : rf.eval ρ ≤ ka; exact Or.inl (Or.inr hle); exact Or.inr (by omega)
+  | midClamp2 =>
+    simp only [gGuardSym2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h; simp only [gGuard2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq]
+    rcases h with (h0 | h1) | ⟨⟨hkne1, hra2⟩, h3⟩
+    · exact Or.inl (Or.inl (by rw [h0]; rfl))
+    · exact Or.inl (Or.inr (by have := leRate_sound h1 ρ hlb; rw [RLin.eval_const] at this; omega))
+    · have h2 := leRate_sound hra2 ρ hlb; rw [RLin.eval_const] at h2
+      rcases h3 with hlt | hle
+      · have := leRate_sound hlt ρ hlb; rw [RLin.eval_const] at this; exact Or.inr ⟨⟨hkne1, by omega⟩, h2⟩
+      · have := leRate_sound hle ρ hlb; by_cases hle' : rf.eval ρ ≤ ka; exact Or.inl (Or.inr hle'); exact Or.inr ⟨⟨hkne1, by omega⟩, h2⟩
 def applyFixed2 (pol : Policy2) (lbs : List RLin) (rf ra : RLin) (ka : Nat) : Option (RLin × Nat) :=
   if ra == RLin.const 0 && ka == 0 then some (RLin.const 0, 0)
   else if !gGuardSym2 pol lbs rf ra ka then none
   else if ka == 0 then some (RLin.const 0, 0)
   else if leRate lbs (RLin.const (ka + 1)) rf then match pol with
-    | .midClamp => if leRate lbs (RLin.const 1) ra then some (ra, 0) else if ra == RLin.const 0 then some (RLin.const 0, 0) else none
+    | .midClamp | .midClamp2 => if leRate lbs (RLin.const 1) ra then some (ra, 0) else if ra == RLin.const 0 then some (RLin.const 0, 0) else none
     | .parityClamp => if ra == RLin.const 0 then some (RLin.const 0, 0) else if ka == 1 && leRate lbs (RLin.const 1) ra && (ra == rf.addConst 1 || rf == ra.addConst 1) then some (ra, 0) else none
     | _ => some (RLin.const 0, 0)
-  else if pol == .midClamp && ka == 1 && leRate lbs (RLin.const 1) ra then some (ra, 0)
+  else if (pol == .midClamp || pol == .midClamp2) && leRate lbs (RLin.const ka) rf && leRate lbs (RLin.const 1) ra then some (ra, 0)
   else if pol == .parityClamp && ka == 1 && leRate lbs (RLin.const 1) ra && (ra == rf.addConst 1 || rf == ra.addConst 1) then some (ra, 0)
   else if pol.isSub && leRate lbs (RLin.const ka) rf then some (ra, 0)
   else match rf with | ⟨c, []⟩ => if c ≤ ka then some (ra, ka - c) else none | _ => none
@@ -515,8 +544,8 @@ theorem applyFixed2_sound {pol lbs rf ra ka res Γ f a ρ} (h : applyFixed2 pol 
       · rename_i hka0 hgt; have hka_pos : 0 < ka := by have : ka ≠ 0 := fun e => hka0 ((beq_iff_eq ..).mpr e); omega
         have hrf_gt : ka + 1 ≤ rf' + 1 := by have := leRate_sound hgt ρ hlb; rw [hrf', RLin.eval_const] at this; omega
         cases pol with
-        | plainSub | sumShift _ => cases Option.some.inj h; unfold gDrop2 at hcall; simp only [show ¬ (rf' + 1 ≤ ka) by omega, ↓reduceIte] at hcall; simpa [RLin.const, RLin.eval, C] using hcall
-        | midClamp =>
+        | plainSub | sumShift _ | sum1_2 => cases Option.some.inj h; unfold gDrop2 at hcall; simp only [show ¬ (rf' + 1 ≤ ka) by omega, ↓reduceIte] at hcall; simpa [RLin.const, RLin.eval, C] using hcall
+        | midClamp | midClamp2 =>
           dsimp only at h; split at h
           · rename_i hra1; cases Option.some.inj h; have hra_pos : 0 < ra.eval ρ := by have := leRate_sound hra1 ρ hlb; rw [RLin.eval_const] at this; omega
             unfold gDrop2 at hcall; simp only [show ¬ (rf' + 1 ≤ ka) by omega, ↓reduceIte] at hcall; simpa [decide_eq_true hka_pos, decide_eq_true hra_pos] using hcall
@@ -531,9 +560,11 @@ theorem applyFixed2_sound {pol lbs rf ra ka res Γ f a ρ} (h : applyFixed2 pol 
             have hd : ra.eval ρ = (rf' + 1) + 1 ∨ (rf' + 1) = ra.eval ρ + 1 := by rcases hdiff with he | he; left; rw [he, RLin.eval_addConst, hrf']; right; rw [← hrf', he, RLin.eval_addConst]
             rwa [hpar1 (rf' + 1) (ra.eval ρ) (by omega) hra_pos hd] at hcall
       · split at h
-        · rename_i hmc1; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hmc1; obtain ⟨⟨hpol, hka1⟩, hra1⟩ := hmc1; subst hpol
+        · rename_i hka0 _ hmc1; cases Option.some.inj h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hmc1; obtain ⟨⟨hpol, hrfk⟩, hra1⟩ := hmc1
+          have hka_pos : 0 < ka := by have : ka ≠ 0 := fun e => hka0 ((beq_iff_eq ..).mpr e); omega
+          have hge : ka ≤ rf' + 1 := by have := leRate_sound hrfk ρ hlb; rw [hrf', RLin.eval_const] at this; omega
           have hra_pos : 0 < ra.eval ρ := by have := leRate_sound hra1 ρ hlb; rw [RLin.eval_const] at this; omega
-          unfold gDrop2 at hcall; rw [hka1] at hcall; by_cases hle : rf' + 1 ≤ 1; simp only [hle, ↓reduceIte] at hcall; simpa [show 1 - (rf' + 1) = 0 by omega] using hcall; simp only [hle, ↓reduceIte, decide_eq_true hra_pos, show (1 > 0) = True by decide, decide_true, Bool.true_and] at hcall; exact hcall
+          rcases hpol with rfl | rfl <;> (unfold gDrop2 at hcall; by_cases hle : rf' + 1 ≤ ka; simp only [hle, ↓reduceIte] at hcall; simpa [show ka - (rf' + 1) = 0 by omega] using hcall; simp only [hle, ↓reduceIte, decide_eq_true hra_pos, decide_eq_true hka_pos, Bool.and_self] at hcall; exact hcall)
         · split at h
           · rename_i hpc1; cases Option.some.inj h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hpc1; obtain ⟨⟨⟨hpol, rfl⟩, hra1⟩, hdiff⟩ := hpc1; subst hpol
             have hra_pos : 1 ≤ ra.eval ρ := by have := leRate_sound hra1 ρ hlb; rw [RLin.eval_const] at this; omega
@@ -541,7 +572,7 @@ theorem applyFixed2_sound {pol lbs rf ra ka res Γ f a ρ} (h : applyFixed2 pol 
             rwa [hpar1 (rf' + 1) (ra.eval ρ) (by omega) hra_pos hd] at hcall
           · split at h
             · rename_i hsub1; cases Option.some.inj h; simp only [Bool.and_eq_true] at hsub1; have hge : ka ≤ rf' + 1 := by have := leRate_sound hsub1.2 ρ hlb; rw [hrf', RLin.eval_const] at this; omega
-              cases pol with | midClamp | parityClamp => cases hsub1.1 | plainSub | sumShift _ => unfold gDrop2 at hcall; by_cases hle : rf' + 1 ≤ ka; simp only [hle, ↓reduceIte] at hcall; rwa [show ka - (rf' + 1) = 0 by omega] at hcall; simp only [hle, ↓reduceIte] at hcall; exact gSub1 hcall
+              cases pol with | midClamp | midClamp2 | parityClamp => cases hsub1.1 | plainSub | sumShift _ | sum1_2 => unfold gDrop2 at hcall; by_cases hle : rf' + 1 ≤ ka; simp only [hle, ↓reduceIte] at hcall; rwa [show ka - (rf' + 1) = 0 by omega] at hcall; simp only [hle, ↓reduceIte] at hcall; exact gSub1 hcall
             · cases hpf : rf with | mk c vs => cases vs with | cons _ _ => simp [hpf] at h | nil =>
               simp only [hpf] at h; (split at h <;> try (cases h; done)); rename_i hcle; cases Option.some.inj h; have hceq : rf' + 1 = c := by rw [← hrf', hpf]; simp [RLin.eval]
               unfold gDrop2 at hcall; simp only [hceq, hcle, ↓reduceIte] at hcall; exact hcall
@@ -549,12 +580,13 @@ inductive GArgVal2 where | quiet | fixed (r : RLin) (k : Nat) | sym (plus : Nat)
 def GArgVal2.Holds (pol : Policy2) (ρ : Nat → Nat) (s k : Nat) (Γ : Env) (t : Term) : GArgVal2 → Prop
   | .quiet => GM2 pol Γ t 1 | .fixed r j => GM2 pol Γ t (C (r.eval ρ) j)
   | .sym p m => GM2 pol Γ t (if m.eval ρ == 0 then C s (k + p) else gDrop2 pol (m.eval ρ) s (k + p))
-  | .symLe m cap => if m.eval ρ ≤ k then GM2 pol Γ t (C s (k - m.eval ρ)) else GM2 pol Γ t 1 ∨ ∃ k', k' < cap.eval ρ ∧ GM2 pol Γ t (C s k')
+  | .symLe m cap => if m.eval ρ ≤ k then GM2 pol Γ t (C s (k - m.eval ρ)) else GM2 pol Γ t 1 ∨ (1 ≤ s ∧ ∃ k', s + k' < cap.eval ρ ∧ GM2 pol Γ t (C s k'))
+def Policy2.isSumShift : Policy2 → Bool | .sumShift _ => true | _ => false
 def evalGArg2 (pol : Policy2) (lbs : List RLin) (ev : List (Option (RLin × Nat)) → Term → Option (RLin × Nat)) (R : RLin) (d : Nat) (env : List (Option (RLin × Nat))) : Term → Option GArgVal2
   | var i => if i == d then some (.sym 0 (RLin.const 0)) else if i < d then none else match env[i - d - 1]? with | some (some (r, k)) => if r == RLin.const 0 && k == 0 then some .quiet else some (.fixed r k) | _ => none
   | lam b => match evalGArg2 pol lbs ev R (d + 1) env b with
     | some .quiet => some .quiet | some (.fixed r k) => some (.fixed r (k + 1))
-    | some (.sym p m) => if m == RLin.const 0 then some (.sym (p + 1) (RLin.const 0)) else if p == 0 && m == RLin.const 1 then some (.sym 0 (RLin.const 0)) else if pol == .plainSub && p == 0 && 1 ≤ m.c then some (.sym 0 m.pred) else none
+    | some (.sym p m) => if m == RLin.const 0 then some (.sym (p + 1) (RLin.const 0)) else if p == 0 && m == RLin.const 1 then some (.sym 0 (RLin.const 0)) else if pol.isSub && p == 0 && 1 ≤ m.c then some (.sym 0 m.pred) else none
     | _ => match ev (List.replicate (d + 1) none ++ env) (lam b) with
       | some (r, k) => if r == RLin.const 0 && k == 0 then some .quiet else some (.fixed r k) | none => none
   | app f a => match evalGArg2 pol lbs ev R d env f with
@@ -562,19 +594,21 @@ def evalGArg2 (pol : Policy2) (lbs : List RLin) (ev : List (Option (RLin × Nat)
     | some (.sym (p + 1) m) => if m == RLin.const 0 then some (.sym p (RLin.const 0)) else none
     | some (.sym 0 m) =>
       if m == RLin.const 0 then if pol == .plainSub || leRate lbs (RLin.const 1) R then some (.sym 0 (RLin.const 1)) else none
-      else if pol == .midClamp then match evalGArg2 pol lbs ev R d env a with | some (.sym 1 ma) => if ma == RLin.const 0 && leRate lbs (RLin.const 1) m && leRate lbs (m.addConst 1) R then some (.sym 0 (m.addConst 1)) else none | _ => none
+      else if pol == .midClamp2 && m == RLin.const 1 && leRate lbs (RLin.const 2) R then some (.sym 0 (RLin.const 2))
+      else if pol == .midClamp || pol == .midClamp2 then match evalGArg2 pol lbs ev R d env a with | some (.sym 1 ma) => if ma == RLin.const 0 && leRate lbs (RLin.const 1) m && leRate lbs (m.addConst 1) R then some (.sym 0 (m.addConst 1)) else none | _ => none
       else if pol == .parityClamp then match evalGArg2 pol lbs ev R d env a with | some (.sym 2 ma) => if ma == RLin.const 0 && leRate lbs (RLin.const 1) m && leRate lbs (m.addConst 1) R then some (.sym 0 (m.addConst 1)) else none | _ => none
-      else if pol == .plainSub then match evalGArg2 pol lbs ev R d env a with | some (.sym 0 ma) => if ma == RLin.const 0 then some (.symLe (m.addConst 1) (m.addConst 1)) else none | _ => none
+      else if pol == .plainSub || pol == .sumShift 0 || pol == .sumShift 1 then match evalGArg2 pol lbs ev R d env a with | some (.sym 0 ma) => if ma == RLin.const 0 then some (.symLe (m.addConst 1) (m.addConst 1)) else none | _ => none
       else none
     | some (.fixed r 0) =>
       if leRate lbs (RLin.const 1) r then match evalGArg2 pol lbs ev R d env a with
         | some .quiet => some .quiet
         | some (.fixed ra ka) => match applyFixed2 pol lbs r ra ka with | none => none | some (r', k') => if r' == RLin.const 0 && k' == 0 then some .quiet else some (.fixed r' k')
-        | some (.symLe m cap) => if pol == .plainSub && leRate lbs cap r then some (.sym 0 (RLin.add m r)) else none
+        | some (.symLe m cap) =>
+          if (pol == .plainSub && leRate lbs cap (r.addConst 1)) || (pol.isSumShift && leRate lbs (RLin.add m r) R && leRate lbs cap (RLin.scale2 r)) then some (.sym 0 (RLin.add m r)) else none
         | some (.sym p m) =>
           if m == RLin.const 0 then
             if p == 0 && (pol == .plainSub || leRate lbs r R) then some (.sym 0 r)
-            else if p == 1 && 1 ≤ r.c && (pol == .plainSub || (pol.isSub && leRate lbs r (R.addConst 1))) then some (.sym 0 r.pred) else none
+            else if 1 ≤ p && p ≤ r.c && (pol == .plainSub || (pol.isSub && leRate lbs r (R.addConst p) && (pol != .sum1_2 || leRate lbs (RLin.const 2) R || leRate lbs r (RLin.const p)))) then some (.sym 0 (subConst r p)) else none
           else if p == 0 && (pol == .plainSub || (pol.isSub && leRate lbs (RLin.add m r) R)) then some (.sym 0 (RLin.add m r)) else none
         | none => none
       else none
@@ -603,12 +637,15 @@ theorem evalGArg2_sound {pol lbs ev R d env t v} (h : evalGArg2 pol lbs ev R d e
         · rename_i hm0; cases Option.some.inj h; have hm := (beq_iff_eq ..).mp hm0; subst hm; simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at sub ⊢; exact gWrap2 sub
         · split at h
           · rename_i _ h01; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at h01; rcases h01 with ⟨rfl, rfl⟩; obtain ⟨k', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : k ≠ 0); simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, gDrop2, Nat.one_ne_zero, beq_iff_eq, ↓reduceIte, show 1 ≤ k' + 1 by omega, Nat.add_sub_cancel] at sub ⊢; simpa using gWrap2 sub
-          · (split at h <;> try (cases h; done)); rename_i _ _ hps; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hps; obtain ⟨⟨hpol, rfl⟩, hmc⟩ := hps; subst hpol
+          · (split at h <;> try (cases h; done)); rename_i _ _ hps; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hps; obtain ⟨⟨hpol, rfl⟩, hmc⟩ := hps
             have hmp : m.pred.eval ρ + 1 = m.eval ρ := by cases m with | mk c vs => simp [RLin.pred, RLin.eval] at hmc ⊢; omega
-            have hmne : (m.eval ρ == 0) = false := beq_false_of_ne (by omega); simp only [GArgVal2.Holds, Nat.add_zero, hmne, Bool.false_eq_true, ↓reduceIte, gDrop2] at sub ⊢
-            by_cases hle : m.eval ρ ≤ k
-            · simp only [hle, ↓reduceIte] at sub; by_cases hmp0 : m.pred.eval ρ = 0; simp only [hmp0, BEq.refl, ↓reduceIte]; simpa [show k - m.eval ρ + 1 = k by omega] using gWrap2 sub; simp only [beq_false_of_ne hmp0, Bool.false_eq_true, ↓reduceIte, show m.pred.eval ρ ≤ k by omega]; simpa [show k - m.eval ρ + 1 = k - m.pred.eval ρ by omega] using gWrap2 sub
-            · simp only [hle, ↓reduceIte] at sub; have hq := gQuiet2 sub; by_cases hmp0 : m.pred.eval ρ = 0; simp only [hmp0, BEq.refl, ↓reduceIte]; exact gSub1 hq; simp only [beq_false_of_ne hmp0, Bool.false_eq_true, ↓reduceIte]; by_cases hle2 : m.pred.eval ρ ≤ k; simp only [hle2, ↓reduceIte]; exact gSub1 hq; simp only [hle2, ↓reduceIte]; exact hq
+            have hmne : (m.eval ρ == 0) = false := beq_false_of_ne (by omega); simp only [GArgVal2.Holds, Nat.add_zero, hmne, Bool.false_eq_true, ↓reduceIte] at sub ⊢
+            cases pol with
+            | midClamp | midClamp2 | parityClamp => cases hpol
+            | plainSub | sumShift _ | sum1_2 =>
+              simp only [gDrop2] at sub ⊢; by_cases hle : m.eval ρ ≤ k
+              · simp only [hle, ↓reduceIte] at sub; by_cases hmp0 : m.pred.eval ρ = 0; simp only [hmp0, BEq.refl, ↓reduceIte]; simpa [show k - m.eval ρ + 1 = k by omega] using gWrap2 sub; simp only [beq_false_of_ne hmp0, Bool.false_eq_true, ↓reduceIte, show m.pred.eval ρ ≤ k by omega]; simpa [show k - m.eval ρ + 1 = k - m.pred.eval ρ by omega] using gWrap2 sub
+              · simp only [hle, ↓reduceIte] at sub; have hq := gQuiet2 sub; by_cases hmp0 : m.pred.eval ρ = 0; simp only [hmp0, BEq.refl, ↓reduceIte]; exact gSub1 hq; simp only [beq_false_of_ne hmp0, Bool.false_eq_true, ↓reduceIte]; by_cases hle2 : m.pred.eval ρ ≤ k; simp only [hle2, ↓reduceIte]; exact gSub1 hq; simp only [hle2, ↓reduceIte]; exact hq
   | app f a il ir =>
     simp only [evalGArg2] at h; cases hf : evalGArg2 pol lbs ev R d env f with | none => simp [hf] at h | some fv =>
       have mf := il hf Γ hd he
@@ -624,22 +661,64 @@ theorem evalGArg2_sound {pol lbs ev R d env t v} (h : evalGArg2 pol lbs ev R d e
             | quiet => simp [ha] at h; subst h; rw [hr'] at mf; have hg0 : gGuard2 pol (r' + 1) 0 0 = true := (by cases pol <;> simp [gGuard2]); have hd0 : gDrop2 pol (r' + 1) 0 0 = 1 := (by cases pol <;> simp [gDrop2]); simpa [GArgVal2.Holds, hd0] using gCall2 mf (by simpa [GArgVal2.Holds, C] using ma) hg0
             | fixed ra ka => simp only [ha] at h; cases hap : applyFixed2 pol lbs r ra ka with | none => simp [hap] at h | some p => simp only [hap] at h; have hres := applyFixed2_sound hap hlb hrpos mf ma; split at h; rename_i hz; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hz; rw [hz.1, hz.2] at hres; simpa [GArgVal2.Holds, RLin.const, RLin.eval, C] using hres; cases Option.some.inj h; exact hres
             | symLe m cap =>
-              simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hcond; obtain ⟨hpol, hcap⟩ := hcond; subst hpol; have hcap' := leRate_sound hcap ρ hlb
-              rw [hr'] at mf; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_add, hr', beq_false_of_ne (by omega : m.eval ρ + (r' + 1) ≠ 0), Bool.false_eq_true, ↓reduceIte, gDrop2] at ma ⊢
-              by_cases hmk : m.eval ρ ≤ k
-              · simp only [hmk, ↓reduceIte] at ma; have hc := gCall2 mf ma rfl; unfold gDrop2 at hc; by_cases hmr : m.eval ρ + (r' + 1) ≤ k; simp only [hmr, ↓reduceIte]; simp only [show r' + 1 ≤ k - m.eval ρ by omega, ↓reduceIte] at hc; simpa [show k - m.eval ρ - (r' + 1) = k - (m.eval ρ + (r' + 1)) by omega] using hc; simp only [hmr, ↓reduceIte]; simpa [show ¬ (r' + 1 ≤ k - m.eval ρ) by omega] using hc
-              · simp only [hmk, ↓reduceIte] at ma; simp only [show ¬ (m.eval ρ + (r' + 1) ≤ k) by omega, ↓reduceIte]; rcases ma with ma1 | ⟨k', hk', mak⟩; have ma0 : GM2 .plainSub Γ a (C 0 0) := (by simpa [C] using ma1); simpa [gDrop2] using gCall2 mf ma0 rfl; have hc := gCall2 mf mak rfl; unfold gDrop2 at hc; simpa [show ¬ (r' + 1 ≤ k') by omega] using hc
+              simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hcond; cases Option.some.inj h
+              simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hcond; rw [hr'] at mf
+              simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_add, hr', beq_false_of_ne (by omega : m.eval ρ + (r' + 1) ≠ 0), Bool.false_eq_true, ↓reduceIte] at ma ⊢
+              rcases hcond with ⟨hpol, hcap⟩ | ⟨⟨hss, hmrR⟩, hcap⟩
+              · subst hpol; have hcap' := leRate_sound hcap ρ hlb; rw [RLin.eval_addConst, hr'] at hcap'; simp only [gDrop2]
+                by_cases hmk : m.eval ρ ≤ k
+                · simp only [hmk, ↓reduceIte] at ma; have hc := gCall2 mf ma rfl; unfold gDrop2 at hc; by_cases hmr : m.eval ρ + (r' + 1) ≤ k; simp only [hmr, ↓reduceIte]; simp only [show r' + 1 ≤ k - m.eval ρ by omega, ↓reduceIte] at hc; simpa [show k - m.eval ρ - (r' + 1) = k - (m.eval ρ + (r' + 1)) by omega] using hc; simp only [hmr, ↓reduceIte]; simpa [show ¬ (r' + 1 ≤ k - m.eval ρ) by omega] using hc
+                · simp only [hmk, ↓reduceIte] at ma; simp only [show ¬ (m.eval ρ + (r' + 1) ≤ k) by omega, ↓reduceIte]; rcases ma with ma1 | ⟨hs1, k', hk', mak⟩; have ma0 : GM2 .plainSub Γ a (C 0 0) := (by simpa [C] using ma1); simpa [gDrop2] using gCall2 mf ma0 rfl; have hc := gCall2 mf mak rfl; unfold gDrop2 at hc; simpa [show ¬ (r' + 1 ≤ k') by omega] using hc
+              · cases pol with
+                | plainSub | sum1_2 | midClamp | midClamp2 | parityClamp => cases hss
+                | sumShift δ =>
+                  have hmr' := leRate_sound hmrR ρ hlb; rw [RLin.eval_add, hr'] at hmr'
+                  have hcap' := leRate_sound hcap ρ hlb; have hsc : (RLin.scale2 r).eval ρ = 2 * (r' + 1) := by cases r with | mk c vs => simp [RLin.scale2, RLin.eval, List.map_append, List.sum_append] at hr' ⊢; omega
+                  rw [hsc] at hcap'; simp only [gDrop2]; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg
+                  by_cases hmk : m.eval ρ ≤ k
+                  · simp only [hmk, ↓reduceIte] at ma
+                    have hgr : gGuard2 (.sumShift δ) (r' + 1) s (k - m.eval ρ) = true := by simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; rcases hg with h0 | hR; exact Or.inl h0; exact Or.inr (by omega)
+                    have hc := gCall2 mf ma hgr; unfold gDrop2 at hc; by_cases hmr : m.eval ρ + (r' + 1) ≤ k; simp only [hmr, ↓reduceIte]; simp only [show r' + 1 ≤ k - m.eval ρ by omega, ↓reduceIte] at hc; simpa [show k - m.eval ρ - (r' + 1) = k - (m.eval ρ + (r' + 1)) by omega] using hc; simp only [hmr, ↓reduceIte]; simpa [show ¬ (r' + 1 ≤ k - m.eval ρ) by omega] using hc
+                  · simp only [hmk, ↓reduceIte] at ma; simp only [show ¬ (m.eval ρ + (r' + 1) ≤ k) by omega, ↓reduceIte]
+                    rcases ma with ma1 | ⟨hs1, k', hk', mak⟩
+                    · have ma0 : GM2 (.sumShift δ) Γ a (C 0 0) := (by simpa [C] using ma1); simpa [gDrop2] using gCall2 mf ma0 (by simp [gGuard2])
+                    · have hsR : R.eval ρ + δ ≤ s + k := hg.resolve_left (by omega)
+                      have hgr : gGuard2 (.sumShift δ) (r' + 1) s k' = true := by simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; exact Or.inr (by omega)
+                      have hc := gCall2 mf mak hgr; unfold gDrop2 at hc; simpa [show ¬ (r' + 1 ≤ k') by omega] using hc
             | sym p m =>
               rw [hr'] at mf; simp only [ha] at h; split at h
               · rename_i hm0; have hm := (beq_iff_eq ..).mp hm0; subst hm; simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; split at h
                 · rename_i hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hcond; obtain ⟨rfl, hok⟩ := hcond
-                  have hgr : gGuard2 pol (r' + 1) s k = true := by rcases hok with rfl | hle; rfl; have := leRate_sound hle ρ hlb; cases pol with | plainSub => rfl | sumShift δ => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; exact Or.inr (by omega) | midClamp | parityClamp => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with ((h1 | h2) | h3) | h4; exact Or.inl (Or.inl (Or.inl h1)); exact Or.inl (Or.inl (Or.inr h2)); exact Or.inl (Or.inr (by omega)); exact Or.inr h4
+                  have hgr : gGuard2 pol (r' + 1) s k = true := by
+                    rcases hok with rfl | hle; rfl; have := leRate_sound hle ρ hlb
+                    cases pol with
+                    | plainSub => rfl
+                    | sumShift δ => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; exact Or.inr (by omega)
+                    | sum1_2 => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; right; split at hR <;> split <;> simp_all <;> omega
+                    | midClamp | parityClamp => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with ((h1 | h2) | h3) | h4; exact Or.inl (Or.inl (Or.inl h1)); exact Or.inl (Or.inl (Or.inr h2)); exact Or.inl (Or.inr (by omega)); exact Or.inr h4
+                    | midClamp2 => simp only [gGuard2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at hg ⊢; rcases hg with (h0 | hle') | h3; exact Or.inl (Or.inl h0); exact Or.inl (Or.inr (by omega)); exact Or.inr h3
                   simp only [GArgVal2.Holds, Nat.add_zero, hr']; exact gCall2 mf ma hgr
-                · (split at h <;> try (cases h; done)); rename_i _ hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond; obtain ⟨⟨rfl, hrc⟩, hok⟩ := hcond
-                  have hprEq : r.pred.eval ρ = r' := by cases r with | mk c vs => simp [RLin.pred, RLin.eval] at hr' hrc ⊢; omega
-                  have hgr : gGuard2 pol (r' + 1) s (k + 1) = true := by rcases hok with rfl | ⟨hsub, hle⟩; rfl; have := leRate_sound hle ρ hlb; rw [RLin.eval_addConst] at this; cases pol with | plainSub => rfl | midClamp | parityClamp => cases hsub | sumShift δ => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; exact Or.inr (by omega)
-                  have hc := gCall2 mf ma hgr; simp only [GArgVal2.Holds, Nat.add_zero, hprEq]; have hsub : pol.isSub = true := by rcases hok with rfl | ⟨hsub, _⟩; rfl; exact hsub
-                  cases pol with | midClamp | parityClamp => cases hsub | plainSub | sumShift δ => unfold gDrop2 at hc ⊢; by_cases hr0 : r' = 0; subst hr0; simp only [BEq.refl, ↓reduceIte]; simp only [show 1 ≤ k + 1 by omega, ↓reduceIte, Nat.add_sub_cancel] at hc; exact hc; simp only [beq_false_of_ne hr0, Bool.false_eq_true, ↓reduceIte]; by_cases hle : r' ≤ k; simp only [hle, ↓reduceIte]; simp only [show r' + 1 ≤ k + 1 by omega, ↓reduceIte, show k + 1 - (r' + 1) = k - r' by omega] at hc; exact hc; simp only [hle, ↓reduceIte]; simpa [show ¬ (r' + 1 ≤ k + 1) by omega] using hc
+                · (split at h <;> try (cases h; done)); rename_i _ hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at hcond; obtain ⟨⟨hp1, hrc⟩, hok⟩ := hcond
+                  have hprEq : (subConst r p).eval ρ = (r' + 1) - p := by cases r with | mk c vs => simp [subConst, RLin.eval] at hr' hrc ⊢; omega
+                  have hgr : gGuard2 pol (r' + 1) s (k + p) = true := by
+                    rcases hok with rfl | ⟨⟨hsub, hle⟩, h12⟩; rfl; have := leRate_sound hle ρ hlb; rw [RLin.eval_addConst] at this
+                    cases pol with
+                    | plainSub => rfl | midClamp | midClamp2 | parityClamp => cases hsub
+                    | sumShift δ => simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; exact Or.inr (by omega)
+                    | sum1_2 =>
+                      simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hg ⊢; rcases hg with h0 | hR; exact Or.inl h0; right
+                      rcases h12 with (hne | hR2) | hrp
+                      · exact absurd rfl hne
+                      · have := leRate_sound hR2 ρ hlb; rw [RLin.eval_const] at this; split at hR <;> split <;> simp_all <;> omega
+                      · have := leRate_sound hrp ρ hlb; rw [RLin.eval_const] at this; split at hR <;> split <;> simp_all <;> omega
+                  have hc := gCall2 mf ma hgr; simp only [GArgVal2.Holds, Nat.add_zero, hprEq]; have hsub : pol.isSub = true := by rcases hok with rfl | ⟨⟨hsub, _⟩, _⟩; rfl; exact hsub
+                  have hple : p ≤ r' + 1 := by cases r with | mk c vs => simp only [RLin.eval] at hr'; dsimp only at hrc; omega
+                  cases pol with
+                  | midClamp | midClamp2 | parityClamp => cases hsub
+                  | plainSub | sumShift _ | sum1_2 =>
+                    unfold gDrop2 at hc ⊢; by_cases hr0 : r' + 1 - p = 0
+                    · simp only [hr0, BEq.refl, ↓reduceIte]; simp only [show r' + 1 ≤ k + p by omega, ↓reduceIte, show k + p - (r' + 1) = k by omega] at hc; exact hc
+                    · simp only [beq_false_of_ne hr0, Bool.false_eq_true, ↓reduceIte]; by_cases hle : r' + 1 - p ≤ k; simp only [hle, ↓reduceIte]; simp only [show r' + 1 ≤ k + p by omega, ↓reduceIte, show k + p - (r' + 1) = k - (r' + 1 - p) by omega] at hc; exact hc; simp only [hle, ↓reduceIte]; simpa [show ¬ (r' + 1 ≤ k + p) by omega] using hc
               · (split at h <;> try (cases h; done)); rename_i hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hcond; obtain ⟨rfl, hok⟩ := hcond
                 have hsub : pol.isSub = true := by rcases hok with rfl | ⟨hsub, _⟩; rfl; exact hsub
                 have hle : pol = .plainSub ∨ m.eval ρ + (r' + 1) ≤ R.eval ρ := by rcases hok with rfl | ⟨_, hle⟩; exact Or.inl rfl; exact Or.inr (by have := leRate_sound hle ρ hlb; rw [RLin.eval_add, hr'] at this; exact this)
@@ -650,29 +729,44 @@ theorem evalGArg2_sound {pol lbs ev R d env t v} (h : evalGArg2 pol lbs ev R d e
           simp only [hf] at h; split at h
           · rename_i hm0; have hm := (beq_iff_eq ..).mp hm0; subst hm; (split at h <;> try (cases h; done)); cases Option.some.inj h; obtain ⟨k', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : k ≠ 0); simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte, gDrop2, show 1 ≤ k' + 1 by omega, Nat.add_sub_cancel] at mf ⊢; exact gPeel2 mf
           · split at h
-            · rename_i _ hmc; have hpol := (beq_iff_eq ..).mp hmc; subst hpol
-              cases ha : evalGArg2 .midClamp lbs ev R d env a with | none => simp [ha] at h | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [ha] at h | sym pa ma => cases pa with | zero => simp [ha] at h | succ pa' => cases pa' with | succ _ => simp [ha] at h | zero =>
-                simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hcond; obtain ⟨⟨rfl, hm1⟩, hleR⟩ := hcond; have ma := ir ha Γ hd he
-                have hmpos : 1 ≤ m.eval ρ := by have := leRate_sound hm1 ρ hlb; simpa [RLin.const, RLin.eval] using this
-                have hmleR : m.eval ρ + 1 ≤ R.eval ρ := by have := leRate_sound hleR ρ hlb; rwa [RLin.eval_addConst] at this
-                simp only [GArgVal2.Holds, beq_false_of_ne (by omega : m.eval ρ ≠ 0), Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at mf; simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_addConst]; exact gDrop2_midStep hk hmpos hmleR hg mf ma
+            · rename_i _ hm2; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hm2; obtain ⟨⟨rfl, rfl⟩, hR2⟩ := hm2
+              have hRge2 : 2 ≤ R.eval ρ := by have := leRate_sound hR2 ρ hlb; simpa [RLin.const, RLin.eval] using this
+              simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, gDrop2] at mf ⊢
+              by_cases hk2 : 2 ≤ k
+              · simp only [show 1 ≤ k by omega, hk2, ↓reduceIte] at mf ⊢; rw [show k - 1 = (k - 2) + 1 by omega] at mf; exact gPeel2 mf
+              · have hk1 : k = 1 := by omega
+                subst hk1; simp only [gGuard2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at hg
+                have hs0 : s = 0 := by rcases hg with (h0 | hle) | ⟨⟨hne, _⟩, _⟩; exact h0; omega; exact absurd rfl hne
+                subst hs0; simp only [show 1 ≤ 1 by decide, show ¬ (2 ≤ 1) by decide, ↓reduceIte, Nat.sub_self, Nat.lt_irrefl, decide_false, Bool.and_false] at mf ⊢; exact gIgnore2 (by simpa [C] using mf)
             · split at h
-              · rename_i _ _ hpc; have hpol := (beq_iff_eq ..).mp hpc; subst hpol
-                cases ha : evalGArg2 .parityClamp lbs ev R d env a with | none => simp [ha] at h | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [ha] at h | sym pa ma => cases pa with | zero => simp [ha] at h | succ pa' => cases pa' with | zero => simp [ha] at h | succ pa'' => cases pa'' with | succ _ => simp [ha] at h | zero =>
+              · rename_i _ _ hmc; have hpol : pol = .midClamp ∨ pol = .midClamp2 := by simpa [Bool.or_eq_true, beq_iff_eq] using hmc
+                cases ha : evalGArg2 pol lbs ev R d env a with | none => simp [ha] at h | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [ha] at h | sym pa ma => cases pa with | zero => simp [ha] at h | succ pa' => cases pa' with | succ _ => simp [ha] at h | zero =>
                   simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hcond; obtain ⟨⟨rfl, hm1⟩, hleR⟩ := hcond; have ma := ir ha Γ hd he
                   have hmpos : 1 ≤ m.eval ρ := by have := leRate_sound hm1 ρ hlb; simpa [RLin.const, RLin.eval] using this
                   have hmleR : m.eval ρ + 1 ≤ R.eval ρ := by have := leRate_sound hleR ρ hlb; rwa [RLin.eval_addConst] at this
-                  simp only [GArgVal2.Holds, beq_false_of_ne (by omega : m.eval ρ ≠ 0), Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at mf; simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_addConst]; exact gDrop2_parityStep hk hmpos hmleR hg mf ma
-              · (split at h <;> try (cases h; done)); rename_i _ _ _ hps; have hpol := (beq_iff_eq ..).mp hps; subst hpol
-                cases ha : evalGArg2 .plainSub lbs ev R d env a with | none => simp [ha] at h | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [ha] at h | sym pa ma => cases pa with | succ _ => simp [ha] at h | zero =>
-                  simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hma; cases Option.some.inj h; have hma' := (beq_iff_eq ..).mp hma; subst hma'; have ma := ir ha Γ hd he
-                  simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_addConst] at mf ⊢
-                  by_cases hm0 : m.eval ρ = 0
-                  · simp only [hm0, BEq.refl, ↓reduceIte] at mf; simp only [hm0, Nat.zero_add, hk, ↓reduceIte]; obtain ⟨k', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : k ≠ 0); exact gPeel2 mf
-                  · simp only [beq_false_of_ne hm0, Bool.false_eq_true, ↓reduceIte, gDrop2] at mf; by_cases hgt : m.eval ρ + 1 ≤ k; simp only [hgt, ↓reduceIte]; simp only [show m.eval ρ ≤ k by omega, ↓reduceIte] at mf; rw [show k - m.eval ρ = (k - (m.eval ρ + 1)) + 1 by omega] at mf; exact gPeel2 mf
-                    simp only [hgt, ↓reduceIte]; by_cases hmk : m.eval ρ ≤ k; (simp only [hmk, ↓reduceIte] at mf; rw [show k - m.eval ρ = 0 by omega] at mf; cases s with | zero => exact Or.inl (gIgnore2 mf) | succ s' => have hc := gCall2 mf ma rfl; unfold gDrop2 at hc; by_cases hsle : s' + 1 ≤ k; simp only [hsle, ↓reduceIte] at hc; exact Or.inr ⟨k - (s' + 1), by omega, hc⟩; simp only [hsle, ↓reduceIte] at hc; exact Or.inl hc); simp only [hmk, ↓reduceIte] at mf; exact Or.inl (gIgnore2 mf)
-def rateXExpr2 (n : Nat) (R : RLin) : RLin := if 1 ≤ R.c then ⟨1, [n]⟩ else RLin.var n
-def rateLbNew2 (pol : Policy2) (R : RLin) : RLin := match pol with | .sumShift δ => if 1 ≤ R.c then R.pred.addConst δ else R.addConst δ | _ => if 1 ≤ R.c then RLin.const 0 else RLin.const 1
+                  simp only [GArgVal2.Holds, beq_false_of_ne (by omega : m.eval ρ ≠ 0), Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at mf; simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_addConst]; exact gDrop2_midStep hpol hk hmpos hmleR hg mf ma
+              · split at h
+                · rename_i _ _ _ hpc; have hpol := (beq_iff_eq ..).mp hpc; subst hpol
+                  cases ha : evalGArg2 .parityClamp lbs ev R d env a with | none => simp [ha] at h | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [ha] at h | sym pa ma => cases pa with | zero => simp [ha] at h | succ pa' => cases pa' with | zero => simp [ha] at h | succ pa'' => cases pa'' with | succ _ => simp [ha] at h | zero =>
+                    simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hcond; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hcond; obtain ⟨⟨rfl, hm1⟩, hleR⟩ := hcond; have ma := ir ha Γ hd he
+                    have hmpos : 1 ≤ m.eval ρ := by have := leRate_sound hm1 ρ hlb; simpa [RLin.const, RLin.eval] using this
+                    have hmleR : m.eval ρ + 1 ≤ R.eval ρ := by have := leRate_sound hleR ρ hlb; rwa [RLin.eval_addConst] at this
+                    simp only [GArgVal2.Holds, beq_false_of_ne (by omega : m.eval ρ ≠ 0), Bool.false_eq_true, ↓reduceIte, Nat.add_zero] at mf; simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_addConst]; exact gDrop2_parityStep hk hmpos hmleR hg mf ma
+                · (split at h <;> try (cases h; done)); rename_i _ _ _ _ hps
+                  have hpol : (pol = .plainSub ∨ pol = .sumShift 0) ∨ pol = .sumShift 1 := by simpa [Bool.or_eq_true, beq_iff_eq] using hps
+                  cases ha : evalGArg2 pol lbs ev R d env a with | none => simp [ha] at h | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [ha] at h | sym pa ma => cases pa with | succ _ => simp [ha] at h | zero =>
+                    simp only [ha] at h; (split at h <;> try (cases h; done)); rename_i hma; cases Option.some.inj h; have hma' := (beq_iff_eq ..).mp hma; subst hma'; have ma := ir ha Γ hd he
+                    simp only [GArgVal2.Holds, RLin.const, RLin.eval, List.map_nil, List.sum_nil, Nat.add_zero, BEq.refl, ↓reduceIte] at ma; simp only [GArgVal2.Holds, Nat.add_zero, RLin.eval_addConst] at mf ⊢
+                    by_cases hm0 : m.eval ρ = 0
+                    · simp only [hm0, BEq.refl, ↓reduceIte] at mf; simp only [hm0, Nat.zero_add, hk, ↓reduceIte]; obtain ⟨k', rfl⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : k ≠ 0); exact gPeel2 mf
+                    · rcases hpol with (rfl | rfl) | rfl <;> (
+                        simp only [beq_false_of_ne hm0, Bool.false_eq_true, ↓reduceIte, gDrop2] at mf; by_cases hgt : m.eval ρ + 1 ≤ k; simp only [hgt, ↓reduceIte]; simp only [show m.eval ρ ≤ k by omega, ↓reduceIte] at mf; rw [show k - m.eval ρ = (k - (m.eval ρ + 1)) + 1 by omega] at mf; exact gPeel2 mf
+                        simp only [hgt, ↓reduceIte]; by_cases hmk : m.eval ρ ≤ k; (simp only [hmk, ↓reduceIte] at mf; rw [show k - m.eval ρ = 0 by omega] at mf; cases s with | zero => exact Or.inl (gIgnore2 mf) | succ s' => have hc := gCall2 mf ma (by simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; try (first | rfl | exact Or.inr (by omega))); unfold gDrop2 at hc; by_cases hsle : s' + 1 ≤ k; simp only [hsle, ↓reduceIte] at hc; exact Or.inr ⟨by omega, k - (s' + 1), by omega, hc⟩; simp only [hsle, ↓reduceIte] at hc; exact Or.inl hc); simp only [hmk, ↓reduceIte] at mf; exact Or.inl (gIgnore2 mf))
+def rateShift2 (pol : Policy2) (R : RLin) : Nat := match pol with
+  | .sumShift δ => R.c + δ | .sum1_2 => if 2 ≤ R.c then R.c + 2 else R.c + 1 | .midClamp2 => 2 | _ => if 1 ≤ R.c then 1 else 0
+def rateXExpr2 (pol : Policy2) (n : Nat) (R : RLin) : RLin := ⟨rateShift2 pol R, [n]⟩
+def rateLbNew2 (pol : Policy2) (R : RLin) : RLin := match pol with
+  | .sumShift _ | .sum1_2 => ⟨0, R.vs⟩ | .midClamp2 => RLin.const 0 | _ => if 1 ≤ R.c then RLin.const 0 else RLin.const 1
 def isSymEq2 (R : RLin) : Option GArgVal2 → Bool | some (.sym 0 m) => m == R | _ => false
 def evalG2 (pol : Policy2) : Nat → List RLin → List (Option (RLin × Nat)) → Term → Option (RLin × Nat)
   | 0, _, _, _ => none
@@ -681,15 +775,18 @@ def evalG2 (pol : Policy2) : Nat → List RLin → List (Option (RLin × Nat)) �
     | lam body => match evalG2 pol fuel lbs (none :: env) body with
       | some (r, k) => if r == RLin.const 0 && k == 0 then some (RLin.const 0, 0) else some (r, k + 1)
       | none =>
+        if evalG2 pol fuel lbs (some (RLin.const 0, 0) :: env) body != some (RLin.const 0, 0) then none else
         let auto := if pol == .plainSub then match evalGArg2 .plainSub lbs (evalG2 pol fuel lbs) (RLin.const 0) 0 env body with | some (.sym 0 m) => [m] | _ => [] else []
-        let cands : List RLin := auto ++ [RLin.const 1, RLin.const 2, RLin.const 3] ++ env.filterMap (Option.map Prod.fst) ++ env.filterMap (Option.map fun p => p.1.addConst 1) ++ env.filterMap (Option.map fun p => RLin.scale2 p.1) ++ env.filterMap (Option.map fun p => p.1.pred)
+        let rs := env.filterMap (Option.map Prod.fst)
+        let unary := rs.flatMap fun r => [r, r.addConst 1, r.scale2, RLin.add r.scale2 r, r.pred, subConst r 2, subConst r 3]
+        let pairs := rs.flatMap fun r1 => rs.flatMap fun r2 => let s := RLin.add r1 r2; [s, subConst s 1, subConst s 2, subConst s 3]
+        let cands : List RLin := (auto ++ [RLin.const 1, RLin.const 2, RLin.const 3] ++ unary ++ pairs).eraseDups
         let rec tryRates : List RLin → Option (RLin × Nat)
           | [] => none
           | R :: rs =>
             let ok := R.vs.all (· < lbs.length) && leRate lbs (RLin.const 1) R &&
-              (evalG2 pol fuel lbs (some (RLin.const 0, 0) :: env) body == some (RLin.const 0, 0)) &&
-              (evalG2 pol fuel (lbs ++ [rateLbNew2 pol R]) (some (rateXExpr2 lbs.length R, 0) :: env) body == some (RLin.const 0, 0)) &&
-              isSymEq2 R (evalGArg2 pol lbs (evalG2 pol fuel lbs) R 0 env body)
+              isSymEq2 R (evalGArg2 pol lbs (evalG2 pol fuel lbs) R 0 env body) &&
+              (evalG2 pol fuel (lbs ++ [rateLbNew2 pol R]) (some (rateXExpr2 pol lbs.length R, 0) :: env) body == some (RLin.const 0, 0))
             if ok then some (R, 0) else tryRates rs
         tryRates cands
     | app f a => match evalG2 pol fuel lbs env f with
@@ -710,37 +807,48 @@ theorem evalG2_sound {pol} : ∀ fuel lbs env t res, evalG2 pol fuel lbs env t =
       simp only [hb] at h; have hsub := ih lbs (none :: env) body p hb hlbV (fun i r k hi => by cases i with | zero => cases hi | succ i => exact henvV i r k hi) ρ (push Γ none) hlb (fun i r k hi => by cases i with | zero => cases hi | succ i => exact henv i r k hi)
       split at h; rename_i hz; cases Option.some.inj h; simp only [Bool.and_eq_true, beq_iff_eq] at hz; rw [hz.1, hz.2] at hsub; simpa [RLin.const, RLin.eval, C] using gQuiet2 (by simpa [RLin.const, RLin.eval, C] using hsub); cases Option.some.inj h; exact gWrap2 hsub
     | none =>
-      simp only [hb] at h; suffices ∀ rs, evalG2.tryRates pol fuel lbs env body rs = some res → GM2 pol Γ (lam body) (C (res.1.eval ρ) res.2) from this _ h
+      simp only [hb] at h; (split at h <;> try (cases h; done)); rename_i hok0B
+      have hok0 : evalG2 pol fuel lbs (some (RLin.const 0, 0) :: env) body = some (RLin.const 0, 0) := by simpa using hok0B
+      suffices ∀ rs, evalG2.tryRates pol fuel lbs env body rs = some res → GM2 pol Γ (lam body) (C (res.1.eval ρ) res.2) from this _ h
       intro rs; induction rs with | nil => intro ht; simp [evalG2.tryRates] at ht | cons R rs' ihr =>
       intro ht; simp only [evalG2.tryRates] at ht; split at ht
       · rename_i hok; cases Option.some.inj ht; simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at hok
-        obtain ⟨⟨⟨⟨hokV, hokPos⟩, hok0⟩, hokS⟩, hokK⟩ := hok; have hRpos : 1 ≤ R.eval ρ := by have := leRate_sound hokPos ρ hlb; simpa [RLin.const, RLin.eval] using this
+        obtain ⟨⟨⟨hokV, hokPos⟩, hokK⟩, hokS⟩ := hok; have hRpos : 1 ≤ R.eval ρ := by have := leRate_sound hokPos ρ hlb; simpa [RLin.const, RLin.eval] using this
         obtain ⟨r', hr'⟩ := Nat.exists_eq_succ_of_ne_zero (by omega : R.eval ρ ≠ 0); rw [Nat.succ_eq_add_one] at hr'; rw [hr']; apply gFunc2; intro s k hgd
         cases k with
         | zero => cases s with
           | zero => rw [show gDrop2 pol (r' + 1) 0 0 = 1 by cases pol <;> simp [gDrop2]]; simpa [RLin.const, RLin.eval, C] using ih lbs (some (RLin.const 0, 0) :: env) body (RLin.const 0, 0) hok0 hlbV (fun i r j hi => by cases i with | zero => cases hi; intro _ hx; cases hx | succ i => exact henvV i r j hi) ρ (push Γ (some (C 0 0))) hlb (fun i r j hi => by cases i with | zero => cases hi; simp [push, RLin.const, RLin.eval] | succ i => exact henv i r j hi)
           | succ s' =>
             rw [show gDrop2 pol (r' + 1) (s' + 1) 0 = 1 by cases pol <;> simp [gDrop2]]
-            let vNew := lbs.length; let xExpr := rateXExpr2 vNew R; let lbNew := rateLbNew2 pol R
-            let ρ' : Nat → Nat := fun i => if i = vNew then (if 1 ≤ R.c then s' else s' + 1) else ρ i
+            let vNew := lbs.length; let sh := rateShift2 pol R; let xExpr := rateXExpr2 pol vNew R; let lbNew := rateLbNew2 pol R
+            let ρ' : Nat → Nat := fun i => if i = vNew then (s' + 1) - sh else ρ i
             have hagree : ∀ e : RLin, (∀ x ∈ e.vs, x < vNew) → e.eval ρ' = e.eval ρ := fun e he => RLin.eval_agree ρ' ρ e fun x hx => by have := he x hx; simp [ρ', show x ≠ vNew by omega]
-            have hlbNewV : ∀ x ∈ lbNew.vs, x < vNew := by cases pol with | sumShift δ => simp only [lbNew, rateLbNew2]; split <;> exact hokV | plainSub | midClamp | parityClamp => simp only [lbNew, rateLbNew2]; split <;> (intro _ hx; cases hx)
+            have hshLe : sh ≤ s' + 1 := by
+              unfold sh rateShift2; cases pol with
+              | sumShift δ => dsimp only; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hgd; have : R.c ≤ R.eval ρ := Nat.le_add_right _ _; rcases hgd with h0 | hle <;> omega
+              | sum1_2 => dsimp only; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hgd; have : R.c ≤ R.eval ρ := Nat.le_add_right _ _; rcases hgd with h0 | hle; omega; split at hle <;> split <;> simp_all <;> omega
+              | midClamp2 => dsimp only; simp only [gGuard2, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at hgd; rcases hgd with (h0 | hle) | ⟨⟨_, _⟩, h2⟩ <;> omega
+              | plainSub | midClamp | parityClamp => dsimp only; split <;> omega
+            have hlbNewV : ∀ x ∈ lbNew.vs, x < vNew := by cases pol with | sumShift _ | sum1_2 => exact hokV | midClamp2 => intro _ hx; cases hx | plainSub | midClamp | parityClamp => simp only [lbNew, rateLbNew2]; split <;> (intro _ hx; cases hx)
             have hlbV' : ∀ (i : Nat) (lb : RLin), (lbs ++ [lbNew])[i]? = some lb → ∀ x ∈ lb.vs, x < (lbs ++ [lbNew]).length := fun i lb hi x hx => by
               rw [List.length_append, List.length_singleton]; by_cases hlt : i < lbs.length; rw [List.getElem?_append_left hlt] at hi; exact Nat.lt_succ_of_lt (hlbV i lb hi x hx)
               rw [List.getElem?_append_right (Nat.le_of_not_lt hlt)] at hi; cases hidx : i - lbs.length with | zero => rw [hidx] at hi; simp at hi; subst hi; exact Nat.lt_succ_of_lt (hlbNewV x hx) | succ _ => rw [hidx] at hi; simp at hi
             have henvV' : ∀ (i : Nat) (r : RLin) j, (some (xExpr, 0) :: env)[i]? = some (some (r, j)) → ∀ x ∈ r.vs, x < (lbs ++ [lbNew]).length := fun i r j hi x hx => by
-              rw [List.length_append, List.length_singleton]; cases i with | zero => cases hi; unfold xExpr rateXExpr2 at hx; split at hx <;> (simp [RLin.var] at hx; omega) | succ i => exact Nat.lt_succ_of_lt (henvV i r j hi x hx)
+              rw [List.length_append, List.length_singleton]; cases i with | zero => cases hi; simp [xExpr, rateXExpr2] at hx; omega | succ i => exact Nat.lt_succ_of_lt (henvV i r j hi x hx)
             have hlb' : LbsOk (lbs ++ [lbNew]) ρ' := fun i lb hi => by
               by_cases hlt : i < lbs.length; rw [List.getElem?_append_left hlt] at hi; rw [hagree lb (hlbV i lb hi)]; simp only [ρ', show i ≠ vNew by omega, ↓reduceIte]; exact hlb i lb hi
               rw [List.getElem?_append_right (Nat.le_of_not_lt hlt)] at hi; cases hidx : i - lbs.length with | succ _ => rw [hidx] at hi; simp at hi | zero =>
                 rw [hidx] at hi; simp at hi; subst hi; rw [show i = vNew by omega]; simp only [ρ', ↓reduceIte]; unfold lbNew rateLbNew2; cases pol with
                 | sumShift δ =>
-                  simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hgd; by_cases hrc : 1 ≤ R.c
-                  · have hag := hagree R.pred hokV; simp only [ρ', hrc, ↓reduceIte, RLin.eval_addConst] at hag ⊢; rw [hag]; have hpe : R.pred.eval ρ = R.eval ρ - 1 := (by cases R with | mk c vs => simp [RLin.pred, RLin.eval] at hrc ⊢; omega); rw [hpe, hr']; rcases hgd with h0 | hle <;> omega
-                  · have hag := hagree R hokV; simp only [ρ', hrc, ↓reduceIte, RLin.eval_addConst] at hag ⊢; rw [hag, hr']; rcases hgd with h0 | hle <;> omega
-                | plainSub | midClamp | parityClamp => by_cases hrc : 1 ≤ R.c <;> simp [hrc, RLin.const, RLin.eval]
+                  have hag : RLin.eval ρ' ⟨0, R.vs⟩ = (R.vs.map ρ).sum := by rw [hagree ⟨0, R.vs⟩ hokV]; simp [RLin.eval]
+                  dsimp only; rw [hag]; unfold sh rateShift2; dsimp only; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hgd; have hev : R.eval ρ = R.c + (R.vs.map ρ).sum := rfl; rcases hgd with h0 | hle <;> omega
+                | sum1_2 =>
+                  have hag : RLin.eval ρ' ⟨0, R.vs⟩ = (R.vs.map ρ).sum := by rw [hagree ⟨0, R.vs⟩ hokV]; simp [RLin.eval]
+                  dsimp only; rw [hag]; unfold sh rateShift2; dsimp only; simp only [gGuard2, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq] at hgd; have hev : R.eval ρ = R.c + (R.vs.map ρ).sum := rfl; rcases hgd with h0 | hle; omega; by_cases hrc2 : 2 ≤ R.c <;> by_cases hr1 : r' + 1 = 1 <;> simp only [hrc2, hr1, ↓reduceIte] at hle ⊢ <;> omega
+                | midClamp2 => simp [RLin.const, RLin.eval]
+                | plainSub | midClamp | parityClamp => unfold sh rateShift2; by_cases hrc : 1 ≤ R.c <;> simp [hrc, RLin.const, RLin.eval]
             have henv' : ∀ (i : Nat) (r : RLin) j, (some (xExpr, 0) :: env)[i]? = some (some (r, j)) → push Γ (some (C (s' + 1) 0)) i (C (r.eval ρ') j) := fun i r j hi => by
-              cases i with | zero => cases hi; unfold xExpr rateXExpr2; by_cases hrc : 1 ≤ R.c <;> simp [push, hrc, RLin.var, RLin.eval, ρ', Nat.add_comm] | succ i => rw [push, hagree r (henvV i r j hi)]; exact henv i r j hi
+              cases i with | zero => cases hi; simp only [push, xExpr, rateXExpr2, RLin.eval, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero, ρ', ↓reduceIte]; rw [show sh + (s' + 1 - sh) = s' + 1 by omega] | succ i => rw [push, hagree r (henvV i r j hi)]; exact henv i r j hi
             simpa [RLin.const, RLin.eval, C] using ih (lbs ++ [lbNew]) (some (xExpr, 0) :: env) body (RLin.const 0, 0) hokS hlbV' henvV' ρ' _ hlb' henv'
         | succ k' =>
           cases hka : evalGArg2 pol lbs (evalG2 pol fuel lbs) R 0 env body with | none => simp [hka, isSymEq2] at hokK | some av => cases av with | quiet | fixed _ _ | symLe _ _ => simp [hka, isSymEq2] at hokK | sym p m => cases p with | succ _ => simp [hka, isSymEq2] at hokK | zero =>
@@ -776,7 +884,7 @@ def parseIRule (s : String) : Option IRule := match s.splitOn "," with | [qfs, k
 def parseIRules (s : String) : Option (List IRule) := if s == "-" then some [] else (s.splitOn ";").mapM parseIRule
 def parseNatList (s : String) : Option (List Nat) := if s == "-" then some [] else (s.splitOn ",").mapM String.toNat?
 def parseOptNat (s : String) : Option (Option Nat) := if s == "-" then some none else s.toNat?.map some
-def parsePolicy2 : String → Option Policy2 | "plain" => some .plainSub | "mid" => some .midClamp | "parity" => some .parityClamp | "sum0" => some (.sumShift 0) | "sum1" => some (.sumShift 1) | "sum2" => some (.sumShift 2) | _ => none
+def parsePolicy2 : String → Option Policy2 | "plain" => some .plainSub | "mid" => some .midClamp | "mid2" => some .midClamp2 | "parity" => some .parityClamp | "sum0" => some (.sumShift 0) | "sum1" => some (.sumShift 1) | "sum2" => some (.sumShift 2) | "sum1_2" => some .sum1_2 | _ => none
 /-- Term-level entry point reusable directly by `BlcVerify.lean` for tag `BIx`. -/
 def verifyIndexedTerm (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) := match args with
   | ["I", pre, ls, es, qs, bads, abss, nzs, tgts, rs] => do verifyI t (← parseSteps pre) (← ls.toNat?) (← es.toNat?) (← qs.toNat?) (← parseNatList bads) (← parseOptNat abss) (← parseNatList nzs) (← tgts.toNat?) (← parseIRules rs)
@@ -794,6 +902,9 @@ def verifyBlcIndexedLine (parseBlc : String → Option Term) (line : String) : O
 #guard (checkLine "R 113554665 - 0 0 mid").isSome
 #guard (checkLine "R 151269561 - 0 0 parity").isSome
 #guard (checkLine "R 148085289 r,r 0 0 sum1").isSome
+#guard (checkLine "R 278224425 - 0 0 sum0").isSome
+#guard (checkLine "R 258269481 - 0 0 mid2").isSome
+#guard (checkLine "R 197623593 r,r 0 0 sum1_2").isSome
 #guard (checkLine "R 28228617 - 0 0 plain").isSome
 #guard (checkLine "R 99145737 - 0 0 plain").isSome
 #guard (checkLine "R 169372089 - 0 0 plain").isSome
