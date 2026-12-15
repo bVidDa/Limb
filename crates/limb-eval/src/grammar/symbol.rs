@@ -173,6 +173,7 @@ pub(super) enum SymbolCore {
     Church(Nat),
     Iterate(Arc<Template>, Nat),
     Const(Nat),
+    NeutralWrap(Arc<Symbol>),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -209,6 +210,7 @@ impl Symbol {
             SymbolCore::Church(_) => 0,
             SymbolCore::Iterate(_, _) => 1,
             SymbolCore::Const(_) => 2,
+            SymbolCore::NeutralWrap(_) => 3,
         }
     }
 
@@ -221,6 +223,7 @@ impl Symbol {
                 None => format!("R({:?},{})", g.tape, n.label()),
             },
             SymbolCore::Const(m) => format!("C({})", m.label()),
+            SymbolCore::NeutralWrap(inner) => format!("A({})", inner.label()),
         };
         if self.dead_lams.small() == Some(0) {
             core
@@ -232,13 +235,14 @@ impl Symbol {
     pub fn count(&self) -> &Nat {
         match &self.core {
             SymbolCore::Church(n) | SymbolCore::Iterate(_, n) | SymbolCore::Const(n) => n,
+            SymbolCore::NeutralWrap(inner) => inner.count(),
         }
     }
 
     pub fn template(&self) -> Option<&Template> {
         match &self.core {
             SymbolCore::Iterate(g, _) => Some(g),
-            SymbolCore::Church(_) | SymbolCore::Const(_) => None,
+            SymbolCore::Church(_) | SymbolCore::Const(_) | SymbolCore::NeutralWrap(_) => None,
         }
     }
 
@@ -299,6 +303,12 @@ impl Symbol {
                     std::cmp::Ordering::Greater => None,
                 }
             }
+            SymbolCore::NeutralWrap(inner) => match rest {
+                "" => Some(0),
+                "0" => Some(1),
+                "00" => Some(2),
+                _ => rest.strip_prefix("01").and_then(|sub| inner.token(sub)),
+            },
         }
     }
 
@@ -319,18 +329,22 @@ impl Symbol {
             (SymbolCore::Iterate(g, n), 0) => n.pow_mod(u64::from(g.holes), m),
             (SymbolCore::Const(_), 0) => Some(1 % m),
             (SymbolCore::Const(k), j) if k.capped(j) == j => Some(0),
+            (SymbolCore::NeutralWrap(_), 0) => Some(1 % m),
             _ => None,
         }
     }
 
     pub fn measures_mod(&self, m: u32) -> Option<(u32, u32, u32)> {
         let dl = u64::from(self.dead_lams.modulo(m)?);
-        let n = u64::from(self.count().modulo(m)?);
         let d = u64::from(m);
         let r = |x: u64| (x % d) as u32;
         Some(match &self.core {
-            SymbolCore::Church(_) => (r(2 * n + 1), r(dl + 2), r(dl + n + 3)),
+            SymbolCore::Church(k) => {
+                let n = u64::from(k.modulo(m)?);
+                (r(2 * n + 1), r(dl + 2), r(dl + n + 3))
+            }
             SymbolCore::Iterate(g, k) => {
+                let n = u64::from(k.modulo(m)?);
                 let series = u64::from(k.geometric_mod(g.holes, m)?);
                 (
                     r(1 + (g.nodes - 1) * series),
@@ -338,17 +352,30 @@ impl Symbol {
                     r(dl + 1 + g.height - g.deepest + n * g.deepest),
                 )
             }
-            SymbolCore::Const(_) => (r(1), r(dl + n + 1), r(dl + n + 2)),
+            SymbolCore::Const(k) => {
+                let n = u64::from(k.modulo(m)?);
+                (r(1), r(dl + n + 1), r(dl + n + 2))
+            }
+            SymbolCore::NeutralWrap(inner) => {
+                let (in_n, in_b, in_h) = inner.measures_mod(m)?;
+                (
+                    r(u64::from(in_n) + 2),
+                    r(dl + 1 + u64::from(in_b)),
+                    r(dl + 2 + u64::from(in_h)),
+                )
+            }
         })
     }
 
     pub(super) fn height(&self, bits: u64) -> Option<BigUint> {
         let dl = self.dead_lams.value(bits)?;
-        let n = self.count().value(bits)?;
         Some(match &self.core {
-            SymbolCore::Church(_) => dl + n + 3u8,
-            SymbolCore::Iterate(g, _) => dl + n * g.deepest + (1 + g.height - g.deepest),
-            SymbolCore::Const(_) => dl + n + 2u8,
+            SymbolCore::Church(k) => dl + k.value(bits)? + 3u8,
+            SymbolCore::Iterate(g, k) => {
+                dl + k.value(bits)? * g.deepest + (1 + g.height - g.deepest)
+            }
+            SymbolCore::Const(k) => dl + k.value(bits)? + 2u8,
+            SymbolCore::NeutralWrap(inner) => dl + inner.height(bits)? + 2u8,
         })
     }
 
@@ -380,6 +407,10 @@ impl Symbol {
                     rank_pow(&SizeRank::Exact(BigUint::from(h)), &n.size_rank())
                 }
             }
+            SymbolCore::NeutralWrap(inner) => match inner.size_rank() {
+                SizeRank::Exact(b) => SizeRank::from_exact(b + 6u8),
+                other => other.add_neutral_wrap(),
+            },
         };
         let dl_rank = match self.dead_lams.size_rank() {
             SizeRank::Exact(b) => SizeRank::from_exact(b << 1usize),
@@ -405,6 +436,7 @@ impl Symbol {
                     n.capped(u64::MAX)
                 }
             }
+            SymbolCore::NeutralWrap(inner) => inner.blc_bits_lower_bound(),
         };
         core_lb.max(self.dead_lams.bits_lower_bound().saturating_add(1))
     }
@@ -453,6 +485,7 @@ impl Symbol {
                     }
                 }
             }
+            SymbolCore::NeutralWrap(inner) => inner.blc_bits_bounded(max_bits)? + 6u8,
         };
         let total = dead_bits + core_bits;
         (total.bits() <= max_bits).then_some(total)

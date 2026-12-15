@@ -406,6 +406,10 @@ fn separate(
 
     let mut alias = HashMap::new();
     for mut group in groups.into_values().filter(|v| v.len() > 1) {
+        if group[0].1.core_tag() == 3 {
+            ambiguous.extend(group.iter().map(|e| e.0));
+            continue;
+        }
         group.sort_unstable_by_key(|x| x.0);
         let mut exact = HashMap::new();
         let mut structural = HashMap::new();

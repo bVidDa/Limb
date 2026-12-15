@@ -129,6 +129,11 @@ impl SizeRank {
         self.with_dead_lams(1)
     }
 
+    /// Lift across one neutral wrapper (`\a. a M`, adding +6 BLC bits).
+    pub(crate) fn add_neutral_wrap(&self) -> Self {
+        self.with_dead_lams(3)
+    }
+
     /// Attach `dl` dead outer lambdas to an inner rank.
     pub fn with_dead_lams(&self, dl: u64) -> Self {
         if dl == 0 {

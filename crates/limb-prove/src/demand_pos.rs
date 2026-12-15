@@ -39,11 +39,15 @@ enum Code {
     Lam(usize, Env),
     App(Id, Id),
     Atom,
+    Id,
+    Const(Id),
+    ApplyHead(SmallVec<[Id; 4]>),
 }
 
 struct State {
     code: Code,
     head: Option<Id>,
+    canon: Id,
     done: bool,
     working: u8,
 }
@@ -84,14 +88,15 @@ impl Eval {
             return id;
         }
         let id = self.nodes.len() as u32;
-        let head = match c {
-            Code::App(_, _) => None,
-            _ => Some(id),
-        };
-        let done = c == Code::Atom;
+        let head = (!matches!(c, Code::App(_, _))).then_some(id);
+        let done = matches!(
+            c,
+            Code::Atom | Code::Id | Code::Const(_) | Code::ApplyHead(_)
+        );
         self.nodes.push(State {
             code: c.clone(),
             head,
+            canon: id,
             done,
             working: 0,
         });
@@ -99,26 +104,78 @@ impl Eval {
         id
     }
 
-    // An already-normalized neutral argument can safely collapse to the neutral atom;
-    // a lambda always retains its closure environment even after normalization.
-    fn rep(&self, i: Id) -> Id {
+    fn is_done(&self, i: Id) -> bool {
         let n = &self.nodes[i as usize];
-        if let Some(j) = n.head {
-            if self.nodes[j as usize].done
-                && !matches!(self.nodes[j as usize].code, Code::Lam(_, _))
-            {
-                0
-            } else {
-                j
-            }
+        n.done || n.head.is_some_and(|h| self.nodes[h as usize].done)
+    }
+
+    // Already-normalized neutral terms collapse to Atom; normalized lambdas collapse to canon.
+    fn rep(&self, i: Id) -> Id {
+        let Some(j) = self.nodes[i as usize].head else {
+            return i;
+        };
+        let m = &self.nodes[j as usize];
+        if !m.done {
+            j
+        } else if matches!(m.code, Code::Atom | Code::App(_, _)) {
+            0
         } else {
-            i
+            m.canon
         }
     }
 
-    fn make(&mut self, pc: usize, env: &[Id]) -> Id {
+    fn intern_app<const EAGER: bool>(&mut self, mut f: Id, mut a: Id) -> Id {
+        if EAGER {
+            f = self.rep(f);
+            a = self.rep(a);
+            match self.nodes[f as usize].code {
+                Code::Atom if a == 0 || self.is_done(a) => return 0,
+                Code::Const(y) => return y,
+                Code::Id => return a,
+                _ => {}
+            }
+        }
+        self.intern(Code::App(f, a))
+    }
+
+    fn head_app_args(&self, b: usize) -> Option<SmallVec<[usize; 4]>> {
+        let mut cur = b;
+        let mut pcs = SmallVec::<[usize; 4]>::new();
+        while self.nums[cur] == -2 {
+            let r = self.right[cur];
+            if (self.masks[r] & 1) != 0 {
+                return None;
+            }
+            pcs.push(r);
+            cur += 1;
+        }
+        if self.nums[cur] == 0 && !pcs.is_empty() {
+            pcs.reverse();
+            Some(pcs)
+        } else {
+            None
+        }
+    }
+
+    fn make<const EAGER: bool>(&mut self, pc: usize, env: &[Id]) -> Id {
         match self.nums[pc] {
             -1 => {
+                if EAGER {
+                    let b_op = self.nums[pc + 1];
+                    if b_op == 0 {
+                        return self.intern(Code::Id);
+                    }
+                    if b_op > 0 {
+                        let v = env
+                            .get((b_op - 1) as usize)
+                            .copied()
+                            .map_or(0, |x| self.rep(x));
+                        if self.is_done(v) {
+                            let rv = self.rep(v);
+                            return self.intern(Code::Const(rv));
+                        }
+                    }
+                }
                 let mask = self.masks[pc];
                 let len = (64 - mask.leading_zeros()) as usize;
                 let mut trimmed = Env::with_capacity(len);
@@ -133,29 +190,32 @@ impl Eval {
                 self.intern(Code::Lam(pc + 1, trimmed))
             }
             -2 => {
-                let l = self.make(pc + 1, env);
-                let r = self.make(self.right[pc], env);
-                self.intern(Code::App(l, r))
+                let l = self.make::<EAGER>(pc + 1, env);
+                let r = self.make::<EAGER>(self.right[pc], env);
+                self.intern_app::<EAGER>(l, r)
             }
             k => self.rep(env.get(k as usize).copied().unwrap_or(0)),
         }
     }
 
-    fn apply(&mut self, b: usize, env: &[Id], arg: Id) -> Id {
+    fn apply<const EAGER: bool>(&mut self, b: usize, env: &[Id], arg: Id) -> Id {
         let keep = env.len().min(MAX_ENV - 1);
         let mut next = Env::with_capacity(keep + 1);
         next.push(arg);
         next.extend_from_slice(&env[..keep]);
-        self.make(b, &next)
+        self.make::<EAGER>(b, &next)
     }
 
-    fn run(&mut self, max_work: usize) -> DemandStatus {
+    fn run<const EAGER: bool>(&mut self, max_work: usize) -> DemandStatus {
         enum Frame {
             Head(Id),
             Beta(Id, Id, Id),
+            BetaPost(Id, Id, Id),
             Copy(Id, Id),
             Nf(Id),
             Enter(Id),
+            CollapseConst(Id, Id),
+            CollapseApplyHead(Id, SmallVec<[Id; 4]>),
             Done(Id),
         }
         use Frame::*;
@@ -166,7 +226,7 @@ impl Eval {
             return DemandStatus::BudgetExhausted;
         }
         self.intern(Code::Atom);
-        let root = self.make(0, &[]);
+        let root = self.make::<EAGER>(0, &[]);
         let mut stack = vec![Nf(root)];
         let node_cap = (max_work / 3).max(256);
         for count in 0..max_work {
@@ -196,17 +256,60 @@ impl Eval {
                     let Some(h) = self.nodes[f as usize].head else {
                         return DemandStatus::BudgetExhausted;
                     };
-                    let lam = match &self.nodes[h as usize].code {
-                        Code::Lam(b, env) => Some((*b, env.clone())),
-                        _ => None,
-                    };
-                    if let Some((b, env)) = lam {
-                        let v = self.apply(b, &env, a);
-                        stack.push(Copy(x, v));
-                        stack.push(Head(v));
-                    } else {
-                        self.nodes[x as usize].head = Some(x);
+                    if !EAGER {
+                        if let Code::Lam(b, env) = self.nodes[h as usize].code.clone() {
+                            let v = self.apply::<false>(b, &env, a);
+                            stack.push(Copy(x, v));
+                            stack.push(Head(v));
+                        } else {
+                            self.nodes[x as usize].head = Some(x);
+                        }
+                        continue;
                     }
+                    let hc = self.rep(h);
+                    match self.nodes[hc as usize].code.clone() {
+                        Code::Const(y) => self.nodes[x as usize].head = self.nodes[y as usize].head,
+                        Code::Id => {
+                            stack.push(Copy(x, a));
+                            stack.push(Head(a));
+                        }
+                        Code::ApplyHead(_) => {
+                            stack.push(BetaPost(x, hc, a));
+                            stack.push(Nf(a));
+                        }
+                        Code::Lam(b, env) if (self.masks[b] & 1) == 0 => {
+                            let v = self.apply::<true>(b, &env, 0);
+                            stack.push(Copy(x, v));
+                            stack.push(Head(v));
+                        }
+                        Code::Lam(_, _) => {
+                            stack.push(BetaPost(x, hc, a));
+                            stack.push(Nf(a));
+                        }
+                        Code::Atom | Code::App(_, _) => self.nodes[x as usize].head = Some(x),
+                    }
+                }
+                BetaPost(x, hc, a) => {
+                    let ra = self.rep(a);
+                    let fc = self.rep(hc);
+                    let v = match self.nodes[fc as usize].code.clone() {
+                        Code::Const(y) => {
+                            self.nodes[x as usize].head = self.nodes[y as usize].head;
+                            continue;
+                        }
+                        Code::Id => ra,
+                        Code::ApplyHead(rs) => {
+                            let mut acc = ra;
+                            for r in rs {
+                                acc = self.intern_app::<true>(acc, r);
+                            }
+                            acc
+                        }
+                        Code::Lam(b, env) => self.apply::<true>(b, &env, ra),
+                        _ => return DemandStatus::BudgetExhausted,
+                    };
+                    stack.push(Copy(x, v));
+                    stack.push(Head(v));
                 }
                 Copy(x, v) => self.nodes[x as usize].head = self.nodes[v as usize].head,
                 Nf(x) => {
@@ -230,18 +333,53 @@ impl Eval {
                         stack.push(Nf(h));
                         continue;
                     }
-                    match &self.nodes[h as usize].code {
-                        Code::Atom => {}
+                    match self.nodes[h as usize].code.clone() {
+                        Code::Atom | Code::Id | Code::Const(_) | Code::ApplyHead(_) => {}
                         Code::App(f, a) => {
-                            let (f, a) = (*f, *a);
                             stack.push(Nf(a));
                             stack.push(Nf(f));
                         }
                         Code::Lam(b, env) => {
-                            let (b, env) = (*b, env.clone());
-                            let body = self.apply(b, &env, 0);
+                            if EAGER {
+                                if (self.masks[b] & 1) == 0 {
+                                    let body = self.apply::<true>(b, &env, 0);
+                                    stack.push(CollapseConst(x, body));
+                                    stack.push(Nf(body));
+                                    continue;
+                                }
+                                if let Some(pcs) = self.head_app_args(b) {
+                                    let keep = env.len().min(MAX_ENV - 1);
+                                    let mut next = Env::with_capacity(keep + 1);
+                                    next.push(0);
+                                    next.extend_from_slice(&env[..keep]);
+                                    let mut e_ids = SmallVec::<[Id; 4]>::with_capacity(pcs.len());
+                                    for epc in pcs {
+                                        e_ids.push(self.make::<true>(epc, &next));
+                                    }
+                                    stack.push(CollapseApplyHead(x, e_ids.clone()));
+                                    for &e in e_ids.iter().rev() {
+                                        stack.push(Nf(e));
+                                    }
+                                    continue;
+                                }
+                            }
+                            let body = self.apply::<EAGER>(b, &env, 0);
                             stack.push(Nf(body));
                         }
+                    }
+                }
+                CollapseConst(x, body) => {
+                    if self.is_done(body) {
+                        let rb = self.rep(body);
+                        let c = self.intern(Code::Const(rb));
+                        self.nodes[x as usize].canon = c;
+                    }
+                }
+                CollapseApplyHead(x, e_ids) => {
+                    if e_ids.iter().all(|&e| self.is_done(e)) {
+                        let rs = e_ids.into_iter().map(|e| self.rep(e)).collect();
+                        let c = self.intern(Code::ApplyHead(rs));
+                        self.nodes[x as usize].canon = c;
                     }
                 }
                 Done(x) => self.nodes[x as usize].done = true,
@@ -280,8 +418,7 @@ fn nodes_to_prefix(tree: &[Node]) -> Option<Vec<i32>> {
     pending.is_empty().then_some(nums)
 }
 
-/// Run the closure-interned demand normalizer (`positivos501`) directly on a closed `&[Node]`.
-pub fn demand_eval_nodes(tree: &[Node], max_work: usize) -> DemandStatus {
+fn run_eval<const EAGER: bool>(tree: &[Node], max_work: usize) -> DemandStatus {
     let Some(nums) = nodes_to_prefix(tree) else {
         return DemandStatus::BudgetExhausted;
     };
@@ -293,7 +430,18 @@ pub fn demand_eval_nodes(tree: &[Node], max_work: usize) -> DemandStatus {
         right: vec![0; n],
         masks: vec![0; n],
     };
-    eval.run(max_work)
+    eval.run::<EAGER>(max_work)
+}
+
+/// Run the closure-interned CBN demand normalizer (`positivos501`) directly on a closed `&[Node]`.
+pub fn demand_eval_nodes(tree: &[Node], max_work: usize) -> DemandStatus {
+    run_eval::<false>(tree, max_work)
+}
+
+/// Run the closure-interned eager CBV + canonical combinator normalizer (`EagerSmartDemand`)
+/// directly on a closed `&[Node]`. Sound by Church-Rosser.
+pub fn demand_eval_eager_nodes(tree: &[Node], max_work: usize) -> DemandStatus {
+    run_eval::<true>(tree, max_work)
 }
 
 /// Alias for [`demand_eval_nodes`] returning `Normal` / `HeadLoop` / `NfLoop` / `BudgetExhausted`.
@@ -322,6 +470,12 @@ fn probe_once(
         return Some(sym.blc_bits());
     }
     if matches!(demand_eval_nodes(tree, max_work), DemandStatus::Normal(_)) {
+        return Some(None);
+    }
+    if matches!(
+        demand_eval_eager_nodes(tree, max_work),
+        DemandStatus::Normal(_)
+    ) {
         return Some(None);
     }
     if let Some(form) = engine.normalize_compact_tree(tree, 0, budget) {

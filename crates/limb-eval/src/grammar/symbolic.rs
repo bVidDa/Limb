@@ -480,7 +480,7 @@ impl Eval<'_> {
         }
     }
 
-    fn finish(&mut self, v: Value) -> Option<Symbol> {
+    fn finish(&mut self, v: Value, depth: u8) -> Option<Symbol> {
         let (dead, cur) = self.peel_dead(v, 0)?;
         let dl = dead.exact()?.clone();
         match cur {
@@ -502,10 +502,36 @@ impl Eval<'_> {
                     Probe::Const(m) => Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone())),
                 }
             }
-            other => match self.probe_value(&other, 0)? {
-                Probe::Church(k) => Symbol::wrapped(dl, SymbolCore::Church(k.exact()?.clone())),
-                Probe::Const(m) => Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone())),
-            },
+            other => {
+                if let Some(p) = self.probe_value(&other, 0) {
+                    return match p {
+                        Probe::Church(k) => {
+                            Symbol::wrapped(dl, SymbolCore::Church(k.exact()?.clone()))
+                        }
+                        Probe::Const(m) => {
+                            Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone()))
+                        }
+                    };
+                }
+                if depth < 8 {
+                    if let Closure(body, env) = other {
+                        if let App(f, m) = self.ts[body as usize] {
+                            if self.ts[f as usize] == Var(0) && self.is_dead_lam(m) {
+                                let mut args = Vec::with_capacity(env.len() + 1);
+                                args.extend(env.iter().cloned());
+                                args.push(Dead);
+                                let mv = self.eval(m, &Rc::new(args), depth as usize + 1)?;
+                                let inner = self.finish(mv, depth + 1)?;
+                                return Symbol::wrapped(
+                                    dl,
+                                    SymbolCore::NeutralWrap(Arc::new(inner)),
+                                );
+                            }
+                        }
+                    }
+                }
+                None
+            }
         }
     }
 }
@@ -535,7 +561,9 @@ impl Engine {
             step_depth: 0,
             dead_cache: HashMap::new(),
         };
-        let symbol = ev.eval(root, &Rc::default(), 0).and_then(|v| ev.finish(v));
+        let symbol = ev
+            .eval(root, &Rc::default(), 0)
+            .and_then(|v| ev.finish(v, 0));
         let spent = cap - ev.left;
         if graph.large() {
             self.graph = None;
@@ -563,7 +591,9 @@ impl Engine {
             step_depth: 0,
             dead_cache: HashMap::new(),
         };
-        let symbol = ev.eval(root, &Rc::default(), 0).and_then(|v| ev.finish(v));
+        let symbol = ev
+            .eval(root, &Rc::default(), 0)
+            .and_then(|v| ev.finish(v, 0));
         Some((root, symbol.map(|s| (s, cap - ev.left))))
     }
 }
