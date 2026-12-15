@@ -296,6 +296,20 @@ pub fn demand_eval_nodes(tree: &[Node], max_work: usize) -> DemandStatus {
     eval.run(max_work)
 }
 
+/// Alias for [`demand_eval_nodes`] returning `Normal` / `HeadLoop` / `NfLoop` / `BudgetExhausted`.
+pub fn demand_status_nodes(tree: &[Node], max_work: usize) -> DemandStatus {
+    demand_eval_nodes(tree, max_work)
+}
+
+/// Run the closure-interned demand probe on closed natural rank `lid` with budget `max_work`.
+pub fn demand_status(lid_rank: u64, max_work: usize) -> DemandStatus {
+    let mut tree = Vec::new();
+    if lid::decode(lid_rank, 0, &mut tree).is_none() {
+        return DemandStatus::BudgetExhausted;
+    }
+    demand_eval_nodes(&tree, max_work)
+}
+
 fn probe_once(
     tree: &[Node],
     max_work: usize,
