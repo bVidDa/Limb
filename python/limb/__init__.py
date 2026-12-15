@@ -4,7 +4,7 @@ from . import classes, expr, oracle
 from .classes import ClassIndex
 from .expr import ExpressionError, Result, compile_expr, evaluate_expr
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 try:
     from . import _native as native

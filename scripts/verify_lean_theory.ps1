@@ -33,7 +33,8 @@ $TheoryModules = @(
     "Unitaries",
     "IndSchemes",
     "CounterMarks",
-    "IndexedMarks"
+    "IndexedMarks",
+    "Towers2"
 )
 
 $AuditTheorems = @(
@@ -131,7 +132,25 @@ $AuditTheorems = @(
     "Limb.Theory.IndexedMarks.evalG2_sound",
     "Limb.Theory.IndexedMarks.verifyIndexedTerm",
     "Limb.Theory.IndexedMarks.checkLine",
-    "Limb.Theory.IndexedMarks.verifyBlcIndexedLine"
+    "Limb.Theory.IndexedMarks.verifyBlcIndexedLine",
+    "Limb.Theory.Towers2.safeB_MD",
+    "Limb.Theory.Towers2.preSafeB_MD",
+    "Limb.Theory.Towers2.evalMD_sound",
+    "Limb.Theory.Towers2.verifyM",
+    "Limb.Theory.Towers2.fEnc_inj",
+    "Limb.Theory.Towers2.safeB_F",
+    "Limb.Theory.Towers2.preSafeB_F",
+    "Limb.Theory.Towers2.evalF_sound",
+    "Limb.Theory.Towers2.verifyF",
+    "Limb.Theory.Towers2.cfEnc_inj",
+    "Limb.Theory.Towers2.cfDrop_add",
+    "Limb.Theory.Towers2.safeB_CF",
+    "Limb.Theory.Towers2.preSafeB_CF",
+    "Limb.Theory.Towers2.evalCF_sound",
+    "Limb.Theory.Towers2.verifyC",
+    "Limb.Theory.Towers2.verifyTowers2Term",
+    "Limb.Theory.Towers2.checkLine",
+    "Limb.Theory.Towers2.verifyBlcTowers2Line"
 )
 
 $AllowedAxioms = @("propext", "Classical.choice", "Quot.sound")

@@ -109,22 +109,27 @@ def omegaLower40Q128 : Nat := 42781593419963674181670129636307066576
 def omegaUpper40Q128 : Nat := 42868648706196461320717103423977796883
 def omegaLower41Q128 : Nat := 42784103582470495377166553200564592336
 def omegaUpper41Q128 : Nat := 42868615194231142836009026698510710035
+def omegaLower42Q128 : Nat := 42786582815896518804445507349196529360
+def omegaUpper42Q128 : Nat := 42868580434809121013914314210632381715
 def omegaCertPrefix9 : Nat := 64 -- 0.001000000_2 = 64 / 512 = 1 / 8
 
-/-- Certified Omega interval theorem (exact `Q0.128` inequalities at 40b & 41b, zero floats). -/
+/-- Certified Omega interval theorem (exact `Q0.128` inequalities at 40b, 41b & 42b, zero floats). -/
 theorem omega_interval_certified :
     kClosedCheck = true ∧
     omegaLower40Q128 < omegaLower41Q128 ∧
-    omegaLower41Q128 < omegaUpper41Q128 ∧
+    omegaLower41Q128 < omegaLower42Q128 ∧
+    omegaLower42Q128 < omegaUpper42Q128 ∧
+    omegaUpper42Q128 < omegaUpper41Q128 ∧
     omegaUpper41Q128 < omegaUpper40Q128 ∧
     omegaUpper40Q128 < kClosedHiQ128 ∧
-    omegaLower41Q128 / (2 ^ 119) = omegaCertPrefix9 ∧
-    omegaUpper41Q128 / (2 ^ 119) = omegaCertPrefix9 ∧
+    omegaLower42Q128 / (2 ^ 119) = omegaCertPrefix9 ∧
+    omegaUpper42Q128 / (2 ^ 119) = omegaCertPrefix9 ∧
     omegaLower40Q128 * 1000000 ≥ 125723 * q128 ∧
     omegaLower41Q128 * 1000000 ≥ 125731 * q128 ∧
-    omegaUpper41Q128 * 10000000 ≤ 1259796 * q128 ∧
-    omegaLower41Q128 * 32768 > 4119 * q128 := by
-  refine ⟨k_closed_certified, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
+    omegaLower42Q128 * 1000000 ≥ 125738 * q128 ∧
+    omegaUpper42Q128 * 10000000 ≤ 1259795 * q128 ∧
+    omegaLower42Q128 * 4096 > 515 * q128 := by
+  refine ⟨k_closed_certified, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
 
 /-- Explicit kernel-proved 15-bit dyadic lower bound at 41b: `Ω_λ > 4119 / 32768 = 0.001000000010111_2`. -/
 theorem omega_lower_gt_4119_32768 : omegaLower41Q128 * 32768 > 4119 * q128 := by decide
@@ -134,5 +139,11 @@ theorem omega_lower40_gt_2059_16384 : omegaLower40Q128 * 16384 > 2059 * q128 := 
 
 /-- Explicit kernel-proved 18-bit dyadic lower bound at 41b: `Ω_λ > 32959 / 262144 = 0.001000000010111111_2`. -/
 theorem omega_lower41_gt_32959_262144 : omegaLower41Q128 * 262144 > 32959 * q128 := by decide
+
+/-- Explicit kernel-proved 12-bit dyadic lower bound at 42b: `Ω_λ > 515 / 4096 = 0.001000000011_2`. -/
+theorem omega_lower42_gt_515_4096 : omegaLower42Q128 * 4096 > 515 * q128 := by decide
+
+/-- Explicit kernel-proved 19-bit dyadic lower bound at 42b: `Ω_λ > 65923 / 524288 = 0.0010000000110000011_2`. -/
+theorem omega_lower42_gt_65923_524288 : omegaLower42Q128 * 524288 > 65923 * q128 := by decide
 
 end Limb.OmegaVerify

@@ -8,7 +8,7 @@
 use crate::cert::unitary_path;
 use crate::counter_marks::{self, CounterMarkCert};
 use crate::counter_marks_synth;
-use crate::demand_pos;
+use crate::demand_pos::{self, DemandStatus};
 use crate::extended_tables::{extended_fast_catalog, extended_plan, extended_tables};
 use crate::fast::{self, fast_catalog, FastTable, Plan, Scratch, TermOp};
 use crate::ind_schemes::{self, IndMode, IndSchemeCert};
@@ -19,6 +19,7 @@ use crate::routes::{RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
 use crate::schemes::{self, SchemeCert, SchemeMode};
 use crate::synth_safe::{self, InterCert, SynthCert};
 use crate::tables::{self, format_lean_table, Table, DEFAULT_TABLE_ORDER};
+use crate::towers2::{self, Towers2Cert};
 use crate::trap::ProofKind;
 use crate::unitaries::{self, UnitaryCert, UnitaryKind};
 use limb_codec::{blc, edges, Limits, Node, Status};
@@ -91,6 +92,7 @@ pub enum TreeCert {
     CounterMark(CounterMarkCert),
     IndexedMark(IndexedMarkCert),
     IndScheme(IndSchemeCert),
+    Towers2(Towers2Cert),
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -153,6 +155,7 @@ impl TreeCert {
             Self::IndexedMark(_) => "indexed_mark",
             Self::IndScheme(s) if s.mode == IndMode::H => "ind_scheme(H)",
             Self::IndScheme(_) => "ind_scheme(R)",
+            Self::Towers2(_) => "towers2",
         }
     }
 
@@ -284,6 +287,7 @@ impl TreeCert {
             Self::CounterMark(cm) => cm.format_blc(blc_bits),
             Self::IndexedMark(im) => im.format_blc(blc_bits),
             Self::IndScheme(ind) => ind.format_blc(blc_bits),
+            Self::Towers2(t2) => t2.format_blc(blc_bits),
         }
     }
 }
@@ -514,6 +518,11 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
             cert: TreeCert::IndexedMark(cert),
         };
     }
+    if let Some(cert) = towers2::find_towers2_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::Towers2(cert),
+        };
+    }
     if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
         return TreeProof::Divergent {
             cert: TreeCert::Pattern(cert),
@@ -568,7 +577,45 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
                 cert: TreeCert::CounterMark(cert),
             };
         }
-        match synth_safe::synth_safe_nodes_deep(tree, 2) {
+        if let Some(cert) = indexed_marks::sat::synth_tag_i_nodes(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::IndexedMark(cert),
+            };
+        }
+        match synth_safe::synth_safe_nodes_deep(tree, 3) {
+            Some(SynthCert::Safe { paths, table, .. }) => {
+                return TreeProof::Divergent {
+                    cert: TreeCert::SynthTable { table, paths },
+                };
+            }
+            Some(SynthCert::Inter(ic)) => {
+                return TreeProof::Divergent {
+                    cert: TreeCert::Inter(ic),
+                };
+            }
+            None => {}
+        }
+        if let DemandStatus::HeadLoop(w) | DemandStatus::NfLoop(w) =
+            demand_pos::demand_status_nodes(tree, 50_000)
+        {
+            if let Some(cert) = patterns::find_pattern_demand_guided_nodes(tree, w) {
+                return TreeProof::Divergent {
+                    cert: TreeCert::Pattern(cert),
+                };
+            }
+        }
+    } else {
+        if let Some(cert) = counter_marks_synth::synth_counter_mark_fast_nodes(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::CounterMark(cert),
+            };
+        }
+        if let Some(cert) = indexed_marks::sat::synth_tag_i_fast_nodes(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::IndexedMark(cert),
+            };
+        }
+        match synth_safe::synth_safe_nodes(tree, 2) {
             Some(SynthCert::Safe { paths, table, .. }) => {
                 return TreeProof::Divergent {
                     cert: TreeCert::SynthTable { table, paths },

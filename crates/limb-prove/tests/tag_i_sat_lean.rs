@@ -7,22 +7,10 @@
 //! - `find_pattern_demand_guided_nodes` node-slice API parity
 //! - Normal rejection and release latency bounds (`< 1.5s` per term).
 
-#[allow(dead_code)]
-#[path = "../src/cdcl.rs"]
-mod cdcl;
-
-#[allow(unused_imports)]
-mod indexed_marks {
-    pub use limb_prove::indexed_marks::*;
-}
-
-#[allow(dead_code)]
-#[path = "../src/indexed_marks/sat.rs"]
-mod sat;
-
 use limb_codec::lid;
 use limb_prove::demand_pos::{demand_status, DemandStatus};
 use limb_prove::indexed_marks::format_indexed_mark_batch;
+use limb_prove::indexed_marks::sat;
 use limb_prove::patterns::find_pattern_demand_guided_nodes;
 use limb_prove::synth_safe::{
     format_inter_batch, format_synth_safe_batch, synth_safe_deep, SynthCert,

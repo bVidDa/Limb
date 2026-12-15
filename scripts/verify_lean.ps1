@@ -23,6 +23,8 @@ param(
     [int]$CounterMarksExpected = 0,
     [string]$IndexedMarksFile = "",
     [int]$IndexedMarksExpected = 0,
+    [string]$Towers2File = "",
+    [int]$Towers2Expected = 0,
     [string]$BlcFile = "",
     [int]$BlcExpected = 0,
     [switch]$Theory
@@ -55,6 +57,7 @@ $Modules = @(
     "Theory\IndSchemes",
     "Theory\CounterMarks",
     "Theory\IndexedMarks",
+    "Theory\Towers2",
     "BlcVerify",
     "Audit"
 )
@@ -141,6 +144,11 @@ try {
         Write-Host "==> Verifying indexed-marks file: $IndexedMarksFile" -ForegroundColor Cyan
         & "$OutDir\limb_verify.exe" indexedmarks $IndexedMarksFile $IndexedMarksExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean indexed-marks verification failed" }
+    }
+    if ($Towers2File) {
+        Write-Host "==> Verifying Towers2 file: $Towers2File" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" towers2 $Towers2File $Towers2Expected
+        if ($LASTEXITCODE -ne 0) { throw "Lean Towers2 verification failed" }
     }
     if ($BlcFile) {
         Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan

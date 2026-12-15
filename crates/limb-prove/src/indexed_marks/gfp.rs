@@ -801,13 +801,20 @@ fn sub_gfp(
         .find_map(|tq| gfp.extract(&seed.pin, &tab, bad, w, lams, extra, tq))
 }
 
-pub(super) fn synth_finite(w: &SchemeTerm, lams: usize, extra: usize) -> Option<IndexedMarkKind> {
-    [
-        (false, true, 48),
-        (true, true, 64),
-        (true, false, 64),
-        (false, true, 96),
-    ]
-    .into_iter()
-    .find_map(|(az, a1, mq)| sub_gfp(w, lams, extra, az, a1, mq))
+pub(super) fn synth_finite_fast(
+    w: &SchemeTerm,
+    lams: usize,
+    extra: usize,
+) -> Option<IndexedMarkKind> {
+    sub_gfp(w, lams, extra, false, true, 48)
+}
+
+pub(super) fn synth_finite_deep(
+    w: &SchemeTerm,
+    lams: usize,
+    extra: usize,
+) -> Option<IndexedMarkKind> {
+    [(true, true, 64), (true, false, 64), (false, true, 96)]
+        .into_iter()
+        .find_map(|(az, a1, mq)| sub_gfp(w, lams, extra, az, a1, mq))
 }

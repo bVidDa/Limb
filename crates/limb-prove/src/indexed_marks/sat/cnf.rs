@@ -15,7 +15,6 @@ pub(super) const F_CROSS_LITE: u8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Style {
-    Aux,
     Absorb,
     Free,
 }
@@ -380,8 +379,8 @@ impl<'a> Cnf<'a> {
                             .for_each(|c| c.push(l[1]));
                     }
                 }
-                Style::Aux | Style::Free if r[0] != 0 => ch[1].push(self.conj(l[1], r[0])),
-                Style::Aux | Style::Free => {}
+                Style::Free if r[0] != 0 => ch[1].push(self.conj(l[1], r[0])),
+                Style::Free => {}
             }
         }
         for q in 2..(2 + self.lay.k_cnt) {
@@ -600,7 +599,6 @@ impl<'a> Cnf<'a> {
             .then(|| self.eval_arg(body, short, self.lay.g[self.q_peel][0], &mut cache));
         match self.style {
             Style::Absorb => z[1] = val_none[1],
-            Style::Aux => z[1] = self.eval_arg(body, short, 0, &mut cache)[1],
             Style::Free => {
                 let m1 = self.eval_arg(body, short, 0, &mut cache)[1];
                 if m1 != 0 {

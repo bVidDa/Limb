@@ -11,6 +11,7 @@ import Theory.Unitaries
 import Theory.IndSchemes
 import Theory.CounterMarks
 import Theory.IndexedMarks
+import Theory.Towers2
 
 def main (args : List String) : IO Unit :=
   match args with
@@ -70,4 +71,10 @@ def main (args : List String) : IO Unit :=
     Limb.Theory.IndexedMarks.audit (← Limb.Verify.openStream path) expected
   | "indexedmarks" :: _ =>
     throw (IO.userError "Usage: limb_verify indexedmarks <file|-> <expected>")
+  | "towers2" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.Towers2.audit (← Limb.Verify.openStream path) expected
+  | "towers2" :: _ =>
+    throw (IO.userError "Usage: limb_verify towers2 <file|-> <expected>")
   | _ => verifyMain args

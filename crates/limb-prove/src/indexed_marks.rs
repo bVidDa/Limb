@@ -3,13 +3,16 @@
 //! Pure Rust, `wasm32`-clean, zero floats, zero new crates, explicit budgets on every search.
 
 mod gfp;
+mod peel_gfp;
 mod rate_guard;
+pub mod sat;
 mod templates;
 
 use crate::rates::nodes_to_term;
 use crate::schemes::{contract, decode_term, SchemeTerm};
-use gfp::synth_finite;
+use gfp::{synth_finite_deep, synth_finite_fast};
 use limb_codec::Node;
+use peel_gfp::synth_peel_gfp;
 use rate_guard::verify_r;
 use std::collections::{HashMap, HashSet};
 use templates::synth_templates;
@@ -937,10 +940,12 @@ fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
             return Some(c);
         }
     }
-    for idx in [1usize, 0, 2] {
-        if let Some((pre, cur)) = chain.get(idx) {
-            if let Some(c) = try_strip(lid, cur, pre, 0, 0, synth_finite) {
-                return Some(c);
+    for f in [synth_finite_fast, synth_finite_deep, synth_peel_gfp] {
+        for idx in [1usize, 0, 2] {
+            if let Some((pre, cur)) = chain.get(idx) {
+                if let Some(c) = try_strip(lid, cur, pre, 1, 0, f) {
+                    return Some(c);
+                }
             }
         }
     }

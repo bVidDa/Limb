@@ -6,12 +6,15 @@ use limb_prove::cert::{format_route_batch, DivergenceCert};
 use limb_prove::counter_ir::{extract_counter_ir_lid, ExtractOpts, TraceProfile};
 use limb_prove::counter_marks::{find_counter_mark, format_counter_mark_batch, CounterMarkCert};
 use limb_prove::counter_marks_synth::synth_counter_mark;
-use limb_prove::demand_pos::{demand_status, prove_normal_demand, DemandStatus};
+use limb_prove::demand_pos::{
+    demand_eval_eager_nodes, demand_status, prove_normal_demand, DemandStatus,
+};
 use limb_prove::extended_tables::{
     extended_fast_catalog, extended_plan, extended_tables, format_lean_certs,
 };
 use limb_prove::fast::{fast_catalog, Scratch};
 use limb_prove::ind_schemes::{find_ind_scheme, format_ind_scheme_batch, IndSchemeCert};
+use limb_prove::indexed_marks::sat::synth_tag_i;
 use limb_prove::indexed_marks::{find_indexed_mark, format_indexed_mark_batch, IndexedMarkCert};
 use limb_prove::memory::DivergenceMemory;
 use limb_prove::patterns::{
@@ -24,6 +27,7 @@ use limb_prove::synth_safe::{
     format_inter_batch, format_synth_safe_batch, synth_safe, synth_safe_deep, InterCert, SynthCert,
 };
 use limb_prove::tables::{self, Table};
+use limb_prove::towers2::{find_towers2, format_towers2_batch, Towers2Cert};
 use limb_prove::tree::{wide_table_search, TableCatalog, TreeCert};
 use limb_prove::unitaries::{find_unitary, format_unitary_batch, UnitaryCert};
 use rayon::prelude::*;
@@ -62,6 +66,7 @@ struct StageCounts {
     schemes_ext: usize,
     counter_marks: usize,
     indexed_marks: usize,
+    towers2: usize,
     ind_schemes: usize,
     memory_ext: usize,
     bridges_ext: usize,
@@ -475,6 +480,7 @@ struct Stage4Out {
     schemes: Vec<SchemeCert>,
     counter_marks: Vec<CounterMarkCert>,
     indexed_marks: Vec<IndexedMarkCert>,
+    towers2: Vec<Towers2Cert>,
     ind_schemes: Vec<IndSchemeCert>,
     memory_text: String,
     memory_count: usize,
@@ -513,7 +519,19 @@ fn stage4_synth_schemes_bridges_demand(
                         None => TriageHit::Open,
                     }
                 }
-                DemandStatus::BudgetExhausted => TriageHit::Open,
+                DemandStatus::BudgetExhausted => {
+                    let mut tree = Vec::new();
+                    if lid::decode(lid, 0, &mut tree).is_some()
+                        && matches!(
+                            demand_eval_eager_nodes(&tree, DEMAND_TRIAGE_WORK),
+                            DemandStatus::Normal(_)
+                        )
+                    {
+                        TriageHit::Normal
+                    } else {
+                        TriageHit::Open
+                    }
+                }
             };
             (lid, hit)
         })
@@ -565,7 +583,23 @@ fn stage4_synth_schemes_bridges_demand(
     }
     indexed_marks.sort_by_key(|c| c.lid);
 
-    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = after_im
+    let t2_hits: Vec<(u64, Option<Towers2Cert>)> = after_im
+        .par_iter()
+        .map(|&lid| (lid, find_towers2(lid)))
+        .collect();
+    let (mut towers2, mut after_t2) = (Vec::new(), Vec::new());
+    for (lid, hit) in t2_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                towers2.push(c);
+            }
+            None => after_t2.push(lid),
+        }
+    }
+    towers2.sort_by_key(|c| c.lid);
+
+    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = after_t2
         .par_iter()
         .map(|&lid| (lid, find_ind_scheme(lid)))
         .collect();
@@ -614,8 +648,24 @@ fn stage4_synth_schemes_bridges_demand(
     }
     counter_marks.sort_by_key(|c| c.lid);
 
+    let ims_hits: Vec<(u64, Option<IndexedMarkCert>)> = after_cms
+        .par_iter()
+        .map(|&lid| (lid, synth_tag_i(lid)))
+        .collect();
+    let mut after_ims = Vec::new();
+    for (lid, hit) in ims_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                indexed_marks.push(c);
+            }
+            None => after_ims.push(lid),
+        }
+    }
+    indexed_marks.sort_by_key(|c| c.lid);
+
     // (d) Trimmed `synth_safe` / `synth_safe_deep` (`Verify.lean` + `Intersections.lean`).
-    let synth_hits: Vec<(u64, Option<SynthCert>)> = after_cms
+    let synth_hits: Vec<(u64, Option<SynthCert>)> = after_ims
         .par_iter()
         .map(|&lid| {
             let hit = if deep {
@@ -715,6 +765,7 @@ fn stage4_synth_schemes_bridges_demand(
         schemes,
         counter_marks,
         indexed_marks,
+        towers2,
         ind_schemes,
         memory_text,
         memory_count,
@@ -733,10 +784,10 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
         c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
-        c.certs_ext, c.routes_ext, c.counter_marks, c.indexed_marks, c.certs_synth, c.intersections,
-        c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext, c.late_pos_ext
+        c.certs_ext, c.routes_ext, c.counter_marks, c.indexed_marks, c.towers2, c.certs_synth,
+        c.intersections, c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext, c.late_pos_ext
     )
 }
 
@@ -804,6 +855,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     counts.patterns = patterns.len();
     counts.counter_marks = s4.counter_marks.len();
     counts.indexed_marks = s4.indexed_marks.len();
+    counts.towers2 = s4.towers2.len();
     counts.certs_synth = s4.synth_safe.len();
     counts.intersections = s4.intersections.len();
     counts.schemes_ext = s4.schemes.len();
@@ -840,6 +892,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         "indexedmarks.txt",
         &format_indexed_mark_batch(&s4.indexed_marks),
     )?;
+    write_text(out_dir, "towers2.txt", &format_towers2_batch(&s4.towers2))?;
     write_text(
         out_dir,
         "indschemes.txt",
@@ -865,12 +918,12 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
         counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
         counts.patterns, counts.certs_ext, counts.routes_ext, counts.counter_marks,
-        counts.indexed_marks, counts.certs_synth, counts.intersections, counts.schemes_ext,
-        counts.ind_schemes, counts.memory_ext, counts.bridges_ext, counts.late_pos_ext,
-        counts.remaining, opts.out_dir
+        counts.indexed_marks, counts.towers2, counts.certs_synth, counts.intersections,
+        counts.schemes_ext, counts.ind_schemes, counts.memory_ext, counts.bridges_ext,
+        counts.late_pos_ext, counts.remaining, opts.out_dir
     );
     Ok(())
 }

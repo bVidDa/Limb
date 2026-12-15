@@ -274,6 +274,10 @@ impl Tmpl {
     }
     fn head_beta(&self) -> Option<String> {
         let (mut cur, mut p) = (self, String::from("r"));
+        while let Lam(b) = cur {
+            p.push('0');
+            cur = b;
+        }
         while let App(f, _) = cur {
             if matches!(f.as_ref(), Lam(_)) {
                 return Some(p);

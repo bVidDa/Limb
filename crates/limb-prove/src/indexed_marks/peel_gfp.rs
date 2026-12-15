@@ -121,7 +121,6 @@ impl PeelMeta {
 
 struct PeelGfp<'a> {
     m: &'a PeelMeta,
-    qn: usize,
     no_arg: usize,
     site_mask: Vec<u128>,
     sat: HashMap<(usize, Vec<Mark>), u128>,
@@ -305,12 +304,14 @@ struct PeelTrace {
     bud: usize,
 }
 
+type PeelCls = (usize, Vec<Mark>);
+
 fn seed_pins(
     meta: &PeelMeta,
     w: &SchemeTerm,
     lams: usize,
     max_q: usize,
-) -> (Vec<(usize, Vec<Mark>)>, HashMap<(usize, Vec<Mark>), usize>) {
+) -> (Vec<PeelCls>, HashMap<PeelCls, usize>) {
     fn whnf(
         m: &PeelMeta,
         env: &[Option<Mark>],
@@ -357,7 +358,15 @@ fn seed_pins(
                 }
                 let qa = whnf(m, env, a, pin, map, max_q, st)?;
                 let (sid, pe) = pin[qf].clone();
-                whnf(m, &m.full_env(sid, &pe, Some(qa)), &m.sites[sid], pin, map, max_q, st)
+                whnf(
+                    m,
+                    &m.full_env(sid, &pe, Some(qa)),
+                    &m.sites[sid],
+                    pin,
+                    map,
+                    max_q,
+                    st,
+                )
             }
         }
     }
@@ -394,7 +403,6 @@ fn run_peel_gfp(
     }
     let mut gfp = PeelGfp {
         m: &meta,
-        qn,
         no_arg,
         site_mask,
         sat: HashMap::new(),
@@ -408,7 +416,10 @@ fn run_peel_gfp(
             gfp.sat_cnt[c.0] += 1;
         }
     }
-    let (mut tab, mut bad) = (vec![vec![all_m; no_arg + 1]; qn], ((1u128 << qn) - 1) & !1u128);
+    let (mut tab, mut bad) = (
+        vec![vec![all_m; no_arg + 1]; qn],
+        ((1u128 << qn) - 1) & !1u128,
+    );
     let mut gfp_bud: usize = 2_000_000;
     let mut converged = false;
     for _ in 0..120 {
@@ -541,11 +552,23 @@ fn run_peel_gfp(
                 }
             }
         }
-        for r in tr.needed.iter().copied().filter(|r| r.0 >= 2).collect::<Vec<_>>() {
+        for r in tr
+            .needed
+            .iter()
+            .copied()
+            .filter(|r| r.0 >= 2)
+            .collect::<Vec<_>>()
+        {
             for ci in 0..tr.used_cls[r.0].len() {
                 if exp_c.insert((ci, r.0, r.1, r.2)) {
                     let (sid, pe) = tr.used_cls[r.0][ci].clone();
-                    gfp.trace(&tab, &meta.full_env(sid, &pe, r.1), &meta.sites[sid], r.2, &mut tr);
+                    gfp.trace(
+                        &tab,
+                        &meta.full_env(sid, &pe, r.1),
+                        &meta.sites[sid],
+                        r.2,
+                        &mut tr,
+                    );
                     progress = true;
                 }
             }
@@ -589,20 +612,36 @@ fn run_peel_gfp(
             kb: V0(0),
         });
     }
-    if let Some(k) = finalize_i(uq.len(), bqs.clone(), None, vec![], rm(target_q), rules.clone(), lams, extra, w) {
+    if let Some(k) = finalize_i(
+        uq.len(),
+        bqs.clone(),
+        None,
+        vec![],
+        rm(target_q),
+        rules.clone(),
+        lams,
+        extra,
+        w,
+    ) {
         return Some(k);
     }
     if abs1 {
-        return finalize_i(uq.len(), bqs, Some(1), (1..uq.len()).collect(), rm(target_q), rules, lams, extra, w);
+        return finalize_i(
+            uq.len(),
+            bqs,
+            Some(1),
+            (1..uq.len()).collect(),
+            rm(target_q),
+            rules,
+            lams,
+            extra,
+            w,
+        );
     }
     None
 }
 
-pub(super) fn synth_peel_gfp(
-    w: &SchemeTerm,
-    lams: usize,
-    extra: usize,
-) -> Option<IndexedMarkKind> {
+pub(super) fn synth_peel_gfp(w: &SchemeTerm, lams: usize, extra: usize) -> Option<IndexedMarkKind> {
     [(false, true, 24), (true, true, 32)]
         .into_iter()
         .find_map(|(az, a1, mq)| run_peel_gfp(w, lams, extra, az, a1, mq))

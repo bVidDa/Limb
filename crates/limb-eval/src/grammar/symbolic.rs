@@ -58,7 +58,7 @@ enum Probe {
 
 fn closed_closure_id(v: &Value) -> Option<Id> {
     match v {
-        Closure(id, env) if env.is_empty() => Some(*id),
+        Closure(id, env) if env.iter().all(|e| matches!(e, Dead)) => Some(*id),
         _ => None,
     }
 }
@@ -488,7 +488,7 @@ impl Eval<'_> {
             Const(m) => Symbol::wrapped(dl, SymbolCore::Const(m.exact()?.clone())),
             Repeat(ref n, ref g) => {
                 if let Closure(id, env) = &**g {
-                    if env.is_empty() && n.small() != Some(0) {
+                    if env.iter().all(|e| matches!(e, Dead)) && n.small() != Some(0) {
                         if let Some(t) = Template::read(self.ts, *id) {
                             return Symbol::wrapped(
                                 dl,
