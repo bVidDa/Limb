@@ -3,12 +3,13 @@ import OmegaNormVerify
 import OmegaDivVerify
 
 /-!
-Top-level Chaitin's Omega (`Ω_λ`) interval certification for Limb v0.7.0.
+Top-level Chaitin's Omega (`Ω_λ`) interval certification for Limb v0.8.0 (`omega_norm` v3 + `R_v7`).
 Imports the three modular proofs (`OmegaCore`, `OmegaNormVerify`, `OmegaDivVerify`) and proves:
 1. `norm_div_disjoint`: normalizing grammar `InH` and divergent grammar `InDTop 0` are disjoint.
 2. `kStepCheck_sound` & `k_closed_certified`: 140-depth `K_closed` certified to 1 ULP in `Q0.128`.
 3. `omega_interval_certified` (40-bit & 41-bit exact `Q0.128` intervals matching `limb ait omega`),
-   plus explicit kernel-proved dyadic lower bounds (`omega_lower_gt_4119_32768`, `omega_lower40_gt_2059_16384`).
+   plus explicit kernel-proved dyadic lower bounds (`omega_lower_gt_4119_32768`,
+   `omega_lower40_gt_2059_16384`, `omega_lower41_gt_32959_262144`).
 -/
 namespace Limb.OmegaVerify
 open Limb.Trap Limb.Trap.Term
@@ -103,11 +104,11 @@ theorem kStepCheck_sound {d lo hi loN hiN kd kd1 : Nat}
 /-- Kernel `decide` certification of `K_closed` across all 140 depths to 1 ULP in `Q0.128`. -/
 theorem k_closed_certified : kClosedCheck = true := by decide
 
-/-- Exact `Q0.128` certified BLC Chaitin's Omega intervals (v0.7.0 `omega_norm` v2 + `R_v6`). -/
-def omegaLower40Q128 : Nat := 42772135316796992376656520357725936808
-def omegaUpper40Q128 : Nat := 42869193724834894403333516962011597261
-def omegaLower41Q128 : Nat := 42774985660429591542421637636086111400
-def omegaUpper41Q128 : Nat := 42869139783299850096905436110659832269
+/-- Exact `Q0.128` certified BLC Chaitin's Omega intervals (v0.8.0 `omega_norm` v3 + `R_v7`). -/
+def omegaLower40Q128 : Nat := 42781593419963674181670129636307066576
+def omegaUpper40Q128 : Nat := 42868648706196461320717103423977796883
+def omegaLower41Q128 : Nat := 42784103582470495377166553200564592336
+def omegaUpper41Q128 : Nat := 42868615194231142836009026698510710035
 def omegaCertPrefix9 : Nat := 64 -- 0.001000000_2 = 64 / 512 = 1 / 8
 
 /-- Certified Omega interval theorem (exact `Q0.128` inequalities at 40b & 41b, zero floats). -/
@@ -119,15 +120,19 @@ theorem omega_interval_certified :
     omegaUpper40Q128 < kClosedHiQ128 ∧
     omegaLower41Q128 / (2 ^ 119) = omegaCertPrefix9 ∧
     omegaUpper41Q128 / (2 ^ 119) = omegaCertPrefix9 ∧
-    omegaLower40Q128 * 1000000 ≥ 125696 * q128 ∧
-    omegaLower41Q128 * 1000000 ≥ 125704 * q128 ∧
+    omegaLower40Q128 * 1000000 ≥ 125723 * q128 ∧
+    omegaLower41Q128 * 1000000 ≥ 125731 * q128 ∧
+    omegaUpper41Q128 * 10000000 ≤ 1259796 * q128 ∧
     omegaLower41Q128 * 32768 > 4119 * q128 := by
-  refine ⟨k_closed_certified, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
+  refine ⟨k_closed_certified, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide
 
 /-- Explicit kernel-proved 15-bit dyadic lower bound at 41b: `Ω_λ > 4119 / 32768 = 0.001000000010111_2`. -/
 theorem omega_lower_gt_4119_32768 : omegaLower41Q128 * 32768 > 4119 * q128 := by decide
 
 /-- Explicit kernel-proved 14-bit dyadic lower bound at 40b: `Ω_λ > 2059 / 16384 = 0.00100000001011_2`. -/
 theorem omega_lower40_gt_2059_16384 : omegaLower40Q128 * 16384 > 2059 * q128 := by decide
+
+/-- Explicit kernel-proved 18-bit dyadic lower bound at 41b: `Ω_λ > 32959 / 262144 = 0.001000000010111111_2`. -/
+theorem omega_lower41_gt_32959_262144 : omegaLower41Q128 * 262144 > 32959 * q128 := by decide
 
 end Limb.OmegaVerify
