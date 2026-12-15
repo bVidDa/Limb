@@ -1,51 +1,42 @@
-//! General CDCL SAT synthesizer targeting `lean/Theory/CounterMarks.lean` (`Tag P`).
-//!
-//! Encodes `Fin Q × Nat` pushdown safe marking automata (`Q <= 10`) with pre-fixed `K`-unwrapper
-//! counter states `(q, s1, -, q, s0)`, ground counter depths `0..=3`, symbolic shift rules
-//! (`s1->s0`, `s2->s1`, `s2->s0`, `s1->s1`), curried 2-layer canonical dispatch (`Q <= 9` + spine),
-//! and finite `Tag P` (`Q <= 10`, `with_zero`, `out_zero`, `Style::Absorb`/`Aux`/`Free`,
-//! `lams ∈ 0..=2`). Every model is validated by `counter_marks::verify_p` and greedily minimized.
-//! Pure Rust, `wasm32-unknown-unknown` compatible, zero floats, deterministic conflict/clause caps.
+//! CNF encoding and automaton slot layout for the `Tag P` CDCL SAT synthesizer.
 
-use crate::cdcl::Sat;
-use crate::counter_marks::{verify_p, CExpr, CounterMarkCert, CounterMarkKind, CounterRule};
-use crate::rates::nodes_to_term;
-use crate::schemes::{contract, decode_term, SchemeTerm};
-use limb_codec::Node;
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::counter_marks::{CExpr, CounterRule};
+use crate::schemes::SchemeTerm;
+use std::collections::HashMap;
 use CExpr::{C, S};
 
-const MAX_SLOTS: usize = 24;
-const V_DEPTH: usize = 4;
-const MAX_TERM_NODES: usize = 140;
-const MAX_REDEXES: usize = 16;
-const TAG_NONE: u8 = u8::MAX;
-const SHIFT_PAIRS: [(u8, u8); 4] = [(1, 0), (2, 1), (2, 0), (1, 1)];
-const F_WZ: u8 = 1;
-const F_OZ: u8 = 2;
-const F_SH: u8 = 4;
-const F_SP: u8 = 8;
-const F_CU: u8 = 16;
+pub(super) const MAX_SLOTS: usize = 24;
+pub(super) const V_DEPTH: usize = 4;
+pub(super) const MAX_TERM_NODES: usize = 140;
+pub(super) const TAG_NONE: u8 = u8::MAX;
+pub(super) const SHIFT_PAIRS: [(u8, u8); 6] = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)];
+pub(super) const F_WZ: u8 = 1;
+pub(super) const F_OZ: u8 = 2;
+pub(super) const F_SH: u8 = 4;
+pub(super) const F_SP: u8 = 8;
+pub(super) const F_CU: u8 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Style {
+pub(super) enum Style {
     Aux,
     Absorb,
     Free,
 }
+
 #[derive(Clone, Copy)]
-enum Nk {
+pub(super) enum Nk {
     Var(u8),
     Lam(u16),
     App(u16, u16),
 }
-struct Arena {
-    nodes: Vec<Nk>,
-    free: Vec<u64>,
+
+pub(super) struct Arena {
+    pub(super) nodes: Vec<Nk>,
+    pub(super) free: Vec<u64>,
 }
 
 impl Arena {
-    fn from_scheme(t: &SchemeTerm) -> Option<(Self, u16)> {
+    pub(super) fn from_scheme(t: &SchemeTerm) -> Option<(Self, u16)> {
         let mut a = Self {
             nodes: Vec::new(),
             free: Vec::new(),
@@ -82,7 +73,13 @@ impl Arena {
 }
 
 #[inline]
-fn cr(qf: usize, kf: CExpr, arg: Option<(usize, CExpr)>, qb: usize, kb: CExpr) -> CounterRule {
+pub(super) fn cr(
+    qf: usize,
+    kf: CExpr,
+    arg: Option<(usize, CExpr)>,
+    qb: usize,
+    kb: CExpr,
+) -> CounterRule {
     CounterRule {
         qf,
         kf,
@@ -93,21 +90,21 @@ fn cr(qf: usize, kf: CExpr, arg: Option<(usize, CExpr)>, qb: usize, kb: CExpr) -
 }
 
 #[derive(Clone, Copy)]
-enum CandRule {
+pub(super) enum CandRule {
     G(u8, u8, u8),
     S(u8, u8, u8, u8, u8),
 }
 
-struct Layout {
-    q: usize,
-    k_cnt: usize,
-    max_g: usize,
-    shifts: bool,
-    num_ground: usize,
-    num_slots: usize,
-    g: [[u8; 4]; 10],
-    v: [[u8; V_DEPTH]; 10],
-    qd: [(u8, u8); MAX_SLOTS],
+pub(super) struct Layout {
+    pub(super) q: usize,
+    pub(super) k_cnt: usize,
+    pub(super) max_g: usize,
+    pub(super) shifts: bool,
+    pub(super) num_ground: usize,
+    pub(super) num_slots: usize,
+    pub(super) g: [[u8; 4]; 10],
+    pub(super) v: [[u8; V_DEPTH]; 10],
+    pub(super) qd: [(u8, u8); MAX_SLOTS],
 }
 
 impl Layout {
@@ -148,39 +145,41 @@ impl Layout {
             qd,
         }
     }
+
     #[inline]
-    fn gs(&self, st: usize, d: usize) -> usize {
+    pub(super) fn gs(&self, st: usize, d: usize) -> usize {
         self.g[st][d] as usize
     }
+
     #[inline]
-    fn vs(&self, st: usize, off: usize) -> usize {
+    pub(super) fn vs(&self, st: usize, off: usize) -> usize {
         self.v[st][off] as usize
     }
 }
 
 /// `(q, k_cnt, max_g, style, flags, budget, max_clauses)`
-type Spec = (usize, usize, usize, Style, u8, usize, usize);
+pub(super) type Spec = (usize, usize, usize, Style, u8, usize, usize);
 type GroundGroup = (u8, Vec<(u8, u8, i32)>);
 type ShiftGroup = (u8, u8, Vec<(u8, u8, u8, i32)>);
 
-struct Cnf<'a> {
+pub(super) struct Cnf<'a> {
     arena: &'a Arena,
-    lay: Layout,
+    pub(super) lay: Layout,
     style: Style,
-    rules: Vec<CandRule>,
+    pub(super) rules: Vec<CandRule>,
     ground_by_arg: Vec<GroundGroup>,
     shift_by_arg: Vec<ShiftGroup>,
-    nvars: i32,
-    cnf: Vec<Vec<i32>>,
+    pub(super) nvars: i32,
+    pub(super) cnf: Vec<Vec<i32>>,
     max_clauses: usize,
     conj_c: HashMap<(i32, i32), i32>,
     apply_c: HashMap<([i32; MAX_SLOTS], [i32; MAX_SLOTS]), [i32; MAX_SLOTS]>,
     eval_c: HashMap<(u16, Vec<u8>), [i32; MAX_SLOTS]>,
-    overflow: bool,
+    pub(super) overflow: bool,
 }
 
 impl<'a> Cnf<'a> {
-    fn new(arena: &'a Arena, spec: Spec) -> Self {
+    pub(super) fn new(arena: &'a Arena, spec: Spec) -> Self {
         let (q, k_cnt, max_g, style, fl, _, max_clauses) = spec;
         let (wz, oz, sh, cu) = (
             fl & F_WZ != 0,
@@ -219,7 +218,7 @@ impl<'a> Cnf<'a> {
         let mut shift_by_arg = Vec::new();
         if sh && k_cnt > 0 {
             for qa in 2..(2 + k_cnt) {
-                for a_off in [1u8, 2u8] {
+                for a_off in [0u8, 1u8, 2u8] {
                     let mut entries = Vec::new();
                     for &(ao, bo) in SHIFT_PAIRS.iter().filter(|p| p.0 == a_off) {
                         for qf in f0..q {
@@ -258,7 +257,7 @@ impl<'a> Cnf<'a> {
         v
     }
 
-    fn push(&mut self, cl: Vec<i32>) {
+    pub(super) fn push(&mut self, cl: Vec<i32>) {
         if self.cnf.len() >= self.max_clauses {
             self.overflow = true;
         } else {
@@ -407,7 +406,7 @@ impl<'a> Cnf<'a> {
         out
     }
 
-    fn derive(&mut self, tid: u16, env: &[u8]) -> [i32; MAX_SLOTS] {
+    pub(super) fn derive(&mut self, tid: u16, env: &[u8]) -> [i32; MAX_SLOTS] {
         if self.overflow {
             return [0; MAX_SLOTS];
         }
@@ -544,7 +543,7 @@ impl<'a> Cnf<'a> {
         z
     }
 
-    fn decode_rules(&self, model: &[bool]) -> Vec<CounterRule> {
+    pub(super) fn decode_rules(&self, model: &[bool]) -> Vec<CounterRule> {
         let mut rs = vec![
             cr(1, C(0), Some((0, C(0))), 1, C(0)),
             cr(0, C(0), None, 0, C(0)),
@@ -588,291 +587,4 @@ impl<'a> Cnf<'a> {
         }
         rs
     }
-}
-
-fn has_k_wrapper(t: &SchemeTerm) -> bool {
-    fn uses(u: &SchemeTerm, d: usize) -> bool {
-        match u {
-            SchemeTerm::Var(i) => *i == d,
-            SchemeTerm::Lam(b) => uses(b, d + 1),
-            SchemeTerm::App(f, x) => uses(f, d) || uses(x, d),
-        }
-    }
-    match t {
-        SchemeTerm::Var(_) => false,
-        SchemeTerm::Lam(b) => !uses(b, 0) || has_k_wrapper(b),
-        SchemeTerm::App(f, x) => has_k_wrapper(f) || has_k_wrapper(x),
-    }
-}
-struct CandState(SchemeTerm, Arena, u16, Vec<String>, usize, usize);
-fn collect_redexes(t: &SchemeTerm, path: &mut String, out: &mut Vec<String>) {
-    if out.len() >= MAX_REDEXES {
-        return;
-    }
-    let kids: &[(char, &SchemeTerm)] = match t {
-        SchemeTerm::Var(_) => &[],
-        SchemeTerm::Lam(b) => &[('0', b)],
-        SchemeTerm::App(f, a) => {
-            if matches!(f.as_ref(), SchemeTerm::Lam(_)) {
-                out.push(path.clone());
-            }
-            &[('0', f), ('1', a)]
-        }
-    };
-    for &(ch, s) in kids {
-        path.push(ch);
-        collect_redexes(s, path, out);
-        path.pop();
-    }
-}
-
-fn collect_candidates(root: &SchemeTerm, max_pre: usize, max_cands: usize) -> Vec<CandState> {
-    let (mut terms, mut vis) = (
-        vec![(root.clone(), Vec::new())],
-        HashSet::from([root.clone()]),
-    );
-    let mut q = VecDeque::from([(root.clone(), Vec::<String>::new())]);
-    let (mut pbuf, mut rpaths) = (String::with_capacity(32), Vec::with_capacity(MAX_REDEXES));
-    while let Some((cur, pre)) = q.pop_front() {
-        if pre.len() >= max_pre || terms.len() >= max_cands {
-            continue;
-        }
-        rpaths.clear();
-        pbuf.replace_range(.., "r");
-        collect_redexes(&cur, &mut pbuf, &mut rpaths);
-        for p in &rpaths {
-            if terms.len() >= max_cands {
-                break;
-            }
-            let Some(next) = contract(&cur, p).filter(|n| n.fits_budget(MAX_TERM_NODES)) else {
-                continue;
-            };
-            if vis.insert(next.clone()) {
-                let npre = [pre.as_slice(), std::slice::from_ref(p)].concat();
-                terms.push((next.clone(), npre.clone()));
-                if npre.len() < max_pre && terms.len() < max_cands {
-                    q.push_back((next, npre));
-                }
-            }
-        }
-    }
-    let (mut out, mut seen) = (Vec::new(), HashSet::new());
-    for (t, pre) in terms {
-        let mut cur = &t;
-        for lams in 0..=2 {
-            let mut ce = cur;
-            for extra in 0..=1 {
-                if seen.insert((lams, extra, ce.clone())) {
-                    if let Some((arena, rid)) = Arena::from_scheme(ce) {
-                        out.push(CandState(ce.clone(), arena, rid, pre.clone(), lams, extra));
-                    }
-                }
-                if lams > 0 {
-                    break;
-                }
-                let SchemeTerm::App(f, _) = ce else { break };
-                ce = f;
-            }
-            let SchemeTerm::Lam(b) = cur else { break };
-            cur = b;
-        }
-    }
-    out.sort_by_key(|c| (c.5, c.3.len(), c.1.nodes.len(), c.4));
-    out.truncate(max_cands);
-    out
-}
-
-fn minimize_rules(q: usize, mut rs: Vec<CounterRule>, st: &CandState) -> Vec<CounterRule> {
-    let step = if rs.len() > 32 { 8 } else { 1 };
-    let mut i = rs.len();
-    while i > 0 {
-        let lo = i.saturating_sub(step);
-        let rm: Vec<_> = rs.drain(lo..i).collect();
-        if !verify_p(q, &rs, st.4, st.5, &st.0) {
-            rs.splice(lo..lo, rm);
-        }
-        i = lo;
-    }
-    rs
-}
-
-fn solve_cfg(
-    st: &CandState,
-    spec: Spec,
-    bud: &mut (usize, usize),
-) -> Option<(usize, Vec<CounterRule>)> {
-    let (q, k_cnt, _, style, fl, local_bud, _) = spec;
-    let (spine, curried) = (fl & F_SP != 0, fl & F_CU != 0);
-    if bud.0 == 0 || bud.1 == 0 || (st.5 > 0 && style != Style::Absorb) {
-        return None;
-    }
-    let mut b = Cnf::new(&st.1, spec);
-    let init_env = vec![0u8; st.4];
-    let goals = if spine {
-        let Nk::App(f, arg) = st.1.nodes[st.2 as usize] else {
-            return None;
-        };
-        let Nk::Lam(body) = st.1.nodes[f as usize] else {
-            return None;
-        };
-        let g1 = b.derive(arg, &init_env)[b.lay.gs(2, 0)];
-        let mut benv = vec![b.lay.g[2][0]];
-        benv.extend_from_slice(&init_env);
-        vec![g1, b.derive(body, &benv)[1]]
-    } else {
-        vec![b.derive(st.2, &init_env)[1]]
-    };
-    bud.1 = bud.1.saturating_sub(b.cnf.len());
-    if b.overflow || goals.contains(&0) {
-        return None;
-    }
-    for g in goals.into_iter().filter(|&g| g != 1) {
-        b.push(vec![g]);
-    }
-    let n_rules = b.rules.len();
-    let mut sat = Sat::new((b.nvars - 2) as usize, if curried { 0 } else { n_rules });
-    let mut buf = Vec::new();
-    for cl in std::mem::take(&mut b.cnf) {
-        buf.clear();
-        buf.extend(
-            cl.into_iter()
-                .map(|x| ((x.unsigned_abs() - 2) << 1) | u32::from(x < 0)),
-        );
-        sat.add_slice(&buf);
-    }
-    if curried && k_cnt == 1 && q >= 8 {
-        let disp = [
-            (b.lay.g[2][0], 3u8),
-            (TAG_NONE, 4),
-            (b.lay.g[2][1], 5),
-            (b.lay.g[2][2], 6),
-            (1, 7),
-        ];
-        for (ri, &rule) in b.rules.iter().enumerate() {
-            if let CandRule::G(2, arg, out) = rule {
-                let qb = b.lay.qd[out as usize].0;
-                if let Some(&(_, tgt)) = disp.iter().find(|&&(a, _)| a == arg) {
-                    if qb == tgt {
-                        sat.add(vec![(ri as u32) << 1]);
-                    } else if qb != 3 {
-                        sat.add(vec![((ri as u32) << 1) | 1]);
-                    }
-                }
-            }
-        }
-    }
-    let (q_out, mut rem_local) = (if spine { q + 1 } else { q }, local_bud.min(bud.0));
-    for _ in 0..2 {
-        if rem_local == 0 || bud.0 == 0 {
-            break;
-        }
-        let (model_opt, used) = sat.solve_counted(rem_local.min(bud.0));
-        bud.0 = bud.0.saturating_sub(used);
-        rem_local = rem_local.saturating_sub(used);
-        let model = model_opt?;
-        let mut rs = b.decode_rules(&model);
-        if spine {
-            rs.push(cr(q, C(0), Some((2, C(0))), 1, C(0)));
-        }
-        if verify_p(q_out, &rs, st.4, st.5, &st.0) {
-            return Some((q_out, minimize_rules(q_out, rs, st)));
-        }
-        let block: Vec<u32> = (0..n_rules)
-            .filter(|&i| model[i])
-            .map(|i| ((i as u32) << 1) | 1)
-            .collect();
-        if block.is_empty() {
-            break;
-        }
-        sat.add(block);
-    }
-    None
-}
-
-const K_FAST: &[Spec] = &[
-    (4, 1, 2, Style::Absorb, F_SH, 600, 50_000),
-    (5, 1, 2, Style::Absorb, F_WZ | F_SH, 800, 70_000),
-    (6, 2, 2, Style::Absorb, F_SH, 1_000, 100_000),
-    (9, 1, 3, Style::Absorb, F_SH | F_SP | F_CU, 2_500, 80_000),
-    (6, 2, 2, Style::Aux, F_SH | F_SP, 1_200, 120_000),
-];
-const K_DEEP: &[Spec] = &[
-    (5, 1, 3, Style::Absorb, F_SH | F_SP, 1_000, 80_000),
-    (6, 1, 2, Style::Free, F_WZ | F_OZ | F_SH, 1_000, 90_000),
-    (8, 1, 3, Style::Absorb, F_SH | F_SP | F_CU, 1_800, 80_000),
-    (9, 1, 3, Style::Aux, F_SH | F_SP | F_CU, 2_000, 90_000),
-    (6, 2, 2, Style::Absorb, F_WZ | F_SH, 1_200, 120_000),
-];
-const FINITE: &[Spec] = &[
-    (6, 0, 0, Style::Free, F_WZ | F_OZ, 700, 160_000),
-    (6, 0, 0, Style::Absorb, F_WZ | F_OZ, 600, 120_000),
-    (7, 0, 0, Style::Free, F_WZ | F_OZ | F_SP, 800, 160_000),
-    (8, 0, 0, Style::Free, F_WZ | F_OZ | F_SP, 900, 160_000),
-    (8, 0, 0, Style::Absorb, F_WZ | F_OZ | F_SP, 700, 140_000),
-];
-
-fn run_specs(
-    lid: u64,
-    cands: &[CandState],
-    specs: &[Spec],
-    bud: &mut (usize, usize),
-) -> Option<CounterMarkCert> {
-    for &spec in specs {
-        let lim = cands
-            .len()
-            .min(if spec.4 & (F_SP | F_CU) != 0 { 1 } else { 2 });
-        for st in &cands[..lim] {
-            if let Some((q_states, rules)) = solve_cfg(st, spec, bud) {
-                return Some(CounterMarkCert {
-                    lid,
-                    pre: st.3.clone(),
-                    lams: st.4,
-                    extra: st.5,
-                    kind: CounterMarkKind::Pushdown { q_states, rules },
-                });
-            }
-            if bud.0 == 0 || bud.1 == 0 {
-                return None;
-            }
-        }
-    }
-    None
-}
-
-fn synth_term(lid: u64, root: &SchemeTerm, fast: bool) -> Option<CounterMarkCert> {
-    let cands = collect_candidates(root, if fast { 1 } else { 2 }, if fast { 2 } else { 4 });
-    if cands.is_empty() {
-        return None;
-    }
-    let has_k = has_k_wrapper(root);
-    let mut bud = match (fast, has_k) {
-        (true, _) => (3_500, 240_000),
-        (false, true) => (7_500, 480_000),
-        (false, false) => (3_500, 320_000),
-    };
-    if has_k {
-        run_specs(lid, &cands, K_FAST, &mut bud).or_else(|| {
-            (!fast)
-                .then(|| {
-                    run_specs(lid, &cands, K_DEEP, &mut bud)
-                        .or_else(|| run_specs(lid, &cands, &FINITE[..2], &mut bud))
-                })
-                .flatten()
-        })
-    } else {
-        let sp = if fast { &FINITE[..2] } else { FINITE };
-        run_specs(lid, &cands, sp, &mut bud)
-    }
-}
-/// General CDCL SAT `Tag P` counter-mark synthesizer for closed natural rank `lid`.
-pub fn synth_counter_mark(lid: u64) -> Option<CounterMarkCert> {
-    synth_term(lid, &decode_term(lid)?, false)
-}
-/// General CDCL SAT `Tag P` counter-mark synthesizer on a closed `Node` slice (`lid: 0`).
-pub fn synth_counter_mark_nodes(tree: &[Node]) -> Option<CounterMarkCert> {
-    synth_term(0, &nodes_to_term(tree)?, false)
-}
-/// Bounded fast (`< 300 ms`) CDCL SAT `Tag P` synthesizer on a closed `Node` slice (`lid: 0`).
-pub fn synth_counter_mark_fast_nodes(tree: &[Node]) -> Option<CounterMarkCert> {
-    synth_term(0, &nodes_to_term(tree)?, true)
 }
