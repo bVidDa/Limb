@@ -3,15 +3,19 @@
 
 use limb_codec::{edges, lid, Node, Rank};
 use limb_prove::cert::{format_route_batch, DivergenceCert};
+use limb_prove::counter_ir::{extract_counter_ir_lid, ExtractOpts, TraceProfile};
 use limb_prove::counter_marks::{find_counter_mark, format_counter_mark_batch, CounterMarkCert};
-use limb_prove::demand_pos::prove_normal_demand;
+use limb_prove::counter_marks_synth::synth_counter_mark;
+use limb_prove::demand_pos::{demand_status, prove_normal_demand, DemandStatus};
 use limb_prove::extended_tables::{
     extended_fast_catalog, extended_plan, extended_tables, format_lean_certs,
 };
 use limb_prove::fast::{fast_catalog, Scratch};
 use limb_prove::ind_schemes::{find_ind_scheme, format_ind_scheme_batch, IndSchemeCert};
 use limb_prove::memory::DivergenceMemory;
-use limb_prove::patterns::{find_pattern, format_pattern_batch, PatternCert};
+use limb_prove::patterns::{
+    find_pattern, find_pattern_demand_guided, format_pattern_batch, PatternCert,
+};
 use limb_prove::rates::{find_rate, format_rate_batch, RateCert};
 use limb_prove::routes::{find_fast_chain, search_route, RouteCert, RouteMode, RouteOutcome};
 use limb_prove::schemes::{find_scheme_multiphase, format_scheme_batch, SchemeCert};
@@ -27,7 +31,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-const DEMAND_WORK: usize = 400_000;
+const DEMAND_TRIAGE_WORK: usize = 50_000;
+const DEMAND_VAR_WORK: usize = 3_000_000;
 const BRIDGE_MAX_DEPTH: usize = 3;
 const BRIDGE_MAX_STATES: usize = 48;
 const BRIDGE_MAX_NODES: usize = 128;
@@ -462,6 +467,7 @@ fn probe_bitset_bridges(
 }
 
 struct Stage4Out {
+    demand_patterns: Vec<PatternCert>,
     synth_safe: Vec<(u64, Vec<String>, Table)>,
     intersections: Vec<InterCert>,
     schemes: Vec<SchemeCert>,
@@ -475,8 +481,10 @@ struct Stage4Out {
     remaining: Vec<u64>,
 }
 
-/// Stage 4: `synth_safe` (`synth_safe_deep` when not `--fast`) + multi-phase schemes +
-/// `DivergenceMemory` (`memory.txt`) + bitset bridges + `demand_pos`.
+/// Stage 4: (a) cheap `demand_status(50k)` triage (`Normal` -> `late_pos`, `HeadLoop`/`NfLoop` ->
+/// `find_pattern_demand_guided`), (b) `find_counter_mark` + `find_ind_scheme` + `find_scheme_multiphase`,
+/// (c) `synth_counter_mark` (merged into `countermarks.txt`), (d) trimmed `synth_safe_deep`,
+/// (e) `DivergenceMemory` + bitset bridges, (f) `prove_normal_demand(3M)` on `TraceProfile::Variable`.
 fn stage4_synth_schemes_bridges_demand(
     lids: &[u64],
     closed_so_far: &HashSet<u64>,
@@ -485,8 +493,45 @@ fn stage4_synth_schemes_bridges_demand(
     let deep = opts.deep_patterns;
     let mut closed_now = closed_so_far.clone();
 
-    // Fast counter-mark safe marking automata (`Tag G` sum/mid + `Tag P` pushdown/max).
-    let cm_hits: Vec<(u64, Option<CounterMarkCert>)> = lids
+    // (a) Cheap demand_status(50_000) triage + demand-guided exact patterns for detected loopers.
+    enum TriageHit {
+        Normal,
+        Pattern(PatternCert),
+        Open,
+    }
+    let tri_hits: Vec<(u64, TriageHit)> = lids
+        .par_iter()
+        .map(|&lid| {
+            let hit = match demand_status(lid, DEMAND_TRIAGE_WORK) {
+                DemandStatus::Normal(_) => TriageHit::Normal,
+                DemandStatus::HeadLoop(w) | DemandStatus::NfLoop(w) => {
+                    match find_pattern_demand_guided(lid, w) {
+                        Some(cert) => TriageHit::Pattern(cert),
+                        None => TriageHit::Open,
+                    }
+                }
+                DemandStatus::BudgetExhausted => TriageHit::Open,
+            };
+            (lid, hit)
+        })
+        .collect();
+    let (mut late_pos, mut demand_patterns, mut rem) = (Vec::new(), Vec::new(), Vec::new());
+    for (lid, hit) in tri_hits {
+        match hit {
+            TriageHit::Normal => {
+                closed_now.insert(lid);
+                late_pos.push(lid);
+            }
+            TriageHit::Pattern(cert) => {
+                closed_now.insert(cert.lid);
+                demand_patterns.push(cert);
+            }
+            TriageHit::Open => rem.push(lid),
+        }
+    }
+
+    // (b) Fast counter-mark automata (`Tag G`/`Tag P`), inductive schemes, and multi-phase schemes.
+    let cm_hits: Vec<(u64, Option<CounterMarkCert>)> = rem
         .par_iter()
         .map(|&lid| (lid, find_counter_mark(lid)))
         .collect();
@@ -500,9 +545,58 @@ fn stage4_synth_schemes_bridges_demand(
             None => after_cm.push(lid),
         }
     }
+
+    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = after_cm
+        .par_iter()
+        .map(|&lid| (lid, find_ind_scheme(lid)))
+        .collect();
+    let (mut ind_schemes, mut after_ind) = (Vec::new(), Vec::new());
+    for (lid, hit) in ind_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                ind_schemes.push(c);
+            }
+            None => after_ind.push(lid),
+        }
+    }
+    ind_schemes.sort_by_key(|c| c.lid);
+
+    let sc_hits: Vec<(u64, Option<SchemeCert>)> = after_ind
+        .par_iter()
+        .map(|&lid| (lid, find_scheme_multiphase(lid, 96, 2048)))
+        .collect();
+    let (mut schemes, mut after_sc) = (Vec::new(), Vec::new());
+    for (lid, hit) in sc_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                schemes.push(c);
+            }
+            None => after_sc.push(lid),
+        }
+    }
+    schemes.sort_by_key(|c| c.lid);
+
+    // (c) CDCL SAT `Tag P` counter-mark synthesizer (merged into `countermarks.txt`).
+    let cms_hits: Vec<(u64, Option<CounterMarkCert>)> = after_sc
+        .par_iter()
+        .map(|&lid| (lid, synth_counter_mark(lid)))
+        .collect();
+    let mut after_cms = Vec::new();
+    for (lid, hit) in cms_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                counter_marks.push(c);
+            }
+            None => after_cms.push(lid),
+        }
+    }
     counter_marks.sort_by_key(|c| c.lid);
 
-    let synth_hits: Vec<(u64, Option<SynthCert>)> = after_cm
+    // (d) Trimmed `synth_safe` / `synth_safe_deep` (`Verify.lean` + `Intersections.lean`).
+    let synth_hits: Vec<(u64, Option<SynthCert>)> = after_cms
         .par_iter()
         .map(|&lid| {
             let hit = if deep {
@@ -530,42 +624,7 @@ fn stage4_synth_schemes_bridges_demand(
     synth_safe_vec.sort_by_key(|c| c.0);
     intersections.sort_by_key(|c| c.lid);
 
-    let sc_hits: Vec<(u64, Option<SchemeCert>)> = rem
-        .par_iter()
-        .map(|&lid| (lid, find_scheme_multiphase(lid, 96, 2048)))
-        .collect();
-    let (mut schemes, mut after_sc) = (Vec::new(), Vec::new());
-    for (lid, hit) in sc_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                schemes.push(c);
-            }
-            None => after_sc.push(lid),
-        }
-    }
-    schemes.sort_by_key(|c| c.lid);
-    rem = after_sc;
-
-    // Inductive parametric macro-step divergence schemes (`indschemes.txt`).
-    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = rem
-        .par_iter()
-        .map(|&lid| (lid, find_ind_scheme(lid)))
-        .collect();
-    let (mut ind_schemes, mut after_ind) = (Vec::new(), Vec::new());
-    for (lid, hit) in ind_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                ind_schemes.push(c);
-            }
-            None => after_ind.push(lid),
-        }
-    }
-    ind_schemes.sort_by_key(|c| c.lid);
-    rem = after_ind;
-
-    // Closed-subtree WHNF / non-normalization divergence memory (`memory.txt`).
+    // (e) Closed-subtree WHNF / non-normalization divergence memory (`memory.txt`) + bitset bridges.
     let mut mem = DivergenceMemory::new();
     mem.seed_canonical();
     for sc in &schemes {
@@ -607,11 +666,21 @@ fn stage4_synth_schemes_bridges_demand(
         }
     }
 
+    // (f) Late high-work demand normalizer (`3_000_000`) targeted ONLY at `TraceProfile::Variable`.
+    let ir_opts = ExtractOpts {
+        max_events: 1_024,
+        ..ExtractOpts::default()
+    };
     let pos_hits: Vec<(u64, bool)> = rem
         .par_iter()
-        .map(|&lid| (lid, prove_normal_demand(lid, DEMAND_WORK)))
+        .map(|&lid| {
+            let is_var = extract_counter_ir_lid(lid, &ir_opts).is_some_and(|ir| {
+                matches!(ir.profile, TraceProfile::Variable | TraceProfile::Normal)
+            });
+            (lid, is_var && prove_normal_demand(lid, DEMAND_VAR_WORK))
+        })
         .collect();
-    let (mut late_pos, mut still_open) = (Vec::new(), Vec::new());
+    let mut still_open = Vec::new();
     for (lid, ok) in pos_hits {
         if ok {
             late_pos.push(lid);
@@ -621,6 +690,7 @@ fn stage4_synth_schemes_bridges_demand(
     }
     late_pos.sort_unstable();
     Ok(Stage4Out {
+        demand_patterns,
         synth_safe: synth_safe_vec,
         intersections,
         schemes,
@@ -673,17 +743,15 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         &format_route_batch(&routes_s1).ok_or("duplicate LID in routes_s1")?,
     )?;
 
-    let (rates, unitaries, patterns, rem) =
+    let (rates, unitaries, mut patterns, rem) =
         stage2_rates_unitaries_patterns(&rem, opts.deep_patterns);
     closed_so_far.extend(rates.iter().map(|c| c.lid));
     closed_so_far.extend(unitaries.iter().map(|c| c.lid));
     closed_so_far.extend(patterns.iter().map(|c| c.lid));
     counts.rates = rates.len();
     counts.unitaries = unitaries.len();
-    counts.patterns = patterns.len();
     write_text(out_dir, "rates.txt", &format_rate_batch(&rates))?;
     write_text(out_dir, "unitaries.txt", &format_unitary_batch(&unitaries))?;
-    write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
 
     let s3 = stage3_extended_and_curated(&rem);
     closed_so_far.extend(s3.curated_certs.iter().map(|c| c.lid));
@@ -711,6 +779,9 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     )?;
 
     let s4 = stage4_synth_schemes_bridges_demand(&s3.remaining, &closed_so_far, &opts)?;
+    patterns.extend(s4.demand_patterns);
+    patterns.sort_by_key(|c| c.lid);
+    counts.patterns = patterns.len();
     counts.counter_marks = s4.counter_marks.len();
     counts.certs_synth = s4.synth_safe.len();
     counts.intersections = s4.intersections.len();
@@ -720,6 +791,8 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     counts.bridges_ext = s4.bridges_count;
     counts.late_pos_ext = s4.late_pos.len();
     counts.remaining = s4.remaining.len();
+
+    write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
 
     write_text(
         out_dir,

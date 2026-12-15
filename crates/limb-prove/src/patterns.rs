@@ -117,10 +117,12 @@ pub(crate) struct Arena {
     depth: usize,
     strategy: u32,
     pub(crate) size_limit: u64,
+    max_nodes: usize,
+    max_rules: usize,
 }
 
 impl Arena {
-    fn new(raw_mode: i32, size_limit: u64) -> Self {
+    fn with_limits(raw_mode: i32, size_limit: u64, max_nodes: usize, max_rules: usize) -> Self {
         let (simple, mode) = if raw_mode < 0 {
             (Some(-1 - raw_mode), 0)
         } else {
@@ -134,6 +136,8 @@ impl Arena {
             depth: ((mode >> 16) & 255) as usize,
             strategy: mode >> 24,
             size_limit,
+            max_nodes,
+            max_rules,
             ..Self::default()
         }
     }
@@ -183,7 +187,7 @@ impl Arena {
                 self.height(a).max(self.height(b)).saturating_add(1),
             )
         };
-        self.aborted |= m.3 > MAX_DEPTH || self.nodes.len() >= MAX_NODES;
+        self.aborted |= m.3 > MAX_DEPTH || self.nodes.len() >= self.max_nodes;
         self.nodes.push((a, b));
         self.meta.push(m);
         self.node_map.insert((a, b), id);
@@ -611,7 +615,23 @@ fn solve_pattern_term(
     size_limit: u64,
     gen: Generalize,
 ) -> Option<PatternCert> {
-    let mut a = Arena::new(mode, size_limit);
+    solve_pattern_term_with_limits(
+        lid_rank, term, cap, mode, size_limit, MAX_NODES, MAX_RULES, gen,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_pattern_term_with_limits(
+    lid_rank: u64,
+    term: &SchemeTerm,
+    cap: usize,
+    mode: i32,
+    size_limit: u64,
+    max_nodes: usize,
+    max_rules: usize,
+    gen: Generalize,
+) -> Option<PatternCert> {
+    let mut a = Arena::with_limits(mode, size_limit, max_nodes, max_rules);
     let root = a.encode(term)?;
     let (mut todo, mut done, mut active, mut steps) = (
         vec![Task::Nf(root, Vec::new())],
@@ -620,7 +640,8 @@ fn solve_pattern_term(
         0,
     );
     while let Some(task) = todo.pop() {
-        if a.aborted || steps >= cap || a.nodes.len() >= MAX_NODES || a.rules.len() >= MAX_RULES {
+        if a.aborted || steps >= cap || a.nodes.len() >= a.max_nodes || a.rules.len() >= a.max_rules
+        {
             break;
         }
         steps += 1;
@@ -765,37 +786,59 @@ pub fn find_pattern(lid_rank: u64, deep: bool) -> Option<PatternCert> {
     find_pattern_term(lid_rank, &nodes_to_term(&tree)?, deep)
 }
 
+const DEMAND_LEAN_SIZE_LIMIT: u64 = 200_000_000;
+
+/// Demand-guided exact pattern search for terms already diagnosed as `HeadLoop`/`NfLoop` by
+/// `demand_pos`. Uses `cap = (loop_work * 3).max(25_000)` and `max_nodes = 120_000` across
+/// exact simplification modes `[-4, -5, -3, -2, -1]` with a Lean-fast unfolded `size_limit`.
+pub fn find_pattern_demand_guided(lid_rank: u64, loop_work: usize) -> Option<PatternCert> {
+    let mut tree = Vec::new();
+    lid::decode(lid_rank, 0, &mut tree)?;
+    let term = nodes_to_term(&tree)?;
+    let cap = loop_work.saturating_mul(3).clamp(25_000, 120_000);
+    [-4, -5, -3, -2, -1].into_iter().find_map(|mode| {
+        solve_pattern_term_with_limits(
+            lid_rank,
+            &term,
+            cap,
+            mode,
+            DEMAND_LEAN_SIZE_LIMIT,
+            120_000,
+            600_000,
+            Generalize::Off,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn proves_golden_patterns_and_rejects_normals() {
-        assert!(solve_pattern(441, 64, -1, MAX_SIZE, Generalize::Off).is_some());
-        assert!(solve_pattern(100_809_177, 200, -1, MAX_SIZE, Generalize::Off).is_some());
-        assert!(solve_pattern(102_812_409, 400, -2, MAX_SIZE, Generalize::Off).is_some());
-        assert!(solve_pattern(134_304_273, 800, -3, MAX_SIZE, Generalize::Standard).is_some());
+        for (l, c, m, g) in [
+            (441, 64, -1, Generalize::Off),
+            (100_809_177, 200, -1, Generalize::Off),
+            (102_812_409, 400, -2, Generalize::Off),
+            (134_304_273, 800, -3, Generalize::Standard),
+        ] {
+            assert!(solve_pattern(l, c, m, MAX_SIZE, g).is_some());
+        }
         for n in [0u64, 1, 2, 13, 17, 21_185, 951_705] {
             assert!(find_pattern(n, true).is_none(), "must not prove LID {n}");
         }
     }
-
     #[test]
     fn dead_branch_oversized_node_does_not_reject_small_cycle() {
-        let mut a = Arena::new(-1, 12);
-        let mut tree = Vec::new();
+        let (mut a, mut tree) = (Arena::with_limits(-1, 12, MAX_NODES, MAX_RULES), Vec::new());
         lid::decode(441, 0, &mut tree).unwrap();
         let root = a.encode(&nodes_to_term(&tree).unwrap()).unwrap();
-        // Inject an unreachable oversized node in the arena (> size_limit = 12).
         let mut big = root;
         for _ in 0..4 {
             big = a.mk(big, big);
         }
-        assert!(a.size(big) > a.size_limit);
-        let cert = a.serialize(441, root, PatternKind::Head, 0, &[0]);
         assert!(
-            cert.is_some(),
-            "dead oversized node must not poison reachable small cycle"
+            a.size(big) > a.size_limit
+                && a.serialize(441, root, PatternKind::Head, 0, &[0]).is_some()
         );
     }
 }

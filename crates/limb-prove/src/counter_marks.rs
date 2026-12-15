@@ -568,10 +568,10 @@ impl SymCtx<'_> {
     }
 }
 
-fn verify_p(q: usize, rs: &[CounterRule], lams: usize, extra: usize, w: &SchemeTerm) -> bool {
+pub(crate) fn verify_p(q: usize, rs: &[CounterRule], l: usize, e: usize, w: &SchemeTerm) -> bool {
     let safe = q >= 2
         && rs.contains(&rl(1, C(0), Some((0, C(0))), 1, C(0)))
-        && (extra == 0 || rs.contains(&rl(1, C(0), None, 1, C(0))))
+        && (e == 0 || rs.contains(&rl(1, C(0), None, 1, C(0))))
         && rs.iter().all(|r| {
             r.qf < q
                 && r.qb < q
@@ -580,10 +580,10 @@ fn verify_p(q: usize, rs: &[CounterRule], lams: usize, extra: usize, w: &SchemeT
                     || (r.qb == 0 && (r.kb == C(0) || (r.kf == S(0) && r.kb == S(0))))
                     || r.arg == Some((1, C(0))))
         });
-    let init = vec![Some((0, SE::C(0))); lams];
+    let init = vec![Some((0, SE::C(0))); l];
     safe && [0, 4]
         .into_iter()
-        .any(|sb| SymCtx(rs, HashMap::new(), 8_000).chk(48, sb, &init, w, (1, SE::C(0)), 0))
+        .any(|sb| SymCtx(rs, HashMap::new(), 64_000).chk(48, sb, &init, w, (1, SE::C(0)), 0))
 }
 
 fn var_pred(t: &SchemeTerm, d: usize, closed: bool) -> bool {
