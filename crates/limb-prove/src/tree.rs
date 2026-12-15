@@ -7,10 +7,12 @@
 
 use crate::cert::unitary_path;
 use crate::counter_marks::{self, CounterMarkCert};
+use crate::counter_marks_synth;
 use crate::demand_pos;
 use crate::extended_tables::{extended_fast_catalog, extended_plan, extended_tables};
 use crate::fast::{self, fast_catalog, FastTable, Plan, Scratch, TermOp};
 use crate::ind_schemes::{self, IndMode, IndSchemeCert};
+use crate::indexed_marks::{self, IndexedMarkCert};
 use crate::patterns::{self, PatternCert, PatternKind};
 use crate::rates::{self, RateCert};
 use crate::routes::{RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
@@ -87,6 +89,7 @@ pub enum TreeCert {
     },
     Inter(InterCert),
     CounterMark(CounterMarkCert),
+    IndexedMark(IndexedMarkCert),
     IndScheme(IndSchemeCert),
 }
 
@@ -147,6 +150,7 @@ impl TreeCert {
             Self::SynthTable { .. } => "table(synth)",
             Self::Inter(_) => "intersection",
             Self::CounterMark(_) => "counter_mark",
+            Self::IndexedMark(_) => "indexed_mark",
             Self::IndScheme(s) if s.mode == IndMode::H => "ind_scheme(H)",
             Self::IndScheme(_) => "ind_scheme(R)",
         }
@@ -278,6 +282,7 @@ impl TreeCert {
                 out
             }
             Self::CounterMark(cm) => cm.format_blc(blc_bits),
+            Self::IndexedMark(im) => im.format_blc(blc_bits),
             Self::IndScheme(ind) => ind.format_blc(blc_bits),
         }
     }
@@ -504,6 +509,11 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
             cert: TreeCert::CounterMark(cert),
         };
     }
+    if let Some(cert) = indexed_marks::find_indexed_mark_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::IndexedMark(cert),
+        };
+    }
     if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
         return TreeProof::Divergent {
             cert: TreeCert::Pattern(cert),
@@ -551,6 +561,11 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         if let Some(cert) = ind_schemes::find_ind_scheme_nodes(tree) {
             return TreeProof::Divergent {
                 cert: TreeCert::IndScheme(cert),
+            };
+        }
+        if let Some(cert) = counter_marks_synth::synth_counter_mark_nodes(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::CounterMark(cert),
             };
         }
         match synth_safe::synth_safe_nodes_deep(tree, 2) {

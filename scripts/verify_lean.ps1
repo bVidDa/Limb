@@ -21,6 +21,8 @@ param(
     [int]$IndSchemesExpected = 0,
     [string]$CounterMarksFile = "",
     [int]$CounterMarksExpected = 0,
+    [string]$IndexedMarksFile = "",
+    [int]$IndexedMarksExpected = 0,
     [string]$BlcFile = "",
     [int]$BlcExpected = 0,
     [switch]$Theory
@@ -52,6 +54,7 @@ $Modules = @(
     "Theory\Unitaries",
     "Theory\IndSchemes",
     "Theory\CounterMarks",
+    "Theory\IndexedMarks",
     "BlcVerify",
     "Audit"
 )
@@ -133,6 +136,11 @@ try {
         Write-Host "==> Verifying counter-marks file: $CounterMarksFile" -ForegroundColor Cyan
         & "$OutDir\limb_verify.exe" countermarks $CounterMarksFile $CounterMarksExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean counter-marks verification failed" }
+    }
+    if ($IndexedMarksFile) {
+        Write-Host "==> Verifying indexed-marks file: $IndexedMarksFile" -ForegroundColor Cyan
+        & "$OutDir\limb_verify.exe" indexedmarks $IndexedMarksFile $IndexedMarksExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean indexed-marks verification failed" }
     }
     if ($BlcFile) {
         Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan

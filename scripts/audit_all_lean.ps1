@@ -17,12 +17,12 @@ $lean = Join-Path $LeanBin "lean.exe"
 $OutDir = Join-Path $Root "target\lean"
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "Theory") | Out-Null
 
-$RootBaseModules = @("Trap", "Confluence", "OmegaVerify", "Verify", "Omega", "Links", "Recurrence", "Height", "Routes")
+$RootBaseModules = @("Trap", "Confluence", "OmegaCore", "OmegaNormVerify", "OmegaDivVerify", "OmegaVerify", "Verify", "Omega", "Links", "Recurrence", "Height", "Routes")
 $TheoryModules = @(
-    "Common", "Tape", "Church", "Towers", "Iterators", "Inversion",
+    "Common", "Tape", "Church", "Towers", "Iterators", "SelfIter", "Inversion",
     "Families", "Closures", "Passive", "Traces", "Demand", "Separation",
     "Schemes", "Memory", "Patterns", "Rates", "Intersections", "Unitaries",
-    "IndSchemes", "CounterMarks"
+    "IndSchemes", "CounterMarks", "IndexedMarks"
 )
 $RootTailModules = @("BlcVerify", "Audit")
 
@@ -51,21 +51,32 @@ $RootTheorems = @(
     "Limb.Height.standard", "Limb.Height.Stops.mono", "Limb.Height.project",
     # Routes (3)
     "Limb.Routes.projectSpine", "Limb.Routes.grows", "Limb.Routes.required",
-    # OmegaVerify (12)
-    "Limb.OmegaVerify.rDiv_safe", "Limb.OmegaVerify.subst_neutral_normal",
-    "Limb.OmegaVerify.subst_erasing_neutral", "Limb.OmegaVerify.norm_sound",
+    # OmegaVerify suite (31: OmegaCore + OmegaNormVerify + OmegaDivVerify + OmegaVerify)
+    "Limb.OmegaVerify.subst_neutral_normal", "Limb.OmegaVerify.contraction_13_16",
+    "Limb.OmegaVerify.postfix_le_mu", "Limb.OmegaVerify.trunc430_le_mu",
+    "Limb.OmegaVerify.subst_erasing_neutral", "Limb.OmegaVerify.subst_I_preserve",
+    "Limb.OmegaVerify.subst_K_erasing", "Limb.OmegaVerify.subst_1safe_preserve",
+    "Limb.OmegaVerify.subst_Kcomb_preserve", "Limb.OmegaVerify.subst_KI_preserve",
+    "Limb.OmegaVerify.thrush_sound", "Limb.OmegaVerify.norm_sound",
+    "Limb.OmegaVerify.rDiv_safe", "Limb.OmegaVerify.HasMark.app_li_v0",
+    "Limb.OmegaVerify.HasMark.app_l3xy", "Limb.OmegaVerify.marked_delta_37",
+    "Limb.OmegaVerify.marked_m38_left", "Limb.OmegaVerify.marked_m38_right",
+    "Limb.OmegaVerify.hasMark_m40_r", "Limb.OmegaVerify.hasMark_m2_i",
+    "Limb.OmegaVerify.hasMark_f55_self", "Limb.OmegaVerify.marked_m2_kself_left",
+    "Limb.OmegaVerify.marked_m2_kself_right", "Limb.OmegaVerify.hasMark_m2u0_of_b2U0",
+    "Limb.OmegaVerify.hasMark_m2t_of_b2Top", "Limb.OmegaVerify.div_mark_sound",
     "Limb.OmegaVerify.dtop_divergent", "Limb.OmegaVerify.norm_div_disjoint",
     "Limb.OmegaVerify.kStepCheck_sound", "Limb.OmegaVerify.k_closed_certified",
-    "Limb.OmegaVerify.contraction_13_16", "Limb.OmegaVerify.postfix_le_mu",
-    "Limb.OmegaVerify.trunc430_le_mu", "Limb.OmegaVerify.omega_interval_certified",
-    # BlcVerify (13)
+    "Limb.OmegaVerify.omega_interval_certified", "Limb.OmegaVerify.omega_lower_gt_4119_32768",
+    "Limb.OmegaVerify.omega_lower40_gt_2059_16384",
+    # BlcVerify (14)
     "Limb.BlcVerify.blcVerified", "Limb.BlcVerify.verifyBlcTable_eq",
     "Limb.BlcVerify.blcTableVerified", "Limb.BlcVerify.blcNormalVerified",
     "Limb.BlcVerify.blcRouteVerified", "Limb.BlcVerify.blcPatternVerified",
     "Limb.BlcVerify.blcRateVerified", "Limb.BlcVerify.blcSchemeVerified",
     "Limb.BlcVerify.blcUnitaryVerified", "Limb.BlcVerify.blcNestedRateVerified",
     "Limb.BlcVerify.blcInterVerified", "Limb.BlcVerify.blcIndVerified",
-    "Limb.BlcVerify.blcCounterVerified"
+    "Limb.BlcVerify.blcCounterVerified", "Limb.BlcVerify.blcIndexedVerified"
 )
 
 $TheoryTheorems = @(
@@ -106,7 +117,17 @@ $TheoryTheorems = @(
     "Limb.Theory.Unitaries.checkLine",
     "Limb.Theory.IndSchemes.verifyIndTerm", "Limb.Theory.IndSchemes.checkLine",
     "Limb.Theory.CounterMarks.gSafe", "Limb.Theory.CounterMarks.safe_Rel",
-    "Limb.Theory.CounterMarks.verifyCounterTerm", "Limb.Theory.CounterMarks.checkLine"
+    "Limb.Theory.CounterMarks.verifyCounterTerm", "Limb.Theory.CounterMarks.checkLine",
+    "Limb.Theory.SelfIter.apply_Fk", "Limb.Theory.SelfIter.Fk_repeated",
+    "Limb.Theory.SelfIter.repeated_to_BF", "Limb.Theory.SelfIter.normal_lam_BF",
+    "Limb.Theory.SelfIter.blcBits_lam_BF2", "Limb.Theory.SelfIter.n2_gt_tet2_33",
+    "Limb.Theory.SelfIter.n16_gt_pent2_17", "Limb.Theory.SelfIter.lid623394225_certified",
+    "Limb.Theory.SelfIter.lid623394177_certified",
+    "Limb.Theory.IndexedMarks.noNormalFormB", "Limb.Theory.IndexedMarks.safeB_IRel",
+    "Limb.Theory.IndexedMarks.preSafeB_IRel", "Limb.Theory.IndexedMarks.checkSymI_sound",
+    "Limb.Theory.IndexedMarks.gSafeB2", "Limb.Theory.IndexedMarks.gPreSafeB2",
+    "Limb.Theory.IndexedMarks.evalG2_sound", "Limb.Theory.IndexedMarks.verifyIndexedTerm",
+    "Limb.Theory.IndexedMarks.checkLine", "Limb.Theory.IndexedMarks.verifyBlcIndexedLine"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)

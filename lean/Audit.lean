@@ -10,6 +10,7 @@ import Theory.Intersections
 import Theory.Unitaries
 import Theory.IndSchemes
 import Theory.CounterMarks
+import Theory.IndexedMarks
 
 def main (args : List String) : IO Unit :=
   match args with
@@ -63,4 +64,10 @@ def main (args : List String) : IO Unit :=
     Limb.Theory.CounterMarks.audit (← Limb.Verify.openStream path) expected
   | "countermarks" :: _ =>
     throw (IO.userError "Usage: limb_verify countermarks <file|-> <expected>")
+  | "indexedmarks" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.IndexedMarks.audit (← Limb.Verify.openStream path) expected
+  | "indexedmarks" :: _ =>
+    throw (IO.userError "Usage: limb_verify indexedmarks <file|-> <expected>")
   | _ => verifyMain args

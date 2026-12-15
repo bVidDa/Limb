@@ -5,15 +5,18 @@
 
 use limb_codec::{edges, lid, Node, Rank};
 use limb_prove::cert::{format_route_batch, DivergenceCert};
+use limb_prove::counter_marks::{find_counter_mark, format_counter_mark_batch, CounterMarkCert};
+use limb_prove::counter_marks_synth::synth_counter_mark;
 use limb_prove::demand_pos::prove_normal_demand;
 use limb_prove::extended_tables::{extended_plan, extended_tables, format_lean_certs};
 use limb_prove::fast::Scratch;
+use limb_prove::indexed_marks::{find_indexed_mark, format_indexed_mark_batch, IndexedMarkCert};
 use limb_prove::patterns::{find_pattern, format_pattern_batch, PatternCert};
 use limb_prove::rates::{find_rate, format_rate_batch, RateCert};
 use limb_prove::routes::{search_route, RouteCert, RouteMode, RouteOutcome};
 use limb_prove::schemes::{find_scheme_multiphase, format_scheme_batch, SchemeCert};
 use limb_prove::synth_safe::{
-    format_inter_batch, format_synth_safe_batch, synth_safe, InterCert, SynthCert,
+    format_inter_batch, format_synth_safe_batch, synth_safe_deep, InterCert, SynthCert,
 };
 use limb_prove::tables::{self, Table};
 use limb_prove::unitaries::{find_unitary, format_unitary_batch, UnitaryCert};
@@ -277,7 +280,7 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
     let mut after_sy: Vec<u64> = Vec::new();
     for (lid, hit) in rem
         .par_iter()
-        .map(|&l| (l, synth_safe(l, 3)))
+        .map(|&l| (l, synth_safe_deep(l, 3)))
         .collect::<Vec<_>>()
     {
         match hit {
@@ -286,7 +289,7 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
             None => after_sy.push(lid),
         }
     }
-    let (mut schemes, mut rem): (Vec<SchemeCert>, Vec<u64>) = (Vec::new(), Vec::new());
+    let (mut schemes, mut after_sc): (Vec<SchemeCert>, Vec<u64>) = (Vec::new(), Vec::new());
     for (lid, hit) in after_sy
         .par_iter()
         .map(|&l| (l, find_scheme_multiphase(l, 96, 2048)))
@@ -294,6 +297,29 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
     {
         match hit {
             Some(c) => schemes.push(c),
+            None => after_sc.push(lid),
+        }
+    }
+    let (mut counter_marks, mut after_cm): (Vec<CounterMarkCert>, Vec<u64>) =
+        (Vec::new(), Vec::new());
+    for (lid, hit) in after_sc
+        .par_iter()
+        .map(|&l| (l, find_counter_mark(l).or_else(|| synth_counter_mark(l))))
+        .collect::<Vec<_>>()
+    {
+        match hit {
+            Some(c) => counter_marks.push(c),
+            None => after_cm.push(lid),
+        }
+    }
+    let (mut indexed_marks, mut rem): (Vec<IndexedMarkCert>, Vec<u64>) = (Vec::new(), Vec::new());
+    for (lid, hit) in after_cm
+        .par_iter()
+        .map(|&l| (l, find_indexed_mark(l)))
+        .collect::<Vec<_>>()
+    {
+        match hit {
+            Some(c) => indexed_marks.push(c),
             None => rem.push(lid),
         }
     }
@@ -366,14 +392,14 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
     }
 
     eprintln!(
-        "[0, 100M) frontier: closed {}/22 | routes={} cur={} ext={} rates={} unitaries={} patterns={} synth={} inter={} schemes={} links={} pos={} | open={} ({:?})",
+        "[0, 100M) frontier: closed {}/22 | routes={} cur={} ext={} rates={} unitaries={} patterns={} synth={} inter={} schemes={} cm={} im={} links={} pos={} | open={} ({:?})",
         22 - final_open.len(), routes.len(), certs_cur.len(), certs_ext.len(), rates.len(),
         unitaries.len(), patterns.len(), certs_synth.len(), inters.len(), schemes.len(),
-        links.len(), late_pos.len(), final_open.len(), final_open
+        counter_marks.len(), indexed_marks.len(), links.len(), late_pos.len(), final_open.len(), final_open
     );
     assert!(
-        final_open.len() < 10,
-        "expected < 10 open in [0, 100M), got {} ({:?})",
+        final_open.is_empty(),
+        "expected 0 open in [0, 100M), got {} ({:?})",
         final_open.len(),
         final_open
     );
@@ -501,6 +527,40 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
                 String::from_utf8_lossy(&o.stderr)
             );
             eprintln!("Lean audit OK: Intersections ({} certs)", inters.len());
+        }
+    }
+    if !counter_marks.is_empty() {
+        counter_marks.sort_by_key(|c| c.lid);
+        let p = format_counter_mark_batch(&counter_marks);
+        if let Some(o) =
+            run_lean_audit(&["countermarks", "-", &counter_marks.len().to_string()], &p)
+        {
+            assert!(
+                o.status.success(),
+                "CounterMarks failed: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            eprintln!(
+                "Lean audit OK: CounterMarks ({} certs)",
+                counter_marks.len()
+            );
+        }
+    }
+    if !indexed_marks.is_empty() {
+        indexed_marks.sort_by_key(|c| c.lid);
+        let p = format_indexed_mark_batch(&indexed_marks);
+        if let Some(o) =
+            run_lean_audit(&["indexedmarks", "-", &indexed_marks.len().to_string()], &p)
+        {
+            assert!(
+                o.status.success(),
+                "IndexedMarks failed: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            eprintln!(
+                "Lean audit OK: IndexedMarks ({} certs)",
+                indexed_marks.len()
+            );
         }
     }
     if !unitaries.is_empty() {

@@ -41,7 +41,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "limb-ait"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "limb-codec",
  "limb-eval",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "limb-arith"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "limb-codec",
  "num-bigint",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "limb-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "limb-ait",
  "limb-arith",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "limb-codec"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "num-bigint",
  "num-integer",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "limb-eval"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "limb-arith",
  "limb-codec",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "limb-index"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "limb-arith",
  "limb-codec",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "limb-prove"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "limb-arith",
  "limb-codec",

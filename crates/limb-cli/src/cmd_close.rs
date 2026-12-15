@@ -12,6 +12,7 @@ use limb_prove::extended_tables::{
 };
 use limb_prove::fast::{fast_catalog, Scratch};
 use limb_prove::ind_schemes::{find_ind_scheme, format_ind_scheme_batch, IndSchemeCert};
+use limb_prove::indexed_marks::{find_indexed_mark, format_indexed_mark_batch, IndexedMarkCert};
 use limb_prove::memory::DivergenceMemory;
 use limb_prove::patterns::{
     find_pattern, find_pattern_demand_guided, format_pattern_batch, PatternCert,
@@ -60,6 +61,7 @@ struct StageCounts {
     intersections: usize,
     schemes_ext: usize,
     counter_marks: usize,
+    indexed_marks: usize,
     ind_schemes: usize,
     memory_ext: usize,
     bridges_ext: usize,
@@ -472,6 +474,7 @@ struct Stage4Out {
     intersections: Vec<InterCert>,
     schemes: Vec<SchemeCert>,
     counter_marks: Vec<CounterMarkCert>,
+    indexed_marks: Vec<IndexedMarkCert>,
     ind_schemes: Vec<IndSchemeCert>,
     memory_text: String,
     memory_count: usize,
@@ -546,7 +549,23 @@ fn stage4_synth_schemes_bridges_demand(
         }
     }
 
-    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = after_cm
+    let im_hits: Vec<(u64, Option<IndexedMarkCert>)> = after_cm
+        .par_iter()
+        .map(|&lid| (lid, find_indexed_mark(lid)))
+        .collect();
+    let (mut indexed_marks, mut after_im) = (Vec::new(), Vec::new());
+    for (lid, hit) in im_hits {
+        match hit {
+            Some(c) => {
+                closed_now.insert(c.lid);
+                indexed_marks.push(c);
+            }
+            None => after_im.push(lid),
+        }
+    }
+    indexed_marks.sort_by_key(|c| c.lid);
+
+    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = after_im
         .par_iter()
         .map(|&lid| (lid, find_ind_scheme(lid)))
         .collect();
@@ -695,6 +714,7 @@ fn stage4_synth_schemes_bridges_demand(
         intersections,
         schemes,
         counter_marks,
+        indexed_marks,
         ind_schemes,
         memory_text,
         memory_count,
@@ -713,9 +733,9 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
         c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
-        c.certs_ext, c.routes_ext, c.counter_marks, c.certs_synth, c.intersections,
+        c.certs_ext, c.routes_ext, c.counter_marks, c.indexed_marks, c.certs_synth, c.intersections,
         c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext, c.late_pos_ext
     )
 }
@@ -783,6 +803,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     patterns.sort_by_key(|c| c.lid);
     counts.patterns = patterns.len();
     counts.counter_marks = s4.counter_marks.len();
+    counts.indexed_marks = s4.indexed_marks.len();
     counts.certs_synth = s4.synth_safe.len();
     counts.intersections = s4.intersections.len();
     counts.schemes_ext = s4.schemes.len();
@@ -816,6 +837,11 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     )?;
     write_text(
         out_dir,
+        "indexedmarks.txt",
+        &format_indexed_mark_batch(&s4.indexed_marks),
+    )?;
+    write_text(
+        out_dir,
         "indschemes.txt",
         &format_ind_scheme_batch(&s4.ind_schemes),
     )?;
@@ -839,11 +865,12 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
         counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
         counts.patterns, counts.certs_ext, counts.routes_ext, counts.counter_marks,
-        counts.certs_synth, counts.intersections, counts.schemes_ext, counts.ind_schemes,
-        counts.memory_ext, counts.bridges_ext, counts.late_pos_ext, counts.remaining, opts.out_dir
+        counts.indexed_marks, counts.certs_synth, counts.intersections, counts.schemes_ext,
+        counts.ind_schemes, counts.memory_ext, counts.bridges_ext, counts.late_pos_ext,
+        counts.remaining, opts.out_dir
     );
     Ok(())
 }

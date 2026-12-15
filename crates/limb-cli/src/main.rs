@@ -21,7 +21,7 @@ use std::process;
 use std::time::Instant;
 
 fn usage() -> &'static str {
-    "limb v0.6.0 — Exact bijective lambda-calculus engine\n\
+    "limb v0.7.0 — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
        limb eval    (--lam <expr|@file> | --blc <bits|@file> | --lid <rank>) [--prelude] [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D] [--json]\n\

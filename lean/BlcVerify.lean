@@ -7,6 +7,7 @@ import Theory.Unitaries
 import Theory.Intersections
 import Theory.IndSchemes
 import Theory.CounterMarks
+import Theory.IndexedMarks
 
 /-!
 Independent Lean 4 Binary Lambda Calculus (BLC) parser and certificate verifier.
@@ -410,6 +411,22 @@ theorem blcCounterVerified {bits args}
   | none => rw [e] at h; contradiction
   | some res => exact res.down
 
+/-- Verify a BLC indexed-mark divergence certificate (`BIx`). -/
+def verifyBlcIndexed (bits : String) (args : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨h⟩ ← Limb.Theory.IndexedMarks.verifyIndexedTerm t args
+    return ⟨t, e, h⟩
+
+theorem blcIndexedVerified {bits args}
+    (h : (verifyBlcIndexed bits args).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcIndexed bits args with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
 -- Golden compile-time kernel checks across all BLC tags (including > 43-bit terms).
 #guard parseBlc "0010" == some (lam (var 0))
 #guard parseBlc "0000110" == some (lam (lam (var 1)))
@@ -638,6 +655,15 @@ def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
           throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
         unless (verifyBlcCounter blcBits (kind :: rest)).isSome do
           throw (IO.userError s!"BLC counter-mark certificate rejected: {line}")
+        seen := seen.insert blcBits ()
+        count := count + 1
+      else if tag == "BIx" then
+        let kind := bits
+        let blcBits := start
+        if seen.contains blcBits then
+          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
+        unless (verifyBlcIndexed blcBits (kind :: rest)).isSome do
+          throw (IO.userError s!"BLC indexed-mark certificate rejected: {line}")
         seen := seen.insert blcBits ()
         count := count + 1
       else

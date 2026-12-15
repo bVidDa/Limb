@@ -17,6 +17,7 @@ $TheoryModules = @(
     "Church",
     "Towers",
     "Iterators",
+    "SelfIter",
     "Inversion",
     "Families",
     "Closures",
@@ -31,7 +32,8 @@ $TheoryModules = @(
     "Intersections",
     "Unitaries",
     "IndSchemes",
-    "CounterMarks"
+    "CounterMarks",
+    "IndexedMarks"
 )
 
 $AuditTheorems = @(
@@ -110,7 +112,26 @@ $AuditTheorems = @(
     "Limb.Theory.CounterMarks.gSafe",
     "Limb.Theory.CounterMarks.safe_Rel",
     "Limb.Theory.CounterMarks.verifyCounterTerm",
-    "Limb.Theory.CounterMarks.checkLine"
+    "Limb.Theory.CounterMarks.checkLine",
+    "Limb.Theory.SelfIter.apply_Fk",
+    "Limb.Theory.SelfIter.Fk_repeated",
+    "Limb.Theory.SelfIter.repeated_to_BF",
+    "Limb.Theory.SelfIter.normal_lam_BF",
+    "Limb.Theory.SelfIter.blcBits_lam_BF2",
+    "Limb.Theory.SelfIter.n2_gt_tet2_33",
+    "Limb.Theory.SelfIter.n16_gt_pent2_17",
+    "Limb.Theory.SelfIter.lid623394225_certified",
+    "Limb.Theory.SelfIter.lid623394177_certified",
+    "Limb.Theory.IndexedMarks.noNormalFormB",
+    "Limb.Theory.IndexedMarks.safeB_IRel",
+    "Limb.Theory.IndexedMarks.preSafeB_IRel",
+    "Limb.Theory.IndexedMarks.checkSymI_sound",
+    "Limb.Theory.IndexedMarks.gSafeB2",
+    "Limb.Theory.IndexedMarks.gPreSafeB2",
+    "Limb.Theory.IndexedMarks.evalG2_sound",
+    "Limb.Theory.IndexedMarks.verifyIndexedTerm",
+    "Limb.Theory.IndexedMarks.checkLine",
+    "Limb.Theory.IndexedMarks.verifyBlcIndexedLine"
 )
 
 $AllowedAxioms = @("propext", "Classical.choice", "Quot.sound")
