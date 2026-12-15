@@ -15,11 +15,14 @@ pub mod nat;
 mod neutral;
 mod passive;
 mod query;
+mod self_iter;
+mod symbol;
 mod symbolic;
 mod visit;
 
 pub use classify::{classify, first_compact, Class};
-pub use symbolic::Symbol;
+pub use self_iter::SizeRank;
+pub use symbol::Symbol;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Rule {
