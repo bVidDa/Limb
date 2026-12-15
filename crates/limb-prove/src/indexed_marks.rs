@@ -4,6 +4,7 @@
 
 mod gfp;
 mod rate_guard;
+mod templates;
 
 use crate::rates::nodes_to_term;
 use crate::schemes::{contract, decode_term, SchemeTerm};
@@ -11,31 +12,36 @@ use gfp::synth_finite;
 use limb_codec::Node;
 use rate_guard::verify_r;
 use std::collections::{HashMap, HashSet};
+use templates::synth_templates;
 use IExpr::{C, V0, V1};
-use Policy2::{MidClamp, ParityClamp, PlainSub, SumShift};
+use Policy2::{MidClamp, MidClamp2, ParityClamp, PlainSub, Sum1_2, SumShift};
 use SchemeTerm::{App, Lam, Var};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Policy2 {
     PlainSub,
     SumShift(usize),
+    Sum1_2,
     MidClamp,
+    MidClamp2,
     ParityClamp,
 }
 
 impl Policy2 {
     pub(crate) fn is_sub(self) -> bool {
-        matches!(self, PlainSub | SumShift(_))
+        matches!(self, PlainSub | SumShift(_) | Sum1_2)
     }
 
     fn label(self) -> &'static str {
         match self {
             PlainSub => "plain",
             MidClamp => "mid",
+            MidClamp2 => "mid2",
             ParityClamp => "parity",
             SumShift(1) => "sum1",
             SumShift(2) => "sum2",
             SumShift(_) => "sum0",
+            Sum1_2 => "sum1_2",
         }
     }
 }
@@ -273,6 +279,7 @@ fn match_rhs(r: &IRule, sm: SE, exprs: &[SE]) -> Vec<(SE, SE)> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct IAuto<'a> {
     q: usize,
     bad_qs: &'a [usize],
@@ -280,6 +287,67 @@ struct IAuto<'a> {
     nz_qs: &'a [usize],
     target_q: usize,
     rs: &'a [IRule],
+}
+
+fn env_vars(env: &[Option<(usize, SE)>], sm: SE) -> Vec<usize> {
+    let mut out = Vec::new();
+    for s in std::iter::once(sm).chain(env.iter().flatten().map(|x| x.1)) {
+        if let SE::V(i, _) = s {
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
+fn app_exprs(env: &[Option<(usize, SE)>], sm: SE) -> Vec<SE> {
+    let mut exprs = vec![SE::C(0), SE::C(1), SE::C(2), sm];
+    for x in env
+        .iter()
+        .flatten()
+        .map(|p| p.1)
+        .chain(env_vars(env, sm).into_iter().map(|v| SE::V(v, 0)))
+    {
+        if !exprs.contains(&x) {
+            exprs.push(x);
+        }
+    }
+    exprs
+}
+
+fn match_rhs_fast(r: &IRule, sm: SE, env: &[Option<(usize, SE)>]) -> Vec<(SE, SE)> {
+    let has_v = |v1: bool| {
+        let p = |e: IExpr| {
+            if v1 {
+                matches!(e, V1(_))
+            } else {
+                matches!(e, V0(_))
+            }
+        };
+        p(r.kf) || p(r.kb) || r.arg.is_some_and(|(_, k)| p(k))
+    };
+    let (h0, h1) = (has_v(false), has_v(true));
+    if !h0 && !h1 {
+        return match (r.kb, sm) {
+            (C(k), SE::C(k2)) if k == k2 => vec![(SE::C(0), SE::C(0))],
+            _ => Vec::new(),
+        };
+    }
+    let exprs = app_exprs(env, sm);
+    match_rhs(r, sm, &exprs)
+}
+
+fn lam_env(
+    r: &IRule,
+    e0: SE,
+    e1: SE,
+    vs: Option<(usize, SE)>,
+    env: &[Option<(usize, SE)>],
+) -> PEnv {
+    let mut nx = vec![r.arg.map(|(qa, ka)| (qa, ka.inst(e0, e1)))];
+    nx.extend(vs.map_or_else(|| env.to_vec(), |(v, rp)| psub(env, v, rp)));
+    nx
 }
 
 impl IAuto<'_> {
@@ -326,8 +394,24 @@ impl IAuto<'_> {
             })
     }
 
-    fn verify(&self, lams: usize, extra: usize, w: &SchemeTerm) -> bool {
-        let ok = self.is_safe()
+    fn var_ok(&self, env: &[Option<(usize, SE)>], i: usize, qm: usize, sm: SE) -> bool {
+        matches!(
+            env.get(i),
+            Some(Some((qv, sv)))
+                if (*qv == qm && *sv == sm)
+                    || self.abs_q.is_some_and(|qa| {
+                        *qv == qa && *sv == SE::C(0) && self.nz_qs.contains(&qm)
+                    })
+        )
+    }
+
+    fn can_abs(&self, qm: usize, sm: SE) -> Option<usize> {
+        self.abs_q
+            .filter(|&qa| self.nz_qs.contains(&qm) && !(qm == qa && sm == SE::C(0)))
+    }
+
+    fn verify_meta(&self, extra: usize) -> bool {
+        self.is_safe()
             && self.bad_qs.contains(&self.target_q)
             && (extra == 0
                 || self.rs.iter().any(|r| {
@@ -336,29 +420,187 @@ impl IAuto<'_> {
                         && r.arg.is_none()
                         && r.qb == self.target_q
                         && r.kb.can_zero()
-                }));
-        if !ok {
+                }))
+    }
+
+    fn verify(&self, lams: usize, extra: usize, w: &SchemeTerm) -> bool {
+        if !self.verify_meta(extra) {
             return false;
         }
         let init = vec![Some((0, SE::C(0))); lams];
         [0, 4].into_iter().any(|sb| {
-            let mut ctx = SymCtxI {
-                a: self,
-                memo: HashMap::new(),
-                bud: 60_000,
-            };
+            let mut ctx = SymCtxI::new(self, 60_000, false);
             ctx.chk(48, sb, &init, w, (self.target_q, SE::C(0)), 0)
         })
     }
+
+    fn with_rs<'b>(&'b self, rs: &'b [IRule]) -> IAuto<'b> {
+        IAuto { rs, ..*self }
+    }
+
+    fn verify_lean_fast(&self, lams: usize, extra: usize, w: &SchemeTerm) -> bool {
+        if !self.verify_meta(extra) {
+            return false;
+        }
+        let init = vec![Some((0, SE::C(0))); lams];
+        let mut ctx = SymCtxI::new(self, 500_000, true);
+        ctx.chk(48, 4, &init, w, (self.target_q, SE::C(0)), 0)
+    }
+
+    fn trace_rules(
+        &self,
+        lams: usize,
+        extra: usize,
+        w: &SchemeTerm,
+    ) -> Option<(Vec<bool>, Vec<usize>)> {
+        if !self.verify_meta(extra) {
+            return None;
+        }
+        let init = vec![Some((0, SE::C(0))); lams];
+        for sb in [0, 4] {
+            let mut ctx = SymCtxI::new(self, 60_000, false);
+            if ctx.chk(48, sb, &init, w, (self.target_q, SE::C(0)), 0) {
+                let mut st = TraceSt {
+                    used: vec![false; self.rs.len()],
+                    hits: vec![0; self.rs.len()],
+                    vis: HashSet::new(),
+                };
+                ctx.trace(48, sb, &init, w, (self.target_q, SE::C(0)), 0, &mut st);
+                for &b in self.bad_qs {
+                    if let Some(i) = self.rs.iter().position(|r| {
+                        r.qf == b
+                            && r.kf.can_zero()
+                            && r.arg.is_none_or(|(qa, ka)| qa == 0 && ka.can_zero())
+                            && self.bad_qs.contains(&r.qb)
+                            && r.kb.can_zero()
+                    }) {
+                        st.used[i] = true;
+                    }
+                }
+                for qn in self
+                    .abs_q
+                    .into_iter()
+                    .chain((extra > 0).then_some(self.target_q))
+                {
+                    if let Some(i) = self.rs.iter().position(|r| {
+                        r.qf == qn
+                            && r.kf.can_zero()
+                            && r.arg.is_none()
+                            && r.qb == qn
+                            && r.kb.can_zero()
+                    }) {
+                        st.used[i] = true;
+                    }
+                }
+                return Some((st.used, st.hits));
+            }
+        }
+        None
+    }
+
+    fn prune_and_check(
+        &self,
+        mut rules: Vec<IRule>,
+        lams: usize,
+        extra: usize,
+        w: &SchemeTerm,
+    ) -> Option<Vec<IRule>> {
+        if !self.with_rs(&rules).verify(lams, extra, w) {
+            return None;
+        }
+        while let Some((used, _)) = self.with_rs(&rules).trace_rules(lams, extra, w) {
+            let next: Vec<IRule> = rules
+                .iter()
+                .zip(used.iter())
+                .filter_map(|(&r, &u)| u.then_some(r))
+                .collect();
+            if next.len() < rules.len() && self.with_rs(&next).verify(lams, extra, w) {
+                rules = next;
+            } else {
+                break;
+            }
+        }
+        let pick = |rs: Vec<IRule>| -> Option<Vec<IRule>> {
+            let sorted = if let Some((_, hits)) = self.with_rs(&rs).trace_rules(lams, extra, w) {
+                let mut ps: Vec<(usize, IRule)> =
+                    hits.into_iter().zip(rs.iter().copied()).collect();
+                ps.sort_by_key(|(h, r)| {
+                    (*h == 0, std::cmp::Reverse(*h), r.arg.is_some(), r.qf, r.qb)
+                });
+                ps.into_iter().map(|(_, r)| r).collect()
+            } else {
+                rs.clone()
+            };
+            if self.with_rs(&sorted).verify_lean_fast(lams, extra, w) {
+                Some(sorted)
+            } else if self.with_rs(&rs).verify_lean_fast(lams, extra, w) {
+                Some(rs)
+            } else {
+                None
+            }
+        };
+        let orig = rules.clone();
+        if rules.len() <= 32 {
+            let mut i = 0;
+            while i < rules.len() {
+                let rm = rules.remove(i);
+                if !self.with_rs(&rules).verify(lams, extra, w) {
+                    rules.insert(i, rm);
+                    i += 1;
+                }
+            }
+            return pick(rules).or_else(|| {
+                self.with_rs(&orig)
+                    .verify_lean_fast(lams, extra, w)
+                    .then_some(orig)
+            });
+        }
+        if let Some(res) = pick(rules.clone()) {
+            return Some(res);
+        }
+        if rules.len() <= 256 {
+            let step = (rules.len() / 8).max(8);
+            let mut i = 0;
+            while i < rules.len() {
+                let end = (i + step).min(rules.len());
+                let mut cand = rules.clone();
+                cand.drain(i..end);
+                if self.with_rs(&cand).verify(lams, extra, w) {
+                    rules = cand;
+                } else {
+                    i = end;
+                }
+            }
+            return pick(rules);
+        }
+        None
+    }
+}
+
+struct TraceSt {
+    used: Vec<bool>,
+    hits: Vec<usize>,
+    vis: HashSet<SymKey>,
 }
 
 struct SymCtxI<'a> {
     a: &'a IAuto<'a>,
     memo: HashMap<SymKey, bool>,
     bud: usize,
+    /// When true, mirrors Lean 4's unmemoized `checkSymI` with eager `tryAbs`.
+    exact: bool,
 }
 
-impl SymCtxI<'_> {
+impl<'a> SymCtxI<'a> {
+    fn new(a: &'a IAuto<'a>, bud: usize, exact: bool) -> Self {
+        Self {
+            a,
+            memo: HashMap::new(),
+            bud,
+            exact,
+        }
+    }
+
     fn chk(
         &mut self,
         fl: usize,
@@ -373,86 +615,160 @@ impl SymCtxI<'_> {
             return false;
         }
         self.bud -= 1;
-        let key: SymKey = (t as *const SchemeTerm as usize, sb, env.to_vec(), qm, sm);
-        if let Some(&c) = self.memo.get(&key) {
-            return c;
+        let key =
+            (!self.exact).then(|| (t as *const SchemeTerm as usize, sb, env.to_vec(), qm, sm));
+        if let Some(k) = &key {
+            if let Some(&c) = self.memo.get(k) {
+                return c;
+            }
         }
-        let can_abs = self
-            .a
-            .abs_q
-            .filter(|&qa| self.a.nz_qs.contains(&qm) && !(qm == qa && sm == SE::C(0)));
-        let vars = || {
-            std::iter::once(sm)
-                .chain(env.iter().flatten().map(|x| x.1))
-                .filter_map(|s| match s {
-                    SE::V(i, _) => Some(i),
-                    _ => None,
-                })
-        };
+        let can_abs = self.a.can_abs(qm, sm);
+        let eager_abs = self.exact
+            && can_abs.is_some_and(|qa| self.chk(fl - 1, sb, env, t, (qa, SE::C(0)), nv));
         let ans = match t {
-            Var(i) => matches!(
-                env.get(*i),
-                Some(Some((qv, sv)))
-                    if (*qv == qm && *sv == sm)
-                        || self.a.abs_q.is_some_and(|qa| {
-                            *qv == qa && *sv == SE::C(0) && self.a.nz_qs.contains(&qm)
-                        })
-            ),
+            Var(i) => self.a.var_ok(env, *i, qm, sm),
             Lam(body) => {
                 let dir = !(qm == 0 && matches!(sm, SE::C(0) | SE::V(_, 0)))
                     && self.a.rs.iter().all(|r| {
                         (r.qf != qm)
                             || unify_i(r.kf, sm, nv).is_none_or(|(e0, e1, vs, nv2)| {
-                                let mut nx = vec![r.arg.map(|(qa, ka)| (qa, ka.inst(e0, e1)))];
-                                nx.extend(
-                                    vs.map_or_else(|| env.to_vec(), |(v, rp)| psub(env, v, rp)),
-                                );
+                                let nx = lam_env(r, e0, e1, vs, env);
                                 self.chk(fl - 1, sb, &nx, body, (r.qb, r.kb.inst(e0, e1)), nv2)
                             })
                     });
-                dir || can_abs.is_some_and(|qa| self.chk(fl - 1, sb, env, t, (qa, SE::C(0)), nv))
+                dir || eager_abs
+                    || (!self.exact
+                        && can_abs
+                            .is_some_and(|qa| self.chk(fl - 1, sb, env, t, (qa, SE::C(0)), nv)))
             }
             App(f, a) => {
-                let mut exprs = vec![SE::C(0), SE::C(1), SE::C(2), sm];
-                for x in env
-                    .iter()
-                    .flatten()
-                    .map(|p| p.1)
-                    .chain(vars().map(|v| SE::V(v, 0)))
-                {
-                    if !exprs.contains(&x) {
-                        exprs.push(x);
-                    }
-                }
                 let dir = self.a.rs.iter().any(|r| {
                     r.qb == qm
-                        && match_rhs(r, sm, &exprs).into_iter().any(|(e0, e1)| {
+                        && match_rhs_fast(r, sm, env).into_iter().any(|(e0, e1)| {
                             self.chk(fl - 1, sb, env, f, (r.qf, r.kf.inst(e0, e1)), nv)
                                 && r.arg.is_none_or(|(qa, ka)| {
                                     self.chk(fl - 1, sb, env, a, (qa, ka.inst(e0, e1)), nv)
                                 })
                         })
                 });
-                dir || can_abs.is_some_and(|qa| self.chk(fl - 1, sb, env, t, (qa, SE::C(0)), nv))
+                dir || eager_abs
+                    || (!self.exact
+                        && can_abs
+                            .is_some_and(|qa| self.chk(fl - 1, sb, env, t, (qa, SE::C(0)), nv)))
                     || (sb > 0
-                        && vars().any(|v| {
+                        && env_vars(env, sm).into_iter().any(|v| {
                             [SE::C(0), SE::V(v, 1)].into_iter().all(|rp| {
-                                self.chk(
-                                    fl - 1,
-                                    sb - 1,
-                                    &psub(env, v, rp),
-                                    t,
-                                    (qm, sm.sub(v, rp)),
-                                    nv,
-                                )
+                                let nx = psub(env, v, rp);
+                                self.chk(fl - 1, sb - 1, &nx, t, (qm, sm.sub(v, rp)), nv)
                             })
                         }))
             }
         };
-        if self.memo.len() < 16_384 {
-            self.memo.insert(key, ans);
+        if let Some(k) = key {
+            if self.memo.len() < 16_384 {
+                self.memo.insert(k, ans);
+            }
         }
         ans
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trace(
+        &mut self,
+        fl: usize,
+        sb: usize,
+        env: &[Option<(usize, SE)>],
+        t: &SchemeTerm,
+        tgt: (usize, SE),
+        nv: usize,
+        st: &mut TraceSt,
+    ) {
+        let (qm, sm) = tgt;
+        if fl == 0
+            || !st
+                .vis
+                .insert((t as *const SchemeTerm as usize, sb, env.to_vec(), qm, sm))
+        {
+            return;
+        }
+        let can_abs = self.a.can_abs(qm, sm);
+        match t {
+            Var(_) => {}
+            Lam(body) => {
+                let dir = !(qm == 0 && matches!(sm, SE::C(0) | SE::V(_, 0)))
+                    && self.a.rs.iter().all(|r| {
+                        (r.qf != qm)
+                            || unify_i(r.kf, sm, nv).is_none_or(|(e0, e1, vs, nv2)| {
+                                let nx = lam_env(r, e0, e1, vs, env);
+                                self.chk(fl - 1, sb, &nx, body, (r.qb, r.kb.inst(e0, e1)), nv2)
+                            })
+                    });
+                if dir {
+                    for (idx, r) in self.a.rs.iter().enumerate() {
+                        if r.qf == qm {
+                            if let Some((e0, e1, vs, nv2)) = unify_i(r.kf, sm, nv) {
+                                st.used[idx] = true;
+                                let nx = lam_env(r, e0, e1, vs, env);
+                                self.trace(
+                                    fl - 1,
+                                    sb,
+                                    &nx,
+                                    body,
+                                    (r.qb, r.kb.inst(e0, e1)),
+                                    nv2,
+                                    st,
+                                );
+                            }
+                        }
+                    }
+                } else if let Some(qa) = can_abs {
+                    self.trace(fl - 1, sb, env, t, (qa, SE::C(0)), nv, st);
+                }
+            }
+            App(f, a) => {
+                let exprs = app_exprs(env, sm);
+                for (idx, r) in self.a.rs.iter().enumerate() {
+                    if r.qb != qm {
+                        continue;
+                    }
+                    for (e0, e1) in match_rhs(r, sm, &exprs) {
+                        if self.chk(fl - 1, sb, env, f, (r.qf, r.kf.inst(e0, e1)), nv)
+                            && r.arg.is_none_or(|(qa, ka)| {
+                                self.chk(fl - 1, sb, env, a, (qa, ka.inst(e0, e1)), nv)
+                            })
+                        {
+                            st.used[idx] = true;
+                            st.hits[idx] += 1;
+                            self.trace(fl - 1, sb, env, f, (r.qf, r.kf.inst(e0, e1)), nv, st);
+                            if let Some((qa, ka)) = r.arg {
+                                self.trace(fl - 1, sb, env, a, (qa, ka.inst(e0, e1)), nv, st);
+                            }
+                            return;
+                        }
+                    }
+                }
+                if let Some(qa) = can_abs {
+                    if self.chk(fl - 1, sb, env, t, (qa, SE::C(0)), nv) {
+                        self.trace(fl - 1, sb, env, t, (qa, SE::C(0)), nv, st);
+                        return;
+                    }
+                }
+                if sb > 0 {
+                    for v in env_vars(env, sm) {
+                        if [SE::C(0), SE::V(v, 1)].into_iter().all(|rp| {
+                            let nx = psub(env, v, rp);
+                            self.chk(fl - 1, sb - 1, &nx, t, (qm, sm.sub(v, rp)), nv)
+                        }) {
+                            for rp in [SE::C(0), SE::V(v, 1)] {
+                                let nx = psub(env, v, rp);
+                                self.trace(fl - 1, sb - 1, &nx, t, (qm, sm.sub(v, rp)), nv, st);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -463,122 +779,45 @@ fn finalize_i(
     abs_q: Option<usize>,
     nz_qs: Vec<usize>,
     target_q: usize,
-    mut rules: Vec<IRule>,
+    rules: Vec<IRule>,
     lams: usize,
     extra: usize,
     w: &SchemeTerm,
 ) -> Option<IndexedMarkKind> {
-    let chk = |rs: &[IRule]| {
-        IAuto {
-            q,
-            bad_qs: &bad_qs,
-            abs_q,
-            nz_qs: &nz_qs,
-            target_q,
-            rs,
-        }
-        .verify(lams, extra, w)
-    };
-    if !chk(&rules) {
-        return None;
-    }
-    if rules.len() <= 24 {
-        let mut i = 0;
-        while i < rules.len() {
-            let rm = rules.remove(i);
-            if !chk(&rules) {
-                rules.insert(i, rm);
-                i += 1;
-            }
-        }
-    }
-    Some(IndexedMarkKind::Indexed {
-        q_states: q,
-        bad_qs,
+    let base = IAuto {
+        q,
+        bad_qs: &bad_qs,
         abs_q,
-        nz_qs,
+        nz_qs: &nz_qs,
         target_q,
-        rules,
-    })
-}
-
-// ============================================================================
-// Engine 3 (`Tag I`): 2-Variable Counter-Closure Templates
-// ============================================================================
-fn parse_ie(s: &str) -> IExpr {
-    let n = s[1..].parse().unwrap();
-    match &s[..1] {
-        "c" => C(n),
-        "x" => V0(n),
-        _ => V1(n),
+        rs: &[],
+    };
+    if let Some(rs) = base.prune_and_check(rules.clone(), lams, extra, w) {
+        return Some(IndexedMarkKind::Indexed {
+            q_states: q,
+            bad_qs,
+            abs_q,
+            nz_qs,
+            target_q,
+            rules: rs,
+        });
     }
-}
-
-fn parse_rules(s: &str) -> Vec<IRule> {
-    s.split(';')
-        .map(|r| {
-            let p: Vec<_> = r.split(',').collect();
-            let arg = (p[2] != "-").then(|| {
-                let (q, k) = p[2].split_once(':').unwrap();
-                (q.parse().unwrap(), parse_ie(k))
+    if abs_q.is_some() {
+        let no_abs = IAuto {
+            abs_q: None,
+            nz_qs: &[],
+            ..base
+        };
+        if let Some(rs) = no_abs.prune_and_check(rules, lams, extra, w) {
+            return Some(IndexedMarkKind::Indexed {
+                q_states: q,
+                bad_qs,
+                abs_q: None,
+                nz_qs: Vec::new(),
+                target_q,
+                rules: rs,
             });
-            IRule {
-                qf: p[0].parse().unwrap(),
-                kf: parse_ie(p[1]),
-                arg,
-                qb: p[3].parse().unwrap(),
-                kb: parse_ie(p[4]),
-            }
-        })
-        .collect()
-}
-
-const PEEL_R: &str =
-    "1,c0,0:c0,1,c0;1,c0,-,1,c0;2,x1,-,2,x0;2,c0,2:c0,1,c0;2,c0,1:c0,1,c0;2,c0,2:x1,2,x0";
-const POLY_K_R: &str = "1,c0,0:c0,1,c0;1,c0,-,1,c0;3,x0,-,2,x0;4,c0,3:x0,2,x0;2,y0,3:x0,2,x0;2,c0,1:c0,1,c0;2,c0,2:c0,1,c0;2,c0,2:x1,2,x0;2,x1,4:c0,2,x0;2,x1,2:x0,2,x0";
-const NEUT_R: &str = concat!(
-    "0,c0,-,0,c0;0,c0,1:c0,1,c0;0,c1,-,0,c0;1,c0,0:c0,1,c0;1,c0,-,1,c0;8,c0,0:c0,1,c0;",
-    "2,c0,1:c0,1,c0;2,c0,0:c0,0,c0;2,c0,0:c1,0,c0;2,c0,2:c0,8,c0;2,c0,5:c0,8,c0;2,c0,4:c0,1,c0;",
-    "2,c0,5:c2,1,c0;2,c0,3:x0,1,c0;2,c0,6:x0,1,c0;2,x1,-,6,x0;5,c0,1:c0,1,c0;5,c0,0:c0,9,c0;",
-    "5,c0,5:c1,8,c0;5,c0,5:c4,1,c0;5,c0,4:x1,1,c0;5,c0,2:x1,1,c0;5,c1,0:c0,4,c0;4,c0,1:c0,1,c0;",
-    "4,c0,5:c2,1,c0;4,c0,3:x0,1,c0;4,c0,6:x0,1,c0;4,c0,-,9,c0;4,x1,-,3,x0;5,c2,1:c0,1,c0;",
-    "5,c2,5:c3,1,c0;5,c2,4:x1,1,c0;5,c2,2:x1,1,c0;5,c2,0:c0,9,c1;5,c3,9:c0,3,c1;5,c4,-,5,c2;",
-    "3,x0,1:c0,1,c0;3,x0,3:x1,1,c0;3,x0,3:y0,1,c0;3,x0,6:y0,1,c0;3,x0,-,9,x0;6,x0,1:c0,1,c0;",
-    "6,x0,7:x0,1,c0;6,x0,4:y1,1,c0;6,x0,2:y1,1,c0;6,x0,0:c0,9,x1;6,x0,9:y0,9,x1;7,x0,9:x0,3,x1;",
-    "9,c0,1:c0,1,c0;9,c0,-,0,c0;9,x1,1:c0,1,c0;9,x1,-,9,x0"
-);
-
-fn synth_templates(w: &SchemeTerm, lams: usize, extra: usize) -> Option<IndexedMarkKind> {
-    let peel = parse_rules(PEEL_R);
-    let mut peel_v = peel.clone();
-    peel_v.extend(parse_rules("0,c0,-,0,c0;0,c0,1:c0,1,c0"));
-    let poly_k = parse_rules(POLY_K_R);
-    let templates = [
-        (3, vec![1], Some(1), vec![1, 2], 1, peel),
-        (3, vec![1], Some(1), vec![1, 2], 1, peel_v),
-        (5, vec![1], None, vec![], 1, poly_k.clone()),
-        (5, vec![1], Some(1), vec![1, 2, 3, 4], 1, poly_k),
-    ];
-    for (q, bq, aq, nz, tq, rs) in templates {
-        if let Some(k) = finalize_i(q, bq, aq, nz, tq, rs, lams, extra, w) {
-            return Some(k);
         }
-    }
-    if lams == 0
-        && extra == 0
-        && matches!(w, App(f, a) if matches!(f.as_ref(), Lam(_)) && matches!(a.as_ref(), Lam(_)))
-    {
-        return finalize_i(
-            10,
-            vec![1, 8],
-            None,
-            vec![],
-            8,
-            parse_rules(NEUT_R),
-            lams,
-            extra,
-            w,
-        );
     }
     None
 }
@@ -657,13 +896,15 @@ fn try_rate_on(
     ml: usize,
     me: usize,
 ) -> Option<IndexedMarkCert> {
-    const POLS: [Policy2; 6] = [
+    const POLS: [Policy2; 8] = [
         PlainSub,
         MidClamp,
+        MidClamp2,
         ParityClamp,
         SumShift(0),
         SumShift(1),
         SumShift(2),
+        Sum1_2,
     ];
     try_strip(lid, cur, pre, ml, me, |ce, _, _| {
         POLS.iter()
@@ -696,9 +937,11 @@ fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
             return Some(c);
         }
     }
-    if let Some((pre, cur)) = chain.get(1).or_else(|| chain.first()) {
-        if let Some(c) = try_strip(lid, cur, pre, 0, 0, synth_finite) {
-            return Some(c);
+    for idx in [1usize, 0, 2] {
+        if let Some((pre, cur)) = chain.get(idx) {
+            if let Some(c) = try_strip(lid, cur, pre, 0, 0, synth_finite) {
+                return Some(c);
+            }
         }
     }
     if !root.fits_budget(256) {
