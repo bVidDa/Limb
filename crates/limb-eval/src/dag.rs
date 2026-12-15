@@ -38,6 +38,7 @@ enum Task {
 struct Info {
     free: u32,
     normal: bool,
+    overflow: bool,
     nodes: u64,
 }
 
@@ -82,6 +83,7 @@ impl Graph {
             Var(v) => Info {
                 free: v.checked_add(1)?,
                 normal: true,
+                overflow: false,
                 nodes: 1,
             },
             Lam(b) => {
@@ -94,10 +96,19 @@ impl Graph {
             App(f, a) => {
                 let x = self.meta[f as usize];
                 let y = self.meta[a as usize];
+                let (nodes, overflow) = if x.overflow || y.overflow {
+                    (u64::MAX, true)
+                } else {
+                    match x.nodes.checked_add(y.nodes).and_then(|s| s.checked_add(1)) {
+                        Some(n) => (n, false),
+                        None => (u64::MAX, true),
+                    }
+                };
                 Info {
                     free: x.free.max(y.free),
                     normal: x.normal && y.normal && !matches!(self.terms[f as usize], Lam(_)),
-                    nodes: x.nodes.checked_add(y.nodes)?.checked_add(1)?,
+                    overflow,
+                    nodes,
                 }
             }
         };
@@ -169,12 +180,12 @@ impl Graph {
         Some(())
     }
 
-    fn eval(&mut self, root: Id, limit: usize) -> Option<Answer> {
+    fn eval<const EXACT: bool>(&mut self, root: Id, limit: usize) -> Option<Answer> {
         self.tasks.push(Task::Ask(Normal(root)));
-        self.drive((root, 0), limit)
+        self.drive::<EXACT>((root, 0), limit)
     }
 
-    fn drive(&mut self, mut ans: Answer, limit: usize) -> Option<Answer> {
+    fn drive<const EXACT: bool>(&mut self, mut ans: Answer, limit: usize) -> Option<Answer> {
         use Task::*;
         while let Some(task) = self.tasks.pop() {
             match task {
@@ -247,7 +258,12 @@ impl Graph {
                 }
                 Apply(a) => {
                     if let Lam(b) = self.terms[ans.0 as usize] {
-                        self.tasks.push(Add(ans.1.checked_add(1)?));
+                        let next = if EXACT {
+                            ans.1.checked_add(1)?
+                        } else {
+                            ans.1.saturating_add(1)
+                        };
+                        self.tasks.push(Add(next));
                         self.tasks.push(HeadOfResult);
                         self.tasks.push(Ask(Sub(b, a, 0)));
                     } else {
@@ -277,8 +293,21 @@ impl Graph {
                     self.tasks.push(Join(ans));
                     self.tasks.push(Ask(op));
                 }
-                Join((left, k)) => ans = (self.intern(App(left, ans.0))?, k.checked_add(ans.1)?),
-                Add(n) => ans.1 = ans.1.checked_add(n)?,
+                Join((left, k)) => {
+                    let total = if EXACT {
+                        k.checked_add(ans.1)?
+                    } else {
+                        k.saturating_add(ans.1)
+                    };
+                    ans = (self.intern(App(left, ans.0))?, total);
+                }
+                Add(n) => {
+                    ans.1 = if EXACT {
+                        ans.1.checked_add(n)?
+                    } else {
+                        ans.1.saturating_add(n)
+                    };
+                }
             }
         }
         Some(ans)
@@ -307,7 +336,7 @@ impl Graph {
 
     fn start(&mut self, tree: &[Node], context: u64, max_work: usize) -> Option<(Id, Answer)> {
         let input = self.prepare(tree, context, max_work)?;
-        Some((input, self.eval(input, max_work)?))
+        Some((input, self.eval::<true>(input, max_work)?))
     }
 
     pub(crate) fn large(&self) -> bool {
@@ -339,11 +368,11 @@ impl Graph {
                     } else {
                         self.saved(Normal(l))?
                     };
-                    let span = self.meta[left as usize].nodes;
-                    if span > remaining {
+                    let left_info = self.meta[left as usize];
+                    if left_info.overflow || left_info.nodes > remaining {
                         t = l;
                     } else {
-                        remaining -= span;
+                        remaining -= left_info.nodes;
                         steps = steps.checked_add(k)?;
                         t = r;
                     }
@@ -360,7 +389,8 @@ impl Graph {
         max_work: usize,
     ) -> Option<ResultRow> {
         let (input, (root, steps)) = self.start(tree, limits.context, max_work)?;
-        if self.meta[root as usize].nodes > limits.nodes {
+        let root_info = self.meta[root as usize];
+        if root_info.overflow || root_info.nodes > limits.nodes {
             let before = self.prefix(input, limits.nodes)?;
             return Some(if before > limits.steps {
                 stop(Status::Steps, limits.steps)
@@ -390,9 +420,22 @@ impl Graph {
         self.prepared(input, max_work)
     }
 
+    /// Proof-only shared DAG normalization that saturates unfolded `nodes` and `steps` at
+    /// `u64::MAX` on astronomical DAGs instead of failing on `u64` overflow.
+    pub fn run_proof(
+        &mut self,
+        tree: &[Node],
+        context: u64,
+        max_work: usize,
+    ) -> Option<NormalForm> {
+        let input = self.prepare(tree, context, max_work)?;
+        let answer = self.eval::<false>(input, max_work)?;
+        self.finish(answer, false)
+    }
+
     pub(crate) fn prepared(&mut self, input: Id, max_work: usize) -> Option<NormalForm> {
-        let answer = self.eval(input, max_work)?;
-        self.finish(answer)
+        let answer = self.eval::<true>(input, max_work)?;
+        self.finish(answer, true)
     }
 
     pub(crate) fn paused(&self) -> bool {
@@ -407,12 +450,16 @@ impl Graph {
             return None;
         };
         self.halt = Halt::Invalid;
-        let answer = self.drive(ans, limit)?;
-        self.finish(answer)
+        let answer = self.drive::<true>(ans, limit)?;
+        self.finish(answer, true)
     }
 
-    fn finish(&self, (root, steps): Answer) -> Option<NormalForm> {
-        let nodes = self.meta[root as usize].nodes;
+    fn finish(&self, (root, steps): Answer, exact: bool) -> Option<NormalForm> {
+        let root_info = self.meta[root as usize];
+        if exact && root_info.overflow {
+            return None;
+        }
+        let nodes = root_info.nodes;
         let mut ids = vec![Id::MAX; root as usize + 1];
         ids[root as usize] = 0;
         for i in (0..ids.len()).rev() {
