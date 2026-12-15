@@ -788,18 +788,16 @@ pub fn find_pattern(lid_rank: u64, deep: bool) -> Option<PatternCert> {
 
 const DEMAND_LEAN_SIZE_LIMIT: u64 = 200_000_000;
 
-/// Demand-guided exact pattern search for terms already diagnosed as `HeadLoop`/`NfLoop` by
-/// `demand_pos`. Uses `cap = (loop_work * 3).max(25_000)` and `max_nodes = 120_000` across
-/// exact simplification modes `[-4, -5, -3, -2, -1]` with a Lean-fast unfolded `size_limit`.
-pub fn find_pattern_demand_guided(lid_rank: u64, loop_work: usize) -> Option<PatternCert> {
-    let mut tree = Vec::new();
-    lid::decode(lid_rank, 0, &mut tree)?;
-    let term = nodes_to_term(&tree)?;
+fn find_pattern_demand_guided_term(
+    lid_rank: u64,
+    term: &SchemeTerm,
+    loop_work: usize,
+) -> Option<PatternCert> {
     let cap = loop_work.saturating_mul(3).clamp(25_000, 120_000);
     [-4, -5, -3, -2, -1].into_iter().find_map(|mode| {
         solve_pattern_term_with_limits(
             lid_rank,
-            &term,
+            term,
             cap,
             mode,
             DEMAND_LEAN_SIZE_LIMIT,
@@ -808,6 +806,21 @@ pub fn find_pattern_demand_guided(lid_rank: u64, loop_work: usize) -> Option<Pat
             Generalize::Off,
         )
     })
+}
+
+/// Demand-guided exact pattern search on a closed preorder `Node` slice (`lid: 0`), mirroring
+/// [`find_pattern_demand_guided`].
+pub fn find_pattern_demand_guided_nodes(tree: &[Node], loop_work: usize) -> Option<PatternCert> {
+    find_pattern_demand_guided_term(0, &nodes_to_term(tree)?, loop_work)
+}
+
+/// Demand-guided exact pattern search for terms already diagnosed as `HeadLoop`/`NfLoop` by
+/// `demand_pos`. Uses `cap = (loop_work * 3).max(25_000)` and `max_nodes = 120_000` across
+/// exact simplification modes `[-4, -5, -3, -2, -1]` with a Lean-fast unfolded `size_limit`.
+pub fn find_pattern_demand_guided(lid_rank: u64, loop_work: usize) -> Option<PatternCert> {
+    let mut tree = Vec::new();
+    lid::decode(lid_rank, 0, &mut tree)?;
+    find_pattern_demand_guided_term(lid_rank, &nodes_to_term(&tree)?, loop_work)
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ pub fn format_synth_safe_batch(certs: &[(u64, Vec<String>, Table)]) -> Option<St
 
 // ---------- Compact term arena & exact bitmask Marcas501 checker ----------
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Nk {
     Var(u8),
     Lam(u16),
@@ -130,6 +130,7 @@ enum Nk {
 struct Arena {
     nodes: Vec<Nk>,
     free: Vec<u64>,
+    intern: FxMap<Nk, u16>,
 }
 
 impl Arena {
@@ -137,15 +138,13 @@ impl Arena {
         let mut a = Self {
             nodes: Vec::new(),
             free: Vec::new(),
+            intern: FxMap::default(),
         };
         let r = a.build(t)?;
         Some((a, r))
     }
 
     fn build(&mut self, t: &SchemeTerm) -> Option<u16> {
-        if self.nodes.len() >= MAX_TERM_NODES {
-            return None;
-        }
         let (kind, mask) = match t {
             SchemeTerm::Var(i) => {
                 let v = u8::try_from(*i).ok().filter(|&x| x < 60)?;
@@ -163,9 +162,17 @@ impl Arena {
                 )
             }
         };
+        if let Some(&id) = self.intern.get(&kind) {
+            return Some(id);
+        }
+        if self.nodes.len() >= MAX_TERM_NODES {
+            return None;
+        }
+        let id = self.nodes.len() as u16;
         self.nodes.push(kind);
         self.free.push(mask);
-        Some((self.nodes.len() - 1) as u16)
+        self.intern.insert(kind, id);
+        Some(id)
     }
 }
 
@@ -741,7 +748,7 @@ const P12_23_24: &[(u32, u32)] = &[(1, 2), (2, 3), (2, 4)];
 const P23_24_25_34: &[(u32, u32)] = &[(2, 3), (2, 4), (2, 5), (3, 4)];
 
 const TIER1: &[TierSpec] = &[
-    // Ordinary Trap.Safe (marks 4..8, budget = 1_000, max_clauses = 90_000)
+    // Ordinary Trap.Safe (marks 4..8, budget = 600, max_clauses = 90_000)
     (4, 3, P0, Style::Aux, true, false, false),
     (5, 4, P0, Style::Aux, true, true, true),
     (5, 4, P0, Style::Aux, true, false, false),
@@ -762,27 +769,32 @@ const TIER1: &[TierSpec] = &[
     (5, 3, P23, Style::Aux, true, true, true),
     (5, 3, P12_23, Style::Free, false, false, false),
     (6, 4, P23_24, Style::Aux, false, false, false),
+    (6, 4, P23_24, Style::Absorb, false, false, false),
     (6, 4, P23_24, Style::Aux, true, true, true),
     (6, 4, P23_24_34, Style::Aux, true, false, false),
     (6, 4, P12_23_24, Style::Free, false, true, false),
     (6, 5, P23_24_25_34, Style::Aux, false, false, true),
     (7, 4, P23_24, Style::Aux, false, false, false),
+    (7, 5, P23_24, Style::Absorb, true, true, true),
     (7, 4, P23_24_34, Style::Aux, true, true, true),
     (7, 5, P23_24_25_34, Style::Aux, true, true, false),
+    (7, 5, P23_24_25_34, Style::Absorb, false, false, false),
     (7, 3, P23, Style::Bottom, false, false, false),
 ];
 
 const TIER2: &[TierSpec] = &[
-    // Deep Tier 2: 2 states × 1_500 conflicts, max_clauses = 120_000, marks = 7..9
+    // Deep Tier 2: 4 states × 3_000 conflicts, max_clauses = 120_000, marks = 7..9
     (7, 6, P0, Style::Aux, true, true, true),
-    (7, 5, P0, Style::Free, true, true, false),
+    (7, 6, P0, Style::Free, true, true, false),
     (7, 4, P23_24_34, Style::Aux, true, true, false),
     (7, 4, P12_23_24, Style::Free, true, true, true),
     (8, 7, P0, Style::Aux, true, true, true),
     (8, 6, P0, Style::Aux, true, false, false),
-    (8, 5, P0, Style::Free, true, true, false),
+    (8, 7, P0, Style::Free, true, true, false),
     (8, 5, P0, Style::Absorb, false, true, false),
     (8, 5, P23_24, Style::Aux, true, true, true),
+    (8, 5, P23_24, Style::Absorb, true, true, true),
+    (8, 5, P23_24, Style::Absorb, false, false, false),
     (8, 5, P23_24_25_34, Style::Aux, false, true, false),
     (9, 8, P0, Style::Aux, false, false, true),
     (9, 6, P0, Style::Aux, false, true, false),
@@ -790,7 +802,7 @@ const TIER2: &[TierSpec] = &[
 ];
 
 const TIER3: &[TierSpec] = &[
-    // Deep Tier 3: 1 state × 4_000 conflicts, max_clauses = 120_000, marks = 9..10
+    // Deep Tier 3: 2 states × 6_000 conflicts, max_clauses = 120_000, marks = 9..10
     (9, 8, P0, Style::Aux, true, true, true),
     (9, 6, P0, Style::Free, false, true, false),
     (9, 5, P23_24_34, Style::Aux, true, true, false),
@@ -835,9 +847,14 @@ fn run_tier(
             Some(cap) if spec.0 > 6 || !spec.2.is_empty() => order.len().min(cap),
             _ => order.len(),
         };
+        let mc = if spec.2.is_empty() {
+            max_clauses
+        } else {
+            max_clauses.min(240_000)
+        };
         for &idx in &order[..lim] {
             let st = &states[idx];
-            if let Some(ex) = solve_cfg(&st.0, st.1, spec, budget, max_clauses) {
+            if let Some(ex) = solve_cfg(&st.0, st.1, spec, budget, mc) {
                 return finish_cert(lid, &st.2, ex);
             }
         }
@@ -851,7 +868,7 @@ fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option
         return None;
     }
     let bfs: Vec<usize> = (0..states.len()).collect();
-    if let Some(cert) = run_tier(lid, &states, &bfs, TIER1, 250, 60_000, Some(6)) {
+    if let Some(cert) = run_tier(lid, &states, &bfs, TIER1, 600, 90_000, Some(8)) {
         return Some(cert);
     }
     if !deep {
@@ -859,12 +876,12 @@ fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option
     }
     let mut by_size = bfs;
     by_size.sort_by_key(|&i| (states[i].0.nodes.len(), states[i].2.len(), i));
-    let t2 = &by_size[..by_size.len().min(2)];
-    if let Some(cert) = run_tier(lid, &states, t2, TIER2, 1_500, 120_000, None) {
+    let t2 = &by_size[..by_size.len().min(4)];
+    if let Some(cert) = run_tier(lid, &states, t2, TIER2, 3_000, 1_000_000, None) {
         return Some(cert);
     }
-    let t3 = &by_size[..by_size.len().min(1)];
-    run_tier(lid, &states, t3, TIER3, 4_000, 120_000, None)
+    let t3 = &by_size[..by_size.len().min(2)];
+    run_tier(lid, &states, t3, TIER3, 6_000, 220_000, None)
 }
 
 /// Fast Tier-1 synthesis (`<= 6` BFS states) on `&[Node]` (`lid: 0`).
