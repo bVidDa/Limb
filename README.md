@@ -72,6 +72,7 @@ Start with [`AGENTS.md`](AGENTS.md) (invariants, verification runbook, and guard
 | [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.0.1` |
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Exact `nuevo-lambda` (`GAMMA = 8`) bijection, Elias-gamma, and BLC spec |
 | [`docs/SEMANTICS.md`](docs/SEMANTICS.md) | Strong normal-order pure-$\beta$ reduction without $\eta$ and step accounting |
+| [`docs/BLC43.md`](docs/BLC43.md) | Typed beta reducts in the BLC census and proof references for 14 programs at 43 bits |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Acyclic 6-crate graph, excluded bridges (`limb-py`, `limb-blind`), and 37-file Lean layout |
 | [`docs/BRIDGE_CONTRACT.md`](docs/BRIDGE_CONTRACT.md) | `limb-rpc-1` NDJSON schema, `limb-py`, `limb-blind`, `limb-counter-ir-1`, and Lean CLI |
 | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Measured benchmarks, `limb-blind` speedups, and verification gate metrics |

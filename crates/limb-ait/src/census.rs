@@ -7,6 +7,8 @@
 //!   complete developments (`Scratch::find` for `L <= 43` and direct `&[Node]` prover for
 //!   `L >= 44`), `Engine::symbolic_tree`, `Engine::normalize_compact_tree`, and `RouteArena`.
 
+mod typed;
+
 pub use crate::certs::{format_blc_certs, prove_blc_divergence, BlcCert};
 use crate::certs::{format_blc_pool, format_unitary_blc};
 use crate::enum_blc::{
@@ -426,6 +428,10 @@ fn resolve_survivor(
             },
             other => make_extra_div(tree, cfg.emit_certs, |b| other.format_blc(b)),
         },
+        // Existence only. Keep all evaluators that can measure the normal form first.
+        TreeProof::Unknown if typed::typed_reduct(tree, cfg.dev_rounds).is_some() => {
+            make_normal(tree, SizeRank::Unknown, None, 0)
+        }
         TreeProof::Unknown => PhaseBOutcome::Open {
             blc: blc::format_blc(tree).unwrap_or_default(),
         },
