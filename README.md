@@ -1,4 +1,4 @@
-# Limb-TILC (`v1.0.0-rc2`)
+# Limb-TILC (`v1.0.0`)
 
 `Limb-TILC` (repository: [`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb), Python package: `limb-tilc`) is a pure-$\beta$ untyped $\lambda$-calculus engine without $\eta$-conversion. It defines the exact bijection `nuevo-lambda` ($\mathbb{N} \leftrightarrow \Lambda_{\text{closed}}$) alongside Tromp's Binary Lambda Calculus (BLC), compiles normal-order reductions into exact affine progressions $a + b q \to_\beta c + e q$, and certifies termination, divergence, and Algorithmic Information Theory (AIT) bounds in Lean 4.37.0 with zero floating-point arithmetic in core crates.
 
@@ -69,7 +69,7 @@ Start with [`AGENTS.md`](AGENTS.md) (invariants, verification runbook, and guard
 | File | Scope |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Sacred invariants, frozen wire contracts, verification runbook, and agent rules |
-| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.0.0-rc2` |
+| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.0.0` |
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Exact `nuevo-lambda` (`GAMMA = 8`) bijection, Elias-gamma, and BLC spec |
 | [`docs/SEMANTICS.md`](docs/SEMANTICS.md) | Strong normal-order pure-$\beta$ reduction without $\eta$ and step accounting |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Acyclic 6-crate graph, excluded bridges (`limb-py`, `limb-blind`), and 37-file Lean layout |

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "limb-tilc"
-version = "1.0.0rc2"
+version = "1.0.0"
 description = "Exact bijective pure-beta lambda-calculus engine, strong beta evaluators, AIT engine, and Lean 4 verifier"
 readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }

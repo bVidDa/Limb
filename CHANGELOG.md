@@ -2,7 +2,7 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
-## [1.0.0-rc2] - 2026-12-16
+## [1.0.0] - 2026-12-16
 
 ### Added
 - Dual licenses (`LICENSE-MIT`, `LICENSE-APACHE`, `Copyright (c) 2026 David Beteta`) and GitHub Actions workflow (`.github/workflows/ci.yml`) running standalone Rust/`wasm32`/Python/LOC/`Cargo.lock` checks and full Lean 4.37.0 kernel audits.
@@ -10,15 +10,13 @@ All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in 
 - Offline/GitHub dependency tooling for opt-in `crates/limb-blind`: `crates/limb-blind/.cargo/config.toml.example` and `scripts/switch_blind_deps.ps1` (`-Mode local|github`).
 
 ### Changed
-- Rewrote `README.md` (< 180 lines) with the shared three-repository ecosystem diagram (`Blind-TIPL`, `Limb-TILC`, `Pimp-PLIM`) and reproducible verification table.
-- Consolidated `docs/HANDOFF.md` into a single authoritative `AGENTS.md`; refreshed `docs/ARCHITECTURE.md`, `docs/BRIDGE_CONTRACT.md`, and `docs/BENCHMARKS.md` for `v1.0.0-rc2` / Lean 4.37.0.
-
-## [1.0.0-rc1] - 2026-12-16
-
-### Changed
 - Harmonized `limb-rpc-1` with `pimp-rpc-1`: renamed `unknown_method` -> `method_not_found`, added `project`/`repository`/`formats` fields to `version`, and added dual budget aliases (`max_steps`/`steps`, `max_nodes`/`nodes`, `max_work`/`work`) with the unified primary-`null` fallback rule.
-- Domain-renamed `tests/test_py_v05.py` -> `tests/test_py_ait_golf.py`, split RPC unit tests to `crates/limb-cli/src/cmd_rpc_tests.rs`, and derived CLI usage version from `CARGO_PKG_VERSION`.
-- Verified `crates/limb-blind` parity (`5/5`) live against `Blind-TIPL v3.0.0-rc1`.
+- Domain-renamed `tests/test_py_v05.py` -> `tests/test_py_ait_golf.py`, split RPC unit tests to `crates/limb-cli/src/cmd_rpc_tests.rs`, derived CLI usage version from `CARGO_PKG_VERSION`, and made stubborn-latency test bounds CI-safe for 2-core runners.
+- Rewrote `README.md` (`82` lines) with the shared three-repository ecosystem diagram (`Blind-TIPL`, `Limb-TILC`, `Pimp-PLIM`), consolidated `docs/HANDOFF.md` into `AGENTS.md`, and refreshed `docs/ARCHITECTURE.md`, `docs/BRIDGE_CONTRACT.md`, and `docs/BENCHMARKS.md` for `v1.0.0` / Lean 4.37.0.
+
+### Verified
+- Standalone clean clone without sibling `../Blind` builds and passes `cargo check --workspace`, `wasm32` (6 core crates), tests, and `oracle.py`; root `Cargo.lock` stays at `18` packages (`5` direct external core deps, `0` `Blind`/`serde`).
+- Full gates: `224/224` Rust tests (`219` workspace + `5` `limb-blind`), `35/35` Python tests, `clippy -D warnings` clean, `37/37` Lean 4.37.0 modules / `219/219` theorems / `0` warnings / `0` `sorry`.
 
 ## [0.9.0] - 2026-12-16
 
