@@ -72,6 +72,66 @@ pub enum DagTerm {
     App(u32, u32),
 }
 
+/// Iteratively unfold a topologically ordered [`DagTerm`] slice (0-based De Bruijn indices,
+/// root at the last element) into compressed preorder [`Node`]s (0-based De Bruijn levels),
+/// collapsing consecutive `Lam` binders into `Node::k`.
+///
+/// Returns `None` if `dag` is empty, `max_nodes == 0`, the unfolded `Node` count would exceed
+/// `max_nodes`, any child index is out of bounds or non-topological (`child >= parent`), any
+/// variable index is out of scope for `context`, or binder depth overflows `u64`.
+pub fn dag_to_nodes(dag: &[DagTerm], context: u64, max_nodes: u64) -> Option<Vec<Node>> {
+    if dag.is_empty() || max_nodes == 0 {
+        return None;
+    }
+    enum Frame {
+        Visit(usize, u64),
+        PatchRight(usize),
+    }
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut stack = vec![Frame::Visit(dag.len() - 1, context)];
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::PatchRight(app_idx) => {
+                nodes[app_idx].right = nodes.len();
+            }
+            Frame::Visit(mut cur, depth) => {
+                if (nodes.len() as u64) >= max_nodes {
+                    return None;
+                }
+                let mut k = 0u64;
+                while let DagTerm::Lam(body) = *dag.get(cur)? {
+                    let next = body as usize;
+                    if next >= cur {
+                        return None;
+                    }
+                    k = k.checked_add(1)?;
+                    cur = next;
+                }
+                let d_in = depth.checked_add(k)?;
+                match *dag.get(cur)? {
+                    DagTerm::Var(idx) => {
+                        let level = d_in.checked_sub(u64::from(idx))?.checked_sub(1)?;
+                        nodes.push(Node::var(k, level));
+                    }
+                    DagTerm::App(l, r) => {
+                        let (li, ri) = (l as usize, r as usize);
+                        if li >= cur || ri >= cur {
+                            return None;
+                        }
+                        let app_idx = nodes.len();
+                        nodes.push(Node::app(k, 0));
+                        stack.push(Frame::Visit(ri, d_in));
+                        stack.push(Frame::PatchRight(app_idx));
+                        stack.push(Frame::Visit(li, d_in));
+                    }
+                    DagTerm::Lam(_) => unreachable!(),
+                }
+            }
+        }
+    }
+    Some(nodes)
+}
+
 /// Non-negative bijective rank (`N`) with inline fast path for 64-bit values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Rank {
@@ -163,4 +223,101 @@ pub struct Limits {
     pub context: u64,
     pub steps: u64,
     pub nodes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dag_to_nodes_shared_multibinder_context_and_limits() {
+        // Multi-binder variable: \a b c. a  (k = 3, level = 0, ast_nodes = 4).
+        let multi = vec![
+            DagTerm::Var(2),
+            DagTerm::Lam(0),
+            DagTerm::Lam(1),
+            DagTerm::Lam(2),
+        ];
+        let nodes = dag_to_nodes(&multi, 0, 16).unwrap();
+        assert_eq!(nodes, vec![Node::var(3, 0)]);
+        assert_eq!(ast_nodes(&nodes), 4);
+        assert_eq!(
+            encode(&nodes, 0),
+            encode_dag(&multi, (multi.len() - 1) as u32, 0)
+        );
+
+        // Multi-binder >= GAMMA (k = 10) wrapping an application.
+        let mut deep_lam = vec![DagTerm::Var(0), DagTerm::Var(9), DagTerm::App(0, 1)];
+        let mut cur = 2u32;
+        for _ in 0..10 {
+            let next = deep_lam.len() as u32;
+            deep_lam.push(DagTerm::Lam(cur));
+            cur = next;
+        }
+        let deep_nodes = dag_to_nodes(&deep_lam, 0, 16).unwrap();
+        assert_eq!(
+            deep_nodes,
+            vec![Node::app(10, 2), Node::var(0, 9), Node::var(0, 0)]
+        );
+        assert_eq!(ast_nodes(&deep_nodes), 13);
+        assert_eq!(encode(&deep_nodes, 0), encode_dag(&deep_lam, cur, 0));
+
+        // Free variables with context > 0: under context=3 and 2 lambdas (d_in=5),
+        // Var(0)->4 (innermost lam), Var(1)->3, Var(2)->2 (innermost free), Var(4)->0 (outermost free).
+        let open = vec![
+            DagTerm::Var(0),
+            DagTerm::Var(4),
+            DagTerm::App(0, 1),
+            DagTerm::Lam(2),
+            DagTerm::Lam(3),
+        ];
+        let open_nodes = dag_to_nodes(&open, 3, 16).unwrap();
+        assert_eq!(
+            open_nodes,
+            vec![Node::app(2, 2), Node::var(0, 4), Node::var(0, 0)]
+        );
+        assert_eq!(
+            encode(&open_nodes, 3),
+            encode_dag(&open, (open.len() - 1) as u32, 3)
+        );
+        // Same DAG under context=2 has Var(4) out of scope (d_in=4, 4 - 4 - 1 underflows).
+        assert_eq!(dag_to_nodes(&open, 2, 16), None);
+
+        // Shared DAG: depth-6 doubling spine -> 2^7 - 1 = 127 compressed nodes.
+        let mut shared = vec![DagTerm::Var(0)];
+        let mut id = 0u32;
+        for _ in 0..6 {
+            let lam = shared.len() as u32;
+            shared.push(DagTerm::Lam(id));
+            let app_id = shared.len() as u32;
+            shared.push(DagTerm::App(lam, lam));
+            id = app_id;
+        }
+        let unfolded = dag_to_nodes(&shared, 1, 127).unwrap();
+        assert_eq!(unfolded.len(), 127);
+        assert_eq!(encode(&unfolded, 1), encode_dag(&shared, id, 1));
+        // Exact max_nodes cutoff: 126 fails, 127 succeeds.
+        assert_eq!(dag_to_nodes(&shared, 1, 126), None);
+        assert_eq!(dag_to_nodes(&shared, 1, 0), None);
+
+        // Exponentially shared DAG (2^31 - 1 nodes) aborts cleanly at max_nodes.
+        let mut huge = vec![DagTerm::Var(0)];
+        let mut hid = 0u32;
+        for _ in 0..30 {
+            let next = huge.len() as u32;
+            huge.push(DagTerm::App(hid, hid));
+            hid = next;
+        }
+        assert_eq!(dag_to_nodes(&huge, 1, 1_024), None);
+
+        // Malformed / non-topological / cyclic DAGs return None without looping.
+        assert_eq!(dag_to_nodes(&[], 0, 16), None);
+        assert_eq!(dag_to_nodes(&[DagTerm::Lam(0)], 0, 16), None);
+        assert_eq!(
+            dag_to_nodes(&[DagTerm::Lam(1), DagTerm::Var(0)], 0, 16),
+            None
+        );
+        assert_eq!(dag_to_nodes(&[DagTerm::App(0, 0)], 1, 16), None);
+        assert_eq!(dag_to_nodes(&[DagTerm::Var(0)], 0, 16), None);
+    }
 }

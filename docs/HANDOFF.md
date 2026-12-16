@@ -1,7 +1,7 @@
-# `limb v0.8.0` — Freeze & Layer-3 Handoff Manual
+# `limb v0.9.0` — Freeze & Layer-3 Handoff Manual
 
-> **Audience:** Future AI agents and engineers building Layer-3 bridges between `Blind` and `limb`.
-> **Status:** **RELEASED (`limb v0.8.0`)** — pure-β semantics, `nuevo-lambda` codec, 6-crate `wasm32` core, 37-module / 219-theorem Lean 4.36.0 trust kernel (incl. 4-module `OmegaVerify`, `Theory/SelfIter.lean`, `Theory/IndexedMarks.lean`, `Theory/Towers2.lean`, `Theory/IndSchemes.lean`, `Theory/CounterMarks.lean`), and external wire contracts are locked.
+> **Audience:** Future AI agents and engineers building Layer-3 bridges between `Blind`, `Plim`, and `limb`.
+> **Status:** **RELEASED (`limb v0.9.0`)** — pure-β semantics, `nuevo-lambda` codec (`dag_to_nodes`), 6-crate `wasm32` core + opt-in standalone `crates/limb-blind` bridge (`up to 172×` speedup with bit-for-bit pure-β parity), warm `TreeProver`, `GolfResult::link_steps`, 37-module / 219-theorem Lean 4.37.0 trust kernel, and external wire contracts are locked. See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) before attempting `Ω_λ < 129/1024` or root-workspace `blind-*` dependencies.
 
 ---
 
@@ -9,11 +9,11 @@
 
 1. **Pure β-calculus without η:** Every evaluator (`Machine`, `Need`, `Dag`, `Grammar`, `SelfIter`, `NeutralWrap`, `EagerSmartDemand`), divergence prover, `.lam` parser, and `limb golf` strategy enforces strict β-equivalence (`(\x. f x) !=_\beta f`). Never add η-reductions or η-aware compression rules.
 2. **Exact `nuevo-lambda` bijection (`GAMMA = 8`):** `limb-codec` implements the exact `N <-> closed Λ` bijection specified in `docs/FORMAT.md` (switching from unary to Elias-gamma lambda-run coding at `GAMMA = 8`) with arbitrary-precision `BigUint` ranks and `context >= 0`. Independent oracle: `python/limb/oracle.py`.
-3. **Strictly acyclic 6-crate `wasm32` core:**
+3. **Strictly acyclic 6-crate `wasm32` core (+ excluded standalone bridges):**
    ```text
    limb-codec -> limb-arith -> limb-eval -> limb-prove -> { limb-index, limb-ait } -> limb-cli
    ```
-   All 6 core crates MUST remain OS/FS/network-free under `wasm32-unknown-unknown` (Rayon/FS gated behind `#[cfg(not(target_arch = "wasm32"))]`) and communicate strictly via public APIs.
+   All 6 core crates MUST remain OS/FS/network-free under `wasm32-unknown-unknown` (Rayon/FS gated behind `#[cfg(not(target_arch = "wasm32"))]`) and communicate strictly via public APIs. Root `Cargo.lock` retains its exact 5 direct external dependencies (`num-bigint`, `num-integer`, `num-traits`, `rayon`, `smallvec`); optional bridges (`crates/limb-py`, `crates/limb-blind`) MUST stay excluded in root `Cargo.toml`.
 4. **Immutable curated table indices (`0..461`):** `crates/limb-prove/src/curated_tables.txt` is append-frozen and reorder-forbidden so historical `Verify.lean` `C` certificates stay permanently valid. Hit-ranked Tier-3 tables live separately in `extended_tables.txt` (`2,000` tables).
 5. **Certificate-backed soundness:** `limb-prove` (`prove_tree`, `Queue`, `close`) MUST NEVER report `Divergent` without an independently Lean-verifiable certificate. `Status::Cycle` from heuristic evaluation is never promoted to proven divergence.
 6. **Zero-sorry / standard-axioms Lean kernel:** All **37** `.lean` files (`14` root kernel + `23` `lean/Theory/*`) must compile with **0 warnings**, zero forbidden keywords (`sorry`, `axiom`, `unsafe`, `implemented_by`, `ofReduceBool`, `trustCompiler`, `native_decide`, `partial`), and all **219** audited theorems (`106` root + `113` Theory) may depend ONLY on `[propext, Classical.choice, Quot.sound]`.
@@ -26,9 +26,10 @@
 | Contract / Artifact | Scope | Frozen Specification |
 |---|---|---|
 | **`NL-classes-1`** (+ `NL-rigid-1`, `OMIT` OpenForest) | Binary mmap β-equivalence class index | Fixed little-endian binary tables built/audited by `limb classes` (`crates/limb-index/src/classes/`) and read zero-copy in Python stdlib (`python/limb/classes.py`). |
-| **`limb_verify.exe` (14 modes)** | Native Lean 4.36.0 streaming auditor (`lean/Audit.lean`) | `certs`, `links` (incl. `--destinations <distinct>`), `routes`, `blc`, `schemes`, `memory`, `patterns`, `rates`, `intersections`, `unitaries`, `indschemes`, `countermarks`, `indexedmarks`, `towers2`. |
+| **`limb_verify.exe` (14 modes)** | Native Lean 4.37.0 streaming auditor (`lean/Audit.lean`) | `certs`, `links` (incl. `--destinations <distinct>`), `routes`, `blc`, `schemes`, `memory`, `patterns`, `rates`, `intersections`, `unitaries`, `indschemes`, `countermarks`, `indexedmarks`, `towers2`. |
 | **`BlcVerify.lean` (14 cert tags + `T`)** | Arbitrary-size BLC certificate stream (zero `u64` LID cap) | Table header `T <rows>` plus 14 term tags: `BN` (normal), `B` (table/periodic), `BH` (head route), `BR` (recurrence route), `BP` (DAG pattern), `BA` (affine rate), `BS` (parametric scheme), `BU` (unitary), `BNR` (nested rate), `BI` (intersection mark), `BInd` (inductive scheme), `BC` (counter mark), `BIx` (indexed mark), `BT2` (Towers2 `M`/`F`/`C`). Distinct BLC bitstrings enforced per stream. |
-| **`limb-rpc-1` / `docs/BRIDGE_CONTRACT.md`** | Layer-3 NDJSON stdio RPC (`Blind` <-> `limb`) | Versioned request/response envelope (`protocol: "limb-rpc-1"`) exposing evaluation, `prove-tree`, pure-β `golf`, and AIT queries over stdin/stdout without FFI coupling. |
+| **`limb-rpc-1` / `docs/BRIDGE_CONTRACT.md`** | Layer-3 NDJSON stdio RPC (`Blind` <-> `limb`) | Versioned request/response envelope (`protocol: "limb-rpc-1"`) exposing evaluation, `prove-tree` (via warm `TreeProver`), pure-β `golf` (incl. `"rank"` alias for `"lid"`), and AIT queries over stdin/stdout without FFI coupling. |
+| **`limb-blind` (`crates/limb-blind`, opt-in)** | Standalone pure-β `Blind` acceleration bridge | Excluded crate (`[workspace]`) recognizing compiled `Blind` PIDs & `peid-to-lid` terms via `BlindSession`, with strict 2-binder Church guards, `BitBudget`/node caps, `wasm32` clean, and transparent `limb-eval` fallback. |
 | **`limb-counter-ir-1`** | Structured counter/symbolic IR | Canonical versioned IR interchange (`protocol: "limb-counter-ir-1"`) for exporting/importing counter-machine and symbolic reduction structures between `limb` and Layer-3 planners. |
 
 ---
@@ -42,10 +43,11 @@
 $env:RUSTC_WRAPPER = ''
 
 # 1. Full fast quality gate: Python oracle + 35 unit/differential/fuzz tests, cargo fmt,
-#    clippy -D warnings, 6-crate wasm32 check, 205 Rust release tests, <1000 physical LOC cap
+#    clippy -D warnings, 6-crate (+ conditional limb-blind) wasm32 check, 218 workspace +
+#    5 limb-blind release tests, <1000 physical LOC cap
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fast_check.ps1
 
-# 2. Rebuild native Lean 4.36.0 verifier (target\lean\limb_verify.exe) + 23-module Theory suite
+# 2. Rebuild native Lean 4.37.0 verifier (target\lean\limb_verify.exe) + 23-module Theory suite
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_lean.ps1 -Theory
 
 # 3. Full 100% Lean audit: 37/37 static scan + zero-warning compile + 219/219 theorem #print axioms
@@ -73,7 +75,7 @@ python -m unittest tests\test_fuzz_differential.py -v
 
 ---
 
-## 4. Known Open Frontiers (`limb v0.8.0`)
+## 4. Known Open Frontiers (`limb v0.9.0`)
 
 | Frontier Benchmark | Closed / Status | Remaining Open | Key Certified Metric |
 |---|---|---:|---|

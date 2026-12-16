@@ -35,6 +35,52 @@ const NORMAL_CERT_MAX_STEPS: u64 = 4_096;
 const NORMAL_CERT_MAX_NODES: usize = 16_384;
 const DEEP_DEMAND_WORK: usize = 400_000;
 
+/// Number of Stage-3 arena lookups before [`TreeProver`] resets its warm curated `RouteArena`.
+pub const ARENA_RESET_CALLS: u64 = 2_048;
+
+/// Persistent warm 8-stage prover amortizing `Engine`, `Scratch`, curated `RouteArena`, and
+/// `Plan::catalog_default(3, 32)` across repeated [`TreeProver::prove`] calls.
+pub struct TreeProver {
+    engine: Engine,
+    scratch: Scratch,
+    curated_arena: RouteArena,
+    curated_plan: Plan<'static>,
+    arena_calls: u64,
+}
+
+impl Default for TreeProver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TreeProver {
+    /// Create a warm prover with prebuilt `Plan::catalog_default(3, 32)` and reusable buffers.
+    pub fn new() -> Self {
+        Self {
+            engine: Engine::default(),
+            scratch: Scratch::default(),
+            curated_arena: RouteArena::default(),
+            curated_plan: Plan::catalog_default(3, 32),
+            arena_calls: 0,
+        }
+    }
+
+    /// Run the 8-stage normalization and divergence proving cascade on `input` (`context = 0`),
+    /// matching [`prove_tree`] 1:1 while reusing warm internal state.
+    pub fn prove(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof {
+        prove_tree_inner(
+            &mut self.engine,
+            &mut self.scratch,
+            &mut self.curated_arena,
+            Some(&self.curated_plan),
+            Some(&mut self.arena_calls),
+            input,
+            opts,
+        )
+    }
+}
+
 /// Configuration for [`prove_tree`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeProveOpts {
@@ -426,7 +472,28 @@ pub fn wide_table_search(
 /// Never reports [`TreeProof::Divergent`] without an independently Lean-verifiable [`TreeCert`].
 pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
     let mut engine = Engine::default();
+    let mut scratch = Scratch::default();
+    let mut curated_arena = RouteArena::default();
+    prove_tree_inner(
+        &mut engine,
+        &mut scratch,
+        &mut curated_arena,
+        None,
+        None,
+        tree,
+        opts,
+    )
+}
 
+fn prove_tree_inner(
+    engine: &mut Engine,
+    scratch: &mut Scratch,
+    curated_arena: &mut RouteArena,
+    warm_plan: Option<&Plan<'static>>,
+    arena_calls: Option<&mut u64>,
+    tree: &[Node],
+    opts: &TreeProveOpts,
+) -> TreeProof {
     // Stage 0: Fast strong normal-order evaluation.
     // Soundness rule: NEVER convert `Status::Cycle` into `Divergent` without a Lean `TreeCert`.
     let limits = Limits {
@@ -450,9 +517,15 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
     }
 
     // Stage 1: Curated 461 safe tables + 64-round periodic complete developments + wide search.
-    let mut scratch = Scratch::default();
-    let curated_plan = Plan::catalog_default(opts.dev_rounds, 32);
-    if let Some(tp) = scratch.find_nodes(tree, &curated_plan, false) {
+    let custom_plan;
+    let curated_plan = match warm_plan {
+        Some(plan) if opts.dev_rounds == 3 => plan,
+        _ => {
+            custom_plan = Plan::catalog_default(opts.dev_rounds, 32);
+            &custom_plan
+        }
+    };
+    if let Some(tp) = scratch.find_nodes(tree, curated_plan, false) {
         return table_div(TableCatalog::Curated, tp.rounds, tp.kind);
     }
     if let Some(cert) =
@@ -471,7 +544,13 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
     }
 
     // Stage 3: Curated RouteArena (`HeadLinear`, `LightLinear`, `BestFirst`).
-    let mut curated_arena = RouteArena::default();
+    if let Some(calls) = arena_calls {
+        *calls += 1;
+        if *calls > ARENA_RESET_CALLS {
+            *curated_arena = RouteArena::default();
+            *calls = 0;
+        }
+    }
     if let Some(root) = curated_arena.load_nodes(tree) {
         let chain = [
             (RouteMode::HeadLinear, 256, 2048),
@@ -711,5 +790,67 @@ mod tests {
             prove_tree(&tree, &TreeProveOpts::default()),
             TreeProof::Divergent { .. }
         ));
+    }
+
+    #[test]
+    fn tree_prover_matches_prove_tree_across_all_verdicts() {
+        let mut prover = TreeProver::default();
+        let default_opts = TreeProveOpts::default();
+
+        // 1. Normal: (\x. x) (\y. y) -> \y. y
+        let normal_tree = limb_codec::parse_lam("(\\x. x) (\\y. y)").unwrap();
+        let expected_norm = prove_tree(&normal_tree, &default_opts);
+        assert!(matches!(expected_norm, TreeProof::Normal { .. }));
+        assert_eq!(prover.prove(&normal_tree, &default_opts), expected_norm);
+
+        // 2. Symbolic: (3 3) 2 = 2^27 exceeds Stage-0 node cap, proved by Stage-2 symbolic_tree.
+        let sym_tree =
+            limb_codec::parse_lam("(\\t. t t (\\f x. f (f x))) (\\f x. f (f (f x)))").unwrap();
+        let expected_sym = prove_tree(&sym_tree, &default_opts);
+        assert!(matches!(expected_sym, TreeProof::NormalSymbolic { .. }));
+        assert_eq!(prover.prove(&sym_tree, &default_opts), expected_sym);
+
+        // 3. Divergent (Stage-1 table: Omega LID 441; Stage-5 unitary: LID 31_818_537).
+        let mut omega = Vec::new();
+        lid::decode(441, 0, &mut omega).unwrap();
+        let expected_omega = prove_tree(&omega, &default_opts);
+        assert!(matches!(expected_omega, TreeProof::Divergent { .. }));
+        assert_eq!(prover.prove(&omega, &default_opts), expected_omega);
+
+        // Custom dev_rounds != 3 must also match prove_tree 1:1.
+        let custom_opts = TreeProveOpts {
+            dev_rounds: 2,
+            ..default_opts
+        };
+        assert_eq!(
+            prover.prove(&omega, &custom_opts),
+            prove_tree(&omega, &custom_opts)
+        );
+
+        let mut unitary = Vec::new();
+        lid::decode(31_818_537, 0, &mut unitary).unwrap();
+        let expected_unitary = prove_tree(&unitary, &default_opts);
+        assert!(matches!(expected_unitary, TreeProof::Divergent { .. }));
+        assert_eq!(prover.prove(&unitary, &default_opts), expected_unitary);
+
+        // 4. Unknown: tight budget on a 3-step normalizer with grammar disabled.
+        let tight_tree = limb_codec::parse_lam("(\\x. x) ((\\y. y) ((\\z. z) (\\w. w)))").unwrap();
+        let tight_opts = TreeProveOpts {
+            max_steps: 1,
+            max_nodes: 16,
+            dev_rounds: 0,
+            grammar_work: 0,
+            grammar_bits: 64,
+            deep: false,
+        };
+        let expected_unk = prove_tree(&tight_tree, &tight_opts);
+        assert_eq!(expected_unk, TreeProof::Unknown);
+        assert_eq!(prover.prove(&tight_tree, &tight_opts), expected_unk);
+
+        // Repeat in reverse order on the same warm TreeProver to verify state reuse parity.
+        assert_eq!(prover.prove(&unitary, &default_opts), expected_unitary);
+        assert_eq!(prover.prove(&omega, &default_opts), expected_omega);
+        assert_eq!(prover.prove(&sym_tree, &default_opts), expected_sym);
+        assert_eq!(prover.prove(&normal_tree, &default_opts), expected_norm);
     }
 }

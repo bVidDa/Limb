@@ -11,24 +11,17 @@ use limb_ait::{
     CensusReport, OmegaCert, SolomonoffReport, MAX_BLC_BITS,
 };
 use limb_codec::boxchar::{self, Charset, DiagramStyle};
-use limb_codec::{blc, edges, lambda, lid, prelude, Limits, Node, Status, FORMAT_ID};
+use limb_codec::{blc, lambda, lid, prelude, Limits, Node, Status, FORMAT_ID};
 use limb_eval::grammar::Budget;
 use limb_eval::Engine;
 use limb_index::golf::{golf_tree, GolfConfig, GolfResult, Metric};
-use limb_prove::cert::unitary_path;
-use limb_prove::fast::{Plan, Scratch};
-use limb_prove::routes::{RouteArena, RouteMode, RouteOutcome};
-use limb_prove::tables;
-use limb_prove::tree::{prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts};
+use limb_prove::tree::{TreeCert, TreeProof, TreeProveOpts, TreeProver};
 use num_bigint::BigUint;
 use std::io::{self, BufRead, Write};
 
 /// Wire protocol identifier emitted in every `limb rpc` response envelope.
 pub const PROTOCOL_ID: &str = "limb-rpc-1";
 const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
-const NORMAL_CERT_MAX_STEPS: u64 = 4_096;
-const NORMAL_CERT_MAX_NODES: usize = 16_384;
-const ARENA_RESET_CALLS: u64 = 2_048;
 
 pub fn status_str(status: Status) -> &'static str {
     match status {
@@ -39,15 +32,11 @@ pub fn status_str(status: Status) -> &'static str {
     }
 }
 
-/// Persistent warm session amortizing `Engine`, `Scratch`, `RouteArena`, and `Plan` setup across
-/// NDJSON requests for sub-0.1ms calls.
+/// Persistent warm session amortizing `Engine` and [`TreeProver`] state across NDJSON requests.
 pub struct RpcSession {
     engine: Engine,
-    scratch: Scratch,
-    curated_arena: RouteArena,
-    curated_plan: Plan<'static>,
+    prover: TreeProver,
     tree_buf: Vec<Node>,
-    arena_calls: u64,
 }
 
 impl Default for RpcSession {
@@ -60,11 +49,8 @@ impl RpcSession {
     pub fn new() -> Self {
         Self {
             engine: Engine::default(),
-            scratch: Scratch::default(),
-            curated_arena: RouteArena::default(),
-            curated_plan: Plan::catalog_default(3, 32),
+            prover: TreeProver::new(),
             tree_buf: Vec::with_capacity(256),
-            arena_calls: 0,
         }
     }
 
@@ -207,86 +193,9 @@ impl RpcSession {
             ..TreeProveOpts::default()
         };
         let input_blc = blc::format_blc(&tree).unwrap_or_default();
-        let proof = self.prove_tree_warm(&tree, &opts);
+        let proof = self.prover.prove(&tree, &opts);
         write_tree_proof_json(&input_blc, &proof, out);
         Ok(())
-    }
-
-    /// Warm fast-path prover reusing `RpcSession` state before falling back to full `prove_tree`.
-    ///
-    /// CRITICAL SOUNDNESS RULE: NEVER map `Status::Cycle` to `TreeProof::Divergent` without an
-    /// independently Lean-verifiable `TreeCert`!
-    fn prove_tree_warm(&mut self, tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
-        let limits = Limits {
-            context: 0,
-            steps: opts.max_steps,
-            nodes: opts.max_nodes,
-        };
-        // Stage 0 warm: strong normal-order evaluation. Only Status::Normal returns early.
-        if let Some((Status::Normal, steps)) =
-            self.engine.normalize_tree(tree, limits, &mut self.tree_buf)
-        {
-            let nf_tree = self.tree_buf.clone();
-            let node_cap = usize::try_from(opts.max_nodes)
-                .unwrap_or(NORMAL_CERT_MAX_NODES)
-                .min(NORMAL_CERT_MAX_NODES);
-            let cert = (steps <= NORMAL_CERT_MAX_STEPS)
-                .then(|| build_normal_cert_fast(tree, steps as usize, node_cap))
-                .flatten();
-            return TreeProof::Normal {
-                steps,
-                nf_tree,
-                cert,
-            };
-        }
-
-        // Stage 1 warm: curated 461 safe tables + periodic developments via warm Scratch & Plan.
-        if opts.dev_rounds == 3 {
-            if let Some(tp) = self.scratch.find_nodes(tree, &self.curated_plan, false) {
-                return TreeProof::Divergent {
-                    cert: TreeCert::TableOrPeriodic {
-                        catalog: TableCatalog::Curated,
-                        rounds: tp.rounds,
-                        kind: tp.kind,
-                        paths: Vec::new(),
-                    },
-                };
-            }
-        }
-
-        // Stage 3 warm: curated RouteArena (periodically reset to bound daemon memory).
-        if !opts.deep {
-            self.arena_calls += 1;
-            if self.arena_calls > ARENA_RESET_CALLS {
-                self.curated_arena = RouteArena::default();
-                self.arena_calls = 0;
-            }
-            if let Some(root) = self.curated_arena.load_nodes(tree) {
-                let chain = [
-                    (RouteMode::HeadLinear, 256, 2048),
-                    (RouteMode::LightLinear, 256, 2048),
-                    (RouteMode::BestFirst, 96, 1024),
-                ];
-                if let Some(outcome) =
-                    self.curated_arena
-                        .find_chain(0, root, &chain, tables::catalog())
-                {
-                    let cert = match outcome {
-                        RouteOutcome::Route(r) => TreeCert::Route(r),
-                        RouteOutcome::Table(d) => TreeCert::TableOrPeriodic {
-                            catalog: TableCatalog::Curated,
-                            rounds: d.rounds,
-                            kind: d.kind,
-                            paths: d.paths,
-                        },
-                    };
-                    return TreeProof::Divergent { cert };
-                }
-            }
-        }
-
-        // Full 8-stage fallback (symbolic, compact, rates, patterns, extended tables, schemes).
-        prove_tree(tree, opts)
     }
 
     fn rpc_golf(
@@ -297,12 +206,12 @@ impl RpcSession {
         let tree = self.decode_input_tree(params, 0)?;
         let metric = match opt_str(params, "metric", "blc")? {
             "blc" => Metric::Blc,
-            "lid" => Metric::Lid,
+            "lid" | "rank" => Metric::Lid,
             "nodes" => Metric::Nodes,
             other => {
                 return Err((
                     "invalid_params",
-                    format!("unknown metric '{other}'; expected blc|lid|nodes"),
+                    format!("unknown metric '{other}'; expected blc|lid|rank|nodes"),
                 ))
             }
         };
@@ -413,30 +322,6 @@ impl RpcSession {
         }
         Ok(())
     }
-}
-
-fn build_normal_cert_fast(tree: &[Node], max_steps: usize, max_nodes: usize) -> Option<TreeCert> {
-    let mut cur = tree.to_vec();
-    let mut out = Vec::new();
-    let mut paths = Vec::new();
-    for _ in 0..max_steps {
-        let Some(pos) = edges::first_redex(&cur) else {
-            return Some(TreeCert::Normal {
-                nf_blc: blc::format_blc(&cur),
-                paths,
-            });
-        };
-        if cur.len() > max_nodes {
-            return None;
-        }
-        paths.push(unitary_path(&cur, pos)?);
-        edges::contract(&cur, 0, pos, &mut out)?;
-        std::mem::swap(&mut cur, &mut out);
-    }
-    (edges::first_redex(&cur).is_none() && cur.len() <= max_nodes).then(|| TreeCert::Normal {
-        nf_blc: blc::format_blc(&cur),
-        paths,
-    })
 }
 
 fn ok_envelope(id: Option<&JsonValue>, result_json: &str) -> String {
@@ -980,5 +865,78 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(r_ait.get("ok").unwrap().as_bool(), Some(true));
+    }
+
+    #[test]
+    fn rpc_golf_accepts_rank_alias_and_dag_to_nodes_roundtrips() {
+        let mut s = RpcSession::new();
+        let r_lid = json::parse(&s.handle_line(
+            r#"{"id":1,"method":"golf","params":{"lam":"(\\x. x) (\\y. y)","metric":"lid"}}"#,
+        ))
+        .unwrap();
+        let r_rank = json::parse(&s.handle_line(
+            r#"{"id":2,"method":"golf","params":{"lam":"(\\x. x) (\\y. y)","metric":"rank"}}"#,
+        ))
+        .unwrap();
+        assert_eq!(r_rank.get("ok").unwrap().as_bool(), Some(true));
+        let res_lid = r_lid.get("result").unwrap();
+        let res_rank = r_rank.get("result").unwrap();
+        assert_eq!(res_rank.get("metric").unwrap().as_str(), Some("lid"));
+        assert_eq!(
+            res_rank.get("best_lid").unwrap().as_str(),
+            res_lid.get("best_lid").unwrap().as_str()
+        );
+        assert_eq!(
+            res_rank.get("best_blc").unwrap().as_str(),
+            res_lid.get("best_blc").unwrap().as_str()
+        );
+
+        // Roundtrip parity: normalize_dag_tree -> limb_codec::dag_to_nodes == normalize_tree.
+        let mut engine = Engine::default();
+        let closed =
+            lambda::parse_lam_with_prelude("mul (succ (succ zero)) (succ (succ (succ zero)))")
+                .unwrap();
+        let form = engine.normalize_dag_tree(&closed, 0, 50_000).unwrap();
+        let unfolded = limb_codec::dag_to_nodes(&form.terms, 0, 10_000).unwrap();
+        let mut nf_tree = Vec::new();
+        let (status, steps) = engine
+            .normalize_tree(
+                &closed,
+                Limits {
+                    context: 0,
+                    steps: 4_096,
+                    nodes: 10_000,
+                },
+                &mut nf_tree,
+            )
+            .unwrap();
+        assert_eq!((status, steps), (Status::Normal, form.steps));
+        assert_eq!(unfolded, nf_tree);
+        assert_eq!(lambda::ast_nodes(&unfolded), lambda::ast_nodes(&nf_tree));
+
+        // Open term (context = 2) roundtrip via normalize_dag_tree + dag_to_nodes.
+        let open = vec![
+            Node::app(0, 2),
+            Node::var(1, 2),
+            Node::app(1, 4),
+            Node::var(0, 0),
+            Node::var(0, 2),
+        ];
+        let open_form = engine.normalize_dag_tree(&open, 2, 10_000).unwrap();
+        let open_unfolded = limb_codec::dag_to_nodes(&open_form.terms, 2, 1_000).unwrap();
+        let mut open_nf = Vec::new();
+        let (ostatus, osteps) = engine
+            .normalize_tree(
+                &open,
+                Limits {
+                    context: 2,
+                    steps: 1_024,
+                    nodes: 1_000,
+                },
+                &mut open_nf,
+            )
+            .unwrap();
+        assert_eq!((ostatus, osteps), (Status::Normal, open_form.steps));
+        assert_eq!(open_unfolded, open_nf);
     }
 }

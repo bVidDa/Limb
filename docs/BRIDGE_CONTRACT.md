@@ -1,10 +1,12 @@
-# `limb` Bridge & SDK Contract (`v0.5.0` / `limb-rpc-1`)
+# `limb` Bridge & SDK Contract (`v0.9.0` / `limb-rpc-1`)
 
 Versioned interoperability contract governing all Layer-3 surfaces of `limb`:
-- **Python native extension**: `limb._native` (`crates/limb-py` `v0.5.0`, 68 exported symbols)
+- **Python native extension**: `limb._native` (`crates/limb-py` `v0.9.0`, 68 exported symbols)
 - **Persistent NDJSON server**: `limb rpc` (protocol `limb-rpc-1` over `stdin`/`stdout`)
 - **One-shot CLI JSON & prelude flags**: `--json` and `--prelude` on `eval`, `codec`, `golf`, `prove`, `ait`
 - **Pure-β functional prelude**: `limb_codec::prelude` (`PRELUDE_LAM`, `MAX_PRELUDE_NODES = 1_000_000`)
+- **Frozen Rust Layer-3 APIs (`v0.9.0`)**: `limb_codec::dag_to_nodes`, `limb_prove::tree::TreeProver`, `limb_index::golf::GolfResult::link_steps`
+- **Opt-in standalone `Blind` acceleration bridge (`v0.9.0`)**: `crates/limb-blind` (excluded standalone crate; see [`docs/DEAD_ENDS.md`](DEAD_ENDS.md))
 
 ---
 
@@ -13,7 +15,7 @@ Versioned interoperability contract governing all Layer-3 surfaces of `limb`:
 1. **Pure β-reduction only (zero η-conversions):** Every evaluator, compressor (`limb golf`), prelude binding, and encoder preserves exact β-equivalence without η.
    - `decode_church` strictly rejects η-contracted `I = \x. x`; Church `1` is exclusively `\f x. f x`.
    - `pow = \b e f x. e b f x` and `mul = \m n f x. m (n f) x` are η-expanded in `PRELUDE_LAM` so `pow b zero` and `mul m zero` normalize to exact 2-binder Church numerals under pure β.
-2. **Certified divergence only:** Neither `limb prove`, `prove_tree_*`, nor `limb rpc` (`prove`) ever converts evaluator `Status::Cycle` into `"divergent"`. A `"divergent"` verdict is emitted **if and only if** an independently Lean 4.36.0-verifiable `TreeCert` is produced.
+2. **Certified divergence only:** Neither `limb prove`, `prove_tree_*`, `TreeProver::prove`, nor `limb rpc` (`prove`) ever converts evaluator `Status::Cycle` into `"divergent"`. A `"divergent"` verdict is emitted **if and only if** an independently Lean 4.37.0-verifiable `TreeCert` is produced.
 3. **Zero `u64` ceiling on BLC / `.lam` paths:** Arbitrary-size closed terms (`> 43`-bit, `> 60`-bit, `> 200`-bit BLC) operate directly on preorder `&[Node]` slices without LID rank conversion.
 
 ---
@@ -61,9 +63,9 @@ All encoders in `limb_codec::prelude` enforce `MAX_PRELUDE_NODES = 1_000_000` an
 
 ---
 
-## 4. Python Native Extension (`limb-py v0.5.0`, 68 Symbols)
+## 4. Python Native Extension (`limb-py v0.9.0`, 68 Symbols)
 
-Build with `python scripts/build_py.py`. `limb.__version__ == limb.native.__version__ == "0.5.0"`. If `_native` is absent, `import limb` degrades gracefully with `limb.native is None`.
+Build with `python scripts/build_py.py`. `limb.__version__ == limb.native.__version__ == "0.9.0"`. If `_native` is absent, `import limb` degrades gracefully with `limb.native is None`.
 
 - **GIL release:** Every compute-heavy native call runs inside `py.allow_threads(...)`.
 - **Strict extractors:** `PyRank`, `StrictU64`, and `StrictBigUint` reject `bool` (`TypeError`), negative ints (`ValueError`), and out-of-range `u64` (`OverflowError`).
@@ -103,7 +105,7 @@ Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params
    - Result: `{"pong": true}`
 2. **`version`**
    - Params: `{}`
-   - Result: `{"sdk_version": "0.6.0", "crate_version": "0.8.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
+   - Result: `{"sdk_version": "0.9.0", "crate_version": "0.9.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
 3. **`eval`**
    - Params: exactly one of `lam` (str), `blc` (str), `lid` (int|str); optional `prelude` (bool, `false`), `mode` (`"auto"|"dag"|"compact"|"symbolic"`, `"auto"`), `steps` (`4096`), `nodes` (`100000`), `work` (`320000`), `context` (`0`), `decode` (`"church"|"bool"|"bin_nat"`).
    - Result (`auto`): `{"mode":"auto","status":"normal"|"steps"|"nodes"|"cycle","steps":u64,"blc"?:str,"lam"?:str,"lid"?:str,"decoded"?:str|bool|null}`.
@@ -118,7 +120,7 @@ Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params
      - `normal_compact`: `method`, `rules`, `nodes` (str), `binders` (str), `height` (str), `steps` (str|null), `work`
      - `divergent`: `cert_kind`, `cert` (self-contained `BlcVerify.lean` payload)
 5. **`golf`**
-   - Params: exactly one of `lam`, `blc`, `lid`; optional `prelude` (`false`), `metric` (`"blc"|"lid"|"nodes"`), `enable_au` (`false`), `synth_stop` (`8192`).
+   - Params: exactly one of `lam`, `blc`, `lid`; optional `prelude` (`false`), `metric` (`"blc"|"lid"|"rank"|"nodes"`, where `"rank"` is an alias for `"lid"`), `enable_au` (`false`), `synth_stop` (`8192`).
    - Result: `{"metric", "strategy", "input_lid", "best_lid", "metric_before", "metric_after", "saved", "blc_before", "blc_after", "nodes_before", "nodes_after", "best_blc", "best_lam", "link"}`.
 6. **`codec`**
    - Params: one of `lam`, `blc`, `lid`, `church` (int|str), `bool` (bool), `bin_nat` (int|str); optional `prelude` (`false`), `context` (`0`), `diagram` (`false`), `style` (`"standard"|"alt"`), `charset` (`"unicode"|"ascii"`).
@@ -149,12 +151,12 @@ limb ait   solomonoff 18 --top 10 --json
 
 ---
 
-## 7. Lean 4.36.0 Certificate Verification Commands
+## 7. Lean 4.37.0 Certificate Verification Commands
 
-Every certificate emitted by `limb prove`, `limb golf`, `limb-py`, or `limb rpc` is independently checkable by the native Lean 4.36.0 verifier compiled via `scripts\verify_lean.ps1` (`target\lean\limb_verify.exe`):
+Every certificate emitted by `limb prove`, `limb golf`, `limb-py`, or `limb rpc` is independently checkable by the native Lean 4.37.0 verifier compiled via `scripts\verify_lean.ps1` (`target\lean\limb_verify.exe`):
 
 ```powershell
-# Build target\lean\limb_verify.exe (17 linked modules, 0 warnings)
+# Build target\lean\limb_verify.exe (21 linked modules, 0 warnings)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_lean.ps1
 
 # Arbitrary BLC / .lam certificates (BN, T+B, BH, BR, BP, BA, BS) from prove_tree / limb prove --blc
@@ -176,3 +178,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_lean.ps1
 .\target\lean\limb_verify.exe intersections inter.txt <expected>    # synth_safe (inter)
 .\target\lean\limb_verify.exe schemes       schemes.txt <expected>  # parametric schemes
 ```
+
+---
+
+## 8. Frozen Rust Layer-3 APIs & Opt-In `limb-blind` Bridge (`v0.9.0`)
+
+### Core Workspace APIs (`Plim` / Layer-3 Consumers)
+- `limb_codec::dag_to_nodes(dag: &[DagTerm], context: u64, max_nodes: u64) -> Option<Vec<Node>>` — iterative, stack-safe, `wasm32`-clean unfolding from topologically ordered `DagTerm` slices to compressed preorder `Node` tapes with `max_nodes` cap.
+- `limb_prove::tree::TreeProver` (`new()`, `Default`, `prove(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof`, `ARENA_RESET_CALLS = 2_048`) — amortized warm 8-stage prover with 1:1 parity against `prove_tree`; also backs `RpcSession` in `limb-cli`.
+- `limb_index::golf::GolfResult::link_steps(&self) -> u64` — exact β-step count across both sides of the 4-field `Links.lean` certificate (`<src> <dst> <lhs_steps> <rhs_steps>`).
+
+### Standalone Opt-In Bridge (`crates/limb-blind`)
+Excluded from the root workspace (`exclude = ["crates/limb-py", "crates/limb-blind"]`) so standalone `Limb` builds without sibling `../Blind` and preserves root `Cargo.lock`'s exact 5 direct external dependencies (`num-bigint`, `num-integer`, `num-traits`, `rayon`, `smallvec`).
+- **Exports:** `BlindSession`, `EvalOutcome`, `CompiledPid`, `recognize_compiled_pid`, `try_eval_compiled_pid`, `BitBudget`, `PoolConfig`.
+- **Soundness:** strict 2-binder pure-β Church numeral validation (rejects `I = \x. x`, open terms, non-numerals), projection-aware output materialization under `limits.nodes` and `BitBudget`, and transparent fallback to `limb_eval::Engine::normalize_tree` with `accelerated: false`. Zero floats, `wasm32-unknown-unknown` clean.

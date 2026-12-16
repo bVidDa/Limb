@@ -253,7 +253,7 @@ theorem checkMark_sound (h : checkMark rows t σ m = true)
     rw [checkMark] at h
     exact .ref (env _ _ (eq_of_beq h))
   | app F A il ir =>
-    rw [checkMark, memo_eq, memo_eq, List.any_eq_true] at h
+    simp only [checkMark, memo_eq, List.any_eq_true] at h
     obtain ⟨⟨f, a, b⟩, mem, ok⟩ := h
     obtain ⟨left, ha⟩ := Bool.and_eq_true_iff.mp ok
     obtain ⟨eq, hf⟩ := Bool.and_eq_true_iff.mp left

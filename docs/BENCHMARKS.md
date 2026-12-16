@@ -1,6 +1,6 @@
-# Benchmarks & Performance Targets (`v0.8.0`)
+# Benchmarks & Performance Targets (`v0.9.0`)
 
-All numbers in this document are measured locally on the project workstation (AMD Ryzen 7 9800X3D, 8C/16T, 61.6 GB RAM, Windows 11, Rust `--release` with `lto = "thin"`, `codegen-units = 1`, Lean 4.36.0).
+All numbers in this document are measured locally on the project workstation (AMD Ryzen 7 9800X3D, 8C/16T, 61.6 GB RAM, Windows 11, Rust `--release` with `lto = "thin"`, `codegen-units = 1`, Lean 4.37.0).
 
 ## 1. Reference Baselines (`NuevoLambda`, `a9lim/blam`, `tromp/AIT`)
 
@@ -11,7 +11,7 @@ All numbers in this document are measured locally on the project workstation (AM
 | `tromp/AIT` `nf.exe` (`tests` 1,197 cases) | 1,163 / 1,197 (34 η-diffs) | 74.08 ms | Reduces with η |
 | `NuevoLambda` rev6 1B census (`[0, 1B)` open count) | `37,722` open (`37,456` in `[500M, 1B)`) | `26.31 s` sweep + `368.50 s` planner (`[500M, 1B)`) | Before Lean verification & route search |
 
-## 2. Measured `limb v0.8.0` Results (`0`-Open `BLC 4..=41` & `4..=42`, `BBλ(41)`/`BBλ(42)`, `Ω_λ > 515/4096` [12-Bit Lower], `2` Open in `200M`, `197` Open in `1B`)
+## 2. Measured `limb v0.9.0` Results (`0`-Open `BLC 4..=41` & `4..=42`, `BBλ(41)`/`BBλ(42)`, `Ω_λ > 515/4096` [12-Bit Lower], `2` Open in `200M`, `197` Open in `1B`, `limb-blind` Bridge)
 
 | Workload / Mode | Exact Pass / Coverage | Measured Time | Notes / vs Previous |
 |---|---:|---:|---|
@@ -24,10 +24,25 @@ All numbers in this document are measured locally on the project workstation (AM
 | **`limb golf`** + `limb_verify.exe links` (pure β, 0 η-moves) | `13 → 0` (`16 → 4` bits), `11022 → 6273`, 171b repeated subterm → **71b** (`-100` bits) | **`< 10 ms`** | Verified live by `Links.lean` + 60-family η-free fuzzer |
 | `strong-reduction-tests` (`tests`, 1,197 cases) — `auto` (direct tree) | **1,197 / 1,197** exact β | **14.95 ms** median (**14.51 ms** min) | **9.3× faster than `blam`**, **5.0× faster than `tromp/AIT`**; `tests_eal`: **0.16 ms** med |
 | `batch::counts(0, 10_000_000, 256, 4096)` (Parallel) | `[9885792, 97943, 28, 16237]` | **0.102 s** | **98.37 M LID/s** |
-| **100 % Lean 4.36.0 Full Audit (`scripts/audit_all_lean.ps1`)** | **37 / 37** `.lean` files (`14` root + `23` `Theory/*`), **219 / 219** theorems (`106` root + `113` theory) | **40.76 s** | `0` warnings, `0` forbidden tokens, strictly `[propext, Classical.choice, Quot.sound]` |
+| **100 % Lean 4.37.0 Full Audit (`scripts/audit_all_lean.ps1`)** | **37 / 37** `.lean` files (`14` root + `23` `Theory/*`), **219 / 219** theorems (`106` root + `113` theory) | **34.82 s** | `0` warnings, `0` forbidden tokens, strictly `[propext, Classical.choice, Quot.sound]` |
 
-### Automated Verification Gates (`fast_check.ps1` + `audit_all_lean.ps1`)
+## 3. Standalone `crates/limb-blind` (`v0.9.0`) Acceleration (`examples/bench_blind.rs`)
 
-- **Rust release test suite:** **`205 / 205` passed** (including `omega_v08_verify`, `norm_gfp_v08`, `towers2_lean`, `tag_i_sat_lean`, `frontier_lean` asserting **`0` open in `[0, 100M)`** with live Lean audit, `indexed_marks_lean`, `ind_counter_unit`, `fuzz_invariants`, `fuzz_workspace`, `counter_ir`, `tree_blc_lean`, `speed_parity`, `verify_fast_lean`, `closure_lean`, `schemes_memory_lean`, `lean_roundtrip`, `ait_verify`, `golf_links_lean`, `lambda_boxchar`).
-- **Python test suites:** **`35 / 35` passed** in `0.624 s` (`test_differential`, `test_py_api`, `test_py_v05` covering **68** native symbols, `test_fuzz_differential` across 334 random terms vs `oracle.py`, `test_expr`, `test_classes`, `test_synth_tables`).
-- **Portability & Hygiene:** All **6 pure core crates** compile cleanly on `wasm32-unknown-unknown` with `0` warnings; `clippy -D warnings` clean across workspace + `limb-py`; every `.rs`, `.py`, `.lean`, `.ps1` file strictly **`< 1,000` physical lines** (verified by `ReadAllLines().Length`).
+Pure-β bit-for-bit parity verified against `limb_eval::Engine::normalize_tree` on every benchmark workload (`cargo run --release --manifest-path crates/limb-blind/Cargo.toml --example bench_blind`):
+
+| Workload | Exact Result | Pure-β `limb-eval` | `limb-eval` β-Steps | `BlindSession` (`limb-blind`) | Speedup |
+|---|---:|---:|---:|---:|---:|
+| `$fib(T=20)` | `6765` | `1.24 ms` | `65,776` | `0.19 ms` | **`6.41×`** |
+| `$fib(T=24)` | `46368` | `7.54 ms` | `450,270` | `0.26 ms` | **`28.46×`** |
+| `$fib(T=28)` | `317811` | `46.66 ms` | `3,085,514` | `1.52 ms` | **`30.55×`** |
+| `$fib(T=30)` | `832040` | `100.74 ms` | `8,077,764` | `3.73 ms` | **`26.99×`** |
+| `$counter(T=500)` | `500` | `32.53 ms` | `4,501,513` | `0.18 ms` | **`172.43×`** |
+| `$mul(50, 50)` | `2500` | `0.21 ms` | `5,365` | `0.05 ms` | **`4.05×`** |
+| `peid: add(mul(50,50), 123)` | `2623` | `0.11 ms` | `5,380` | `0.04 ms` | **`2.56×`** |
+
+### Automated Verification Gates (`fast_check.ps1` + `audit_all_lean.ps1` + Cross-Repo `Plim`)
+
+- **Rust release test suite:** **`218 / 218` workspace tests** (`+ 1` ignored exhaustive 41b bench) + **`5 / 5` `limb-blind` parity tests** = **`223 / 223` passed** (including `review_regressions`, `size_rank`, `omega_v08_verify`, `norm_gfp_v08`, `towers2_lean`, `tag_i_sat_lean`, `frontier_lean` asserting **`0` open in `[0, 100M)`** with live Lean audit, `indexed_marks_lean`, `ind_counter_unit`, `fuzz_invariants`, `fuzz_workspace`, `counter_ir`, `tree_blc_lean`, `speed_parity`, `verify_fast_lean`, `closure_lean`, `schemes_memory_lean`, `lean_roundtrip`, `ait_verify`, `golf_links_lean`, `lambda_boxchar`, and `limb-blind::parity`).
+- **Python test suites:** **`35 / 35` passed** in `0.633 s` (`test_differential`, `test_py_api`, `test_py_v05` covering **68** native symbols at `v0.9.0`, `test_fuzz_differential` across 334 random terms vs `oracle.py`, `test_expr`, `test_classes`, `test_synth_tables`).
+- **Cross-repo compatibility (`Plim v0.3.0`):** **`116 / 116` tests passed** against `Limb v0.9.0` with zero modifications.
+- **Portability & Hygiene:** All **6 pure core crates** + standalone **`limb-blind`** compile cleanly on `wasm32-unknown-unknown` with `0` warnings; `clippy -D warnings` clean across workspace + `limb-py` + `limb-blind`; root `Cargo.lock` retains its exact 5 direct external core dependencies (`num-bigint`, `num-integer`, `num-traits`, `rayon`, `smallvec`, zero `blind-*`/`serde`); every `.rs`, `.py`, `.lean`, `.ps1` file strictly **`< 1,000` physical lines**. See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) for documented structural walls (`Ω_λ` `129/1024` and root-workspace optional `blind-*`).

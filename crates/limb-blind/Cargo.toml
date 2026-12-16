@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "limb-blind"
+version = "0.9.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+limb-codec = { path = "../limb-codec" }
+limb-eval = { path = "../limb-eval" }
+num-bigint = "0.4"
+num-traits = "0.2"
+blind-bigint = { path = "../../../Blind/crates/blind-bigint" }
+blind-codec = { path = "../../../Blind/crates/blind-codec" }
+blind-ir = { path = "../../../Blind/crates/blind-ir" }
+blind-core = { path = "../../../Blind/crates/blind-core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

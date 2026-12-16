@@ -84,6 +84,24 @@ pub struct GolfResult {
     pub link: Option<String>,
 }
 
+impl GolfResult {
+    /// Exact total count of β-reduction steps across both branches of `self.link`
+    /// (`<src> <dst> <lhs_steps> <rhs_steps>`, where `-` or empty contributes 0 steps and
+    /// comma-separated paths count non-empty segments).
+    pub fn link_steps(&self) -> u64 {
+        let Some(cert) = self.link.as_deref() else {
+            return 0;
+        };
+        let mut parts = cert.split_whitespace();
+        let _ = (parts.next(), parts.next());
+        let count_side = |side: Option<&str>| match side {
+            None | Some("-") | Some("") => 0,
+            Some(s) => s.split(',').filter(|seg| !seg.is_empty()).count() as u64,
+        };
+        count_side(parts.next()) + count_side(parts.next())
+    }
+}
+
 fn score(tree: &[Node], rank: &Rank, metric: Metric) -> BigUint {
     match metric {
         Metric::Blc => BigUint::from(blc_bit_len(tree)),
@@ -768,4 +786,50 @@ pub fn golf_rank(rank: &Rank, config: &GolfConfig) -> Option<GolfResult> {
     let mut tree = Vec::new();
     rank.decode(0, &mut tree)?;
     golf_tree(&tree, config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_result(link: Option<&str>) -> GolfResult {
+        GolfResult {
+            input_rank: Rank::Small(0),
+            best_rank: Rank::Small(0),
+            best_tree: vec![Node::var(1, 0)],
+            metric: Metric::Blc,
+            metric_before: BigUint::from(4u8),
+            metric_after: BigUint::from(4u8),
+            blc_before: 4,
+            blc_after: 4,
+            nodes_before: 2,
+            nodes_after: 2,
+            strategy: "identity",
+            link: link.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn link_steps_counts_both_sides_of_links_lean_format() {
+        assert_eq!(dummy_result(None).link_steps(), 0);
+        assert_eq!(dummy_result(Some("10 0 - -")).link_steps(), 0);
+        assert_eq!(dummy_result(Some("10 0 r -")).link_steps(), 1);
+        assert_eq!(dummy_result(Some("10 0 - r")).link_steps(), 1);
+        assert_eq!(dummy_result(Some("10 0 r,0,10 1,r")).link_steps(), 5);
+        assert_eq!(
+            dummy_result(Some("123456789012345678901234567890 42 01,r 0")).link_steps(),
+            3
+        );
+        assert_eq!(dummy_result(Some("")).link_steps(), 0);
+
+        let id = limb_codec::parse_lam("\\x. x").unwrap();
+        let id_res = golf_tree(&id, &GolfConfig::default()).unwrap();
+        assert!(id_res.link.is_none());
+        assert_eq!(id_res.link_steps(), 0);
+
+        let redex = limb_codec::parse_lam("(\\x. x) (\\y. y)").unwrap();
+        let redex_res = golf_tree(&redex, &GolfConfig::default()).unwrap();
+        assert!(redex_res.link.is_some());
+        assert_eq!(redex_res.link_steps(), 1);
+    }
 }
