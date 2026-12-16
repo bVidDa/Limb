@@ -1,4 +1,4 @@
-# Limb-TILC (`v1.0.0`)
+# Limb-TILC (`v1.0.1`)
 
 `Limb-TILC` (repository: [`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb), Python package: `limb-tilc`) is a pure-$\beta$ untyped $\lambda$-calculus engine without $\eta$-conversion. It defines the exact bijection `nuevo-lambda` ($\mathbb{N} \leftrightarrow \Lambda_{\text{closed}}$) alongside Tromp's Binary Lambda Calculus (BLC), compiles normal-order reductions into exact affine progressions $a + b q \to_\beta c + e q$, and certifies termination, divergence, and Algorithmic Information Theory (AIT) bounds in Lean 4.37.0 with zero floating-point arithmetic in core crates.
 
@@ -16,14 +16,14 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Pimp-PLIM  (v0.5.0) — Unified .xd language & dual-engine compiler      │
+│  Pimp-PLIM  (v0.5.1) — Unified .xd language & dual-engine compiler      │
 │  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp-rpc-1          │
 │  Pure-β functions + loops fused into Blind PIDs & Limb LIDs · Lean 4    │
 └───────────────────┬─────────────────────────────────┬───────────────────┘
                     │ depends on                      │ depends on
                     ▼                                 ▼
 ┌────────────────────────────────────┐  ┌─────────────────────────────────┐
-│  Blind-TIPL  (v3.0.0)              │  │  Limb-TILC  (v1.0.0)            │
+│  Blind-TIPL  (v3.0.1)              │  │  Limb-TILC  (v1.0.1)            │
 │  github.com/bVidDa/Blind           │  │  github.com/bVidDa/Limb         │
 │  Bijective counter machines (PID)  │  │  Bijective pure-β λ-calc (LID)  │
 │  PhaseAtlas · La Gran Tabla · ITS  │  │  BLC 4..=42 · Ω_λ · BB_λ · Golf │
@@ -69,7 +69,7 @@ Start with [`AGENTS.md`](AGENTS.md) (invariants, verification runbook, and guard
 | File | Scope |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Sacred invariants, frozen wire contracts, verification runbook, and agent rules |
-| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.0.0` |
+| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.0.1` |
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Exact `nuevo-lambda` (`GAMMA = 8`) bijection, Elias-gamma, and BLC spec |
 | [`docs/SEMANTICS.md`](docs/SEMANTICS.md) | Strong normal-order pure-$\beta$ reduction without $\eta$ and step accounting |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Acyclic 6-crate graph, excluded bridges (`limb-py`, `limb-blind`), and 37-file Lean layout |

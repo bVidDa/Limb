@@ -929,7 +929,7 @@ def audit (stream : IO.FS.Stream) (limit := 1000000) (expected := 0) : IO Unit :
   if expected > 0 then
     unless count + normals == expected do
       throw (IO.userError s!"Unexpected count {count} + {normals} != {expected}")
-  IO.println s!"Lean 4.36.0 verified: {count} non-normalizing + {normals} normalizing LIDs in [0, {limit})"
+  IO.println s!"Lean 4.37.0 verified: {count} non-normalizing + {normals} normalizing LIDs in [0, {limit})"
 
 end Limb.Verify
 

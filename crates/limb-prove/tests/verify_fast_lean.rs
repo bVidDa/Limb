@@ -1,4 +1,4 @@
-//! Live Lean 4.36.0 native verifier (`target/lean/limb_verify.exe`) integration tests
+//! Live Lean 4.37.0 native verifier (`target/lean/limb_verify.exe`) integration tests
 //! covering the 3 formerly hanging table-231 depth-25 LIDs, golden regular & `with_paths`
 //! certificates, negative rejection, and the frozen Wave 1 fast-prover APIs.
 
@@ -145,7 +145,7 @@ fn table231_depth25_and_golden_certs_verify_fast_in_lean() {
         "limb_verify rejected valid batch:\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
-        stdout.contains("Lean 4.36.0 verified:"),
+        stdout.contains("Lean 4.37.0 verified:"),
         "unexpected stdout: {stdout}"
     );
     assert!(

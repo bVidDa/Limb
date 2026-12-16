@@ -112,10 +112,17 @@ fn run_lean_module_audit(
 }
 
 fn load_open_sample_200() -> (Vec<u64>, bool) {
-    let path = Path::new(
-        r"C:\Users\bvidd\Documents\Claude\Source\UltimoLamb\target\censo_1b\open_final.txt",
-    );
-    if let Ok(text) = fs::read_to_string(path) {
+    let candidate = std::env::var_os("LIMB_SHARED_TARGET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("target")
+        })
+        .join("censo_1b")
+        .join("open_final.txt");
+    if let Ok(text) = fs::read_to_string(&candidate) {
         let all: Vec<u64> = text
             .lines()
             .filter_map(|l| l.trim().parse::<u64>().ok())

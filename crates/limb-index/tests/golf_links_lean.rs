@@ -55,7 +55,7 @@ fn verify_links_lean(certs: &[String]) -> String {
         "Lean verifier rejected link(s):\n{payload}\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
-        stdout.contains("Lean 4.36.0 verified:"),
+        stdout.contains("Lean 4.37.0 verified:"),
         "unexpected Lean verifier output: {stdout}"
     );
     stdout

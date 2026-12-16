@@ -699,9 +699,9 @@ def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
     unless count == expected do
       throw (IO.userError s!"Unexpected BLC cert count {count} != {expected}")
   if normals == 0 then
-    IO.println s!"Lean 4.36.0 verified: {count} non-normalizing BLC terms"
+    IO.println s!"Lean 4.37.0 verified: {count} non-normalizing BLC terms"
   else
-    IO.println s!"Lean 4.36.0 verified: {count} BLC certificates ({normals} normal, {count - normals} divergent)"
+    IO.println s!"Lean 4.37.0 verified: {count} BLC certificates ({normals} normal, {count - normals} divergent)"
 
 end Limb.BlcVerify
 

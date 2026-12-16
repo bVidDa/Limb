@@ -2,6 +2,13 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.0.1] - 2026-12-16
+
+### Fixed
+- Made `scripts/audit_all_lean.ps1` cross-platform for Linux (`ubuntu-latest` CI) and Windows (`lean` vs `lean.exe`, `[System.IO.Path]::PathSeparator`, `Join-Path`, normalized `/` module discovery).
+- Removed remaining hardcoded local developer paths (`UltimoLamb`) from `crates/limb-prove/tests/{closure_lean,counter_marks_synth_lean,frontier_lean,tag_i_sat_lean}.rs`, falling back to optional `LIMB_SHARED_TARGET` / `LIMB_VERIFY_EXE` environment variables.
+- Updated runtime verification banners and assertions in `lean/{Verify,BlcVerify,Links,Routes,Trap}.lean`, `scripts/verify_lean_parallel.ps1`, and Lean roundtrip tests from `Lean 4.36.0` to `Lean 4.37.0`.
+
 ## [1.0.0] - 2026-12-16
 
 ### Added

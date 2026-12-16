@@ -1,6 +1,6 @@
 /-!
 Formal non-termination kernel for full untyped beta-reduction via safe marking tables.
-Zero Mathlib dependencies; compiles directly with Lean 4.36.0 (`lean lean/Trap.lean`).
+Zero Mathlib dependencies; compiles directly with Lean 4.37.0 (`lean lean/Trap.lean`).
 De Bruijn indices are 0-based from the nearest enclosing lambda.
 -/
 namespace Limb.Trap

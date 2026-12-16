@@ -12,9 +12,11 @@ Full 100% Lean 4 audit across all 37 modules (14 root kernel + 23 Theory) and al
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
-$LeanBin = Join-Path (& lean --print-prefix) "bin"
-$lean = Join-Path $LeanBin "lean.exe"
-$OutDir = Join-Path $Root "target\lean"
+$IsWin = ($env:OS -eq "Windows_NT") -or ($PSVersionTable.Platform -eq "Win32NT")
+$LeanExeName = if ($IsWin) { "lean.exe" } else { "lean" }
+$LeanBin = Join-Path (& lean --print-prefix).Trim() "bin"
+$lean = Join-Path $LeanBin $LeanExeName
+$OutDir = Join-Path (Join-Path $Root "target") "lean"
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "Theory") | Out-Null
 
 $RootBaseModules = @("Trap", "Confluence", "OmegaCore", "OmegaNormVerify", "OmegaDivVerify", "OmegaVerify", "Verify", "Omega", "Links", "Recurrence", "Height", "Routes")
@@ -26,7 +28,7 @@ $TheoryModules = @(
 )
 $RootTailModules = @("BlcVerify", "Audit")
 
-$AllModules = @($RootBaseModules) + @($TheoryModules | ForEach-Object { "Theory\$_" }) + @($RootTailModules)
+$AllModules = @($RootBaseModules) + @($TheoryModules | ForEach-Object { "Theory/$_" }) + @($RootTailModules)
 
 $RootTheorems = @(
     # Trap (3)
@@ -216,27 +218,32 @@ $prevPath = $env:PATH
 $prevLeanPath = $env:LEAN_PATH
 Push-Location $Root
 try {
-    $env:PATH = "$LeanBin;$env:PATH"
+    $pathSep = [System.IO.Path]::PathSeparator
+    $env:PATH = "$LeanBin$pathSep$env:PATH"
     $env:LEAN_PATH = $OutDir
 
-    $discovered = @(Get-ChildItem -Path (Join-Path $Root "lean") -Recurse -Filter *.lean |
-        ForEach-Object { $_.FullName.Substring((Join-Path $Root "lean").Length + 1) -replace '\.lean$', '' })
+    $leanDir = Join-Path $Root "lean"
+    $discovered = @(Get-ChildItem -Path $leanDir -Recurse -Filter *.lean |
+        ForEach-Object {
+            ($_.FullName.Substring($leanDir.Length + 1) -replace '\.lean$', '') -replace '\\', '/'
+        })
     if ($discovered.Count -ne $AllModules.Count) {
         throw "Lean file count drift: disk has $($discovered.Count) files, audit expects $($AllModules.Count)"
     }
     foreach ($d in $discovered) {
-        if ($AllModules -notcontains $d) { throw "Unaudited Lean module on disk: lean\$d.lean" }
+        if ($AllModules -notcontains $d) { throw "Unaudited Lean module on disk: lean/$d.lean" }
     }
 
     Write-Host "==> 1. Static forbidden-construct scan ($($AllModules.Count) Lean files)" -ForegroundColor Cyan
     foreach ($mod in $AllModules) {
-        $src = Join-Path $Root "lean\$mod.lean"
+        $modRel = $mod -replace '/', [System.IO.Path]::DirectorySeparatorChar
+        $src = Join-Path $leanDir "$modRel.lean"
         $stripped = Strip-LeanComments ([System.IO.File]::ReadAllText($src))
         $lines = $stripped -split "`r?`n"
         for ($ln = 0; $ln -lt $lines.Length; $ln++) {
             $m = $ForbiddenRe.Match($lines[$ln])
             if ($m.Success) {
-                throw "Forbidden construct '$($m.Value)' in lean\$mod.lean:$($ln + 1): $($lines[$ln].Trim())"
+                throw "Forbidden construct '$($m.Value)' in lean/$mod.lean:$($ln + 1): $($lines[$ln].Trim())"
             }
         }
     }
@@ -245,27 +252,28 @@ try {
     Write-Host "==> 2. Strict zero-warning compilation ($($AllModules.Count) modules)" -ForegroundColor Cyan
     $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
     foreach ($mod in $AllModules) {
-        $src = Join-Path $Root "lean\$mod.lean"
-        $olean = Join-Path $OutDir "$mod.olean"
+        $modRel = $mod -replace '/', [System.IO.Path]::DirectorySeparatorChar
+        $src = Join-Path $leanDir "$modRel.lean"
+        $olean = Join-Path $OutDir "$modRel.olean"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $out = & $lean -R lean -o $olean $src 2>&1
         $code = $LASTEXITCODE
         $sw.Stop()
         if ($code -ne 0) {
-            throw "Lean compilation failed on lean\$mod.lean:`n$($out -join "`n")"
+            throw "Lean compilation failed on lean/$mod.lean:`n$($out -join "`n")"
         }
         $nonEmpty = @($out | Where-Object { $_.ToString().Trim().Length -gt 0 })
         if ($nonEmpty.Count -gt 0) {
-            throw "Warnings/output on lean\$mod.lean:`n$($nonEmpty -join "`n")"
+            throw "Warnings/output on lean/$mod.lean:`n$($nonEmpty -join "`n")"
         }
-        Write-Host ("  [ok] {0,-22} ({1,4} ms)" -f ($mod -replace '\\', '.'), $sw.ElapsedMilliseconds)
+        Write-Host ("  [ok] {0,-22} ({1,4} ms)" -f ($mod -replace '/', '.'), $sw.ElapsedMilliseconds)
     }
     $totalSw.Stop()
 
     Write-Host "==> 3. Single-session kernel axiom audit ($($AuditTheorems.Count) theorems)" -ForegroundColor Cyan
     $stdinLines = New-Object System.Collections.Generic.List[string]
     foreach ($mod in $AllModules) {
-        $stdinLines.Add("import " + ($mod -replace '\\', '.'))
+        $stdinLines.Add("import " + ($mod -replace '/', '.'))
     }
     foreach ($thm in $AuditTheorems) {
         $stdinLines.Add("#print axioms $thm")

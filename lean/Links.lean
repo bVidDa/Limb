@@ -193,9 +193,9 @@ def audit (stream : IO.FS.Stream) (expected limit : Nat) (distinct : Option Nat)
     throw (IO.userError s!"Expected {expected} entries, read {count}")
   if let some n := distinct then
     if n != seen.size then throw (IO.userError s!"Expected {n} distinct destinations, found {seen.size}")
-    IO.println s!"Lean 4.36.0 verified: {count} arrivals to {n} distinct rigid destinations"
+    IO.println s!"Lean 4.37.0 verified: {count} arrivals to {n} distinct rigid destinations"
   else
-    IO.println s!"Lean 4.36.0 verified: {count} links in [0, {limit})"
+    IO.println s!"Lean 4.37.0 verified: {count} links in [0, {limit})"
 
 def linksMain (args : List String) : IO Unit := do
   let file :: total :: limit :: opts := args

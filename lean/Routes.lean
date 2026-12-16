@@ -160,7 +160,7 @@ def audit (stream : IO.FS.Stream) (limit : Nat) (expected : Option Nat := none) 
   if let some exp := expected then
     unless total == exp do
       throw (IO.userError s!"Unexpected count {total} != {exp}")
-  IO.println s!"Lean 4.36.0 verified: {total} divergent LIDs in [0, {limit}) ({heads} head, {total - heads} recurrence)"
+  IO.println s!"Lean 4.37.0 verified: {total} divergent LIDs in [0, {limit}) ({heads} head, {total - heads} recurrence)"
 
 def routesMain (args : List String) : IO Unit := do
   match args with

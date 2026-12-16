@@ -21,18 +21,29 @@ use std::process::Command;
 use std::time::Instant;
 
 fn find_limb_verify() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "limb_verify.exe"
+    } else {
+        "limb_verify"
+    };
+    if let Some(p) = std::env::var_os("LIMB_VERIFY_EXE") {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()?
         .parent()?
         .to_path_buf();
-    let local = root.join("target").join("lean").join("limb_verify.exe");
+    let local = root.join("target").join("lean").join(exe_name);
     if local.exists() {
         return Some(local);
     }
-    let shared = PathBuf::from(
-        r"C:\Users\bvidd\Documents\Claude\Source\UltimoLamb\target\lean\limb_verify.exe",
-    );
-    shared.exists().then_some(shared)
+    std::env::var_os("LIMB_SHARED_TARGET").and_then(|dir| {
+        let shared = PathBuf::from(dir).join("lean").join(exe_name);
+        shared.exists().then_some(shared)
+    })
 }
 
 fn verify_in_lean(mode: &str, payload: &str, count: usize, tag: &str) {

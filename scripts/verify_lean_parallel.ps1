@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Parallel sharded Lean 4.36.0 certificate verifier for limb census outputs.
+Parallel sharded Lean 4.37.0 certificate verifier for limb census outputs.
 
 .DESCRIPTION
 Streams certs (`T`/`C`/`N`), confluence links, and divergence routes (`H`/`R`) via an

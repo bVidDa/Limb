@@ -121,10 +121,18 @@ fn run_lean_module(
 }
 
 fn load_frontier_100m() -> Vec<u64> {
-    let path = Path::new(
-        r"C:\Users\bvidd\Documents\Claude\Source\UltimoLamb\target\censo_1b\close_v040\remaining_open.txt",
-    );
-    if let Ok(text) = fs::read_to_string(path) {
+    let candidate = std::env::var_os("LIMB_SHARED_TARGET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("target")
+        })
+        .join("censo_1b")
+        .join("close_v040")
+        .join("remaining_open.txt");
+    if let Ok(text) = fs::read_to_string(&candidate) {
         let mut lids: Vec<u64> = text
             .lines()
             .filter_map(|l| l.trim().parse::<u64>().ok())
@@ -332,10 +340,17 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
         }
     }
     let mut links: Vec<String> = Vec::new();
-    let known = fs::read(
-        r"C:\Users\bvidd\Documents\Claude\Source\UltimoLamb\target\censo_1b\known_final.bin",
-    )
-    .ok();
+    let known_path = std::env::var_os("LIMB_SHARED_TARGET")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("target")
+        })
+        .join("censo_1b")
+        .join("known_final.bin");
+    let known = fs::read(&known_path).ok();
     let mut closed_map: HashMap<Vec<Node>, (u64, String)> = HashMap::new();
     for &m in &closed_now {
         for (red, st) in bfs_reducts(m, 2) {

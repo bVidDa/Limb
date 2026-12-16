@@ -1,9 +1,9 @@
-//! End-to-end Rust -> Lean 4.36.0 certificate roundtrip verification.
+//! End-to-end Rust -> Lean 4.37.0 certificate roundtrip verification.
 //!
 //! Generates real certificates across `[0, 100_000)` and landmark LIDs using `Queue`,
 //! `Groups`, `rigid_destination`, `prove_normal`, and `search_route`, then streams them
 //! over stdin (`"-"`) to `lean/Audit.lean` (`certs`, default, `links`, `links --destinations`,
-//! and `routes`) when Lean 4.36.0 and compiled `.olean` artifacts are available.
+//! and `routes`) when Lean 4.37.0 and compiled `.olean` artifacts are available.
 
 use limb_codec::Rank;
 use limb_prove::cert::{
@@ -125,12 +125,12 @@ fn lean_roundtrip_verify_links_and_routes() {
     let cert_text = batch.format_lean().expect("format Verify.lean batch");
     let expected_total = batch.total().to_string();
     if let Some(out) = run_lean_audit(&["certs", "-", "100000", &expected_total], &cert_text) {
-        assert!(out.contains("Lean 4.36.0 verified:"));
+        assert!(out.contains("Lean 4.37.0 verified:"));
     }
     // Also verify default (backward-compatible) invocation without "certs" subcommand.
     let small_batch_text = "N 0 0\nN 21185 0 r\n";
     if let Some(out) = run_lean_audit(&["-", "100000", "2"], small_batch_text) {
-        assert!(out.contains("Lean 4.36.0 verified: 0 non-normalizing + 2 normalizing"));
+        assert!(out.contains("Lean 4.37.0 verified: 0 non-normalizing + 2 normalizing"));
     }
 
     // 4. Links.lean roundtrip (queue 1-step links + Groups meets).
@@ -150,7 +150,7 @@ fn lean_roundtrip_verify_links_and_routes() {
     }
     let link_total = link_count.to_string();
     if let Some(out) = run_lean_audit(&["links", "-", &link_total, "100000"], &links_text) {
-        assert!(out.contains("Lean 4.36.0 verified:"));
+        assert!(out.contains("Lean 4.37.0 verified:"));
     }
 
     // 5. Links.lean --destinations roundtrip (rigid Ω destinations).
@@ -244,6 +244,6 @@ fn lean_roundtrip_verify_links_and_routes() {
     );
     let routes_total = route_certs.len().to_string();
     if let Some(out) = run_lean_audit(&["routes", "-", "500000000", &routes_total], &routes_text) {
-        assert!(out.contains("Lean 4.36.0 verified:"));
+        assert!(out.contains("Lean 4.37.0 verified:"));
     }
 }
