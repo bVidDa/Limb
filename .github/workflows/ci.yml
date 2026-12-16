@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  rust-python-wasm:
+    name: Rust, Python & wasm32 (Standalone)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check formatting
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/limb-py/Cargo.toml -- --check
+
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: wasm32-unknown-unknown portability (6 core crates)
+        run: cargo check -p limb-codec -p limb-arith -p limb-eval -p limb-prove -p limb-index -p limb-ait --lib --target wasm32-unknown-unknown
+
+      - name: Verify standalone Cargo.lock (zero Blind/serde deps)
+        run: |
+          python3 - <<'PY'
+          import re, pathlib, sys
+          names = re.findall(r'^name = "(.+)"$', pathlib.Path("Cargo.lock").read_text(), re.M)
+          bad = [n for n in names if any(k in n for k in ("blind", "serde", "syn", "rustc-hash"))]
+          print(f"Cargo.lock packages: {len(names)}, forbidden: {bad}")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Verify < 1000 physical LOC cap
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          bad = []
+          for root in ("crates", "python", "tests", "lean", "scripts"):
+              p = pathlib.Path(root)
+              if not p.exists():
+                  continue
+              for f in p.rglob("*"):
+                  if f.suffix not in (".rs", ".py", ".lean", ".ps1"):
+                      continue
+                  if any(part in ("target", ".lake", "__pycache__") for part in f.parts):
+                      continue
+                  n = len(f.read_text(encoding="utf-8", errors="replace").splitlines())
+                  if n >= 1000:
+                      bad.append(f"{f}: {n} lines")
+          if bad:
+              print("Oversized files:\n" + "\n".join(bad))
+              sys.exit(1)
+          print("LOC cap check passed.")
+          PY
+
+      - name: Rust unit & integration tests (release, standalone)
+        run: cargo test --release --workspace
+
+      - name: Python oracle & test suite
+        env:
+          PYTHONPATH: python
+        run: |
+          python3 python/limb/oracle.py
+          python3 -m unittest discover -s tests -v
+
+  lean-audit:
+    name: Lean 4.37.0 Full Kernel Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan & pinned Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+
+      - name: Run full Lean 4.37.0 audit (37 modules, 219 theorems)
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/audit_all_lean.ps1

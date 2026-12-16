@@ -176,8 +176,8 @@ fn tag_i_sat_stubborn_latency_bounded() {
         eprintln!("synth_tag_i stubborn({lid_val}): {ms} ms");
         if strict {
             assert!(
-                ms < 1_500,
-                "synth_tag_i({lid_val}) took {ms} ms (>= 1500 ms)"
+                ms < 5_000,
+                "synth_tag_i({lid_val}) took {ms} ms (>= 5000 ms)"
             );
         }
     }

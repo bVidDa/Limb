@@ -3,10 +3,17 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "limb"
-version = "1.0.0rc1"
-description = "Exact bijective lambda-calculus engine, strong beta evaluators, AIT engine, and Lean 4 verifier"
+name = "limb-tilc"
+version = "1.0.0rc2"
+description = "Exact bijective pure-beta lambda-calculus engine, strong beta evaluators, AIT engine, and Lean 4 verifier"
+readme = "README.md"
+license = { text = "MIT OR Apache-2.0" }
+authors = [{ name = "David Beteta" }]
 requires-python = ">=3.11"
+
+[project.urls]
+Homepage = "https://github.com/bVidDa/Limb"
+Repository = "https://github.com/bVidDa/Limb"
 
 [tool.maturin]
 manifest-path = "crates/limb-py/Cargo.toml"

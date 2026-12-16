@@ -1,0 +1,7 @@
+# Copy to `crates/limb-blind/.cargo/config.toml` (gitignored) to override
+# GitHub `git` dependencies with local sibling `WorldEnd/Blind` crates offline.
+[patch."https://github.com/bVidDa/Blind"]
+blind-bigint = { path = "../../../Blind/crates/blind-bigint" }
+blind-codec = { path = "../../../Blind/crates/blind-codec" }
+blind-ir = { path = "../../../Blind/crates/blind-ir" }
+blind-core = { path = "../../../Blind/crates/blind-core" }

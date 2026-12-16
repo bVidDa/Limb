@@ -15,6 +15,10 @@ dist/
 build/
 *.egg-info/
 
+# Local Cargo patch overrides (offline WorldEnd dev)
+.cargo/config.toml
+crates/limb-blind/.cargo/config.toml
+
 # Local benchmark downloads & scratch
 benchmarks/cache/
 .bench_deps/

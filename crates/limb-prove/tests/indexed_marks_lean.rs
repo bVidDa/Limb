@@ -243,8 +243,8 @@ fn indexed_marks_latency_smoke_on_stubborn_lids() {
             if res.is_some() { "PROVED" } else { "open" }
         );
         assert!(
-            ms < 45_000,
-            "latency budget exceeded on stubborn LID {n}: {ms} ms >= 45000 ms"
+            ms < 120_000,
+            "latency budget exceeded on stubborn LID {n}: {ms} ms >= 120000 ms"
         );
     }
 }

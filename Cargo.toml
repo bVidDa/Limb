@@ -12,9 +12,12 @@ members = [
 exclude = ["crates/limb-py", "crates/limb-blind"]
 
 [workspace.package]
-version = "1.0.0-rc1"
+version = "1.0.0-rc2"
 edition = "2021"
+authors = ["David Beteta"]
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/bVidDa/Limb"
+description = "Exact bijective pure-beta lambda-calculus engine, AIT census, and Lean 4 formal verifier"
 publish = false
 
 [workspace.dependencies]
