@@ -21,7 +21,10 @@ use std::process;
 use std::time::Instant;
 
 fn usage() -> &'static str {
-    "limb v0.9.0 — Exact bijective lambda-calculus engine\n\
+    concat!(
+        "limb v",
+        env!("CARGO_PKG_VERSION"),
+        " — Exact bijective lambda-calculus engine\n\
      \n\
      USAGE:\n\
        limb eval    (--lam <expr|@file> | --blc <bits|@file> | --lid <rank>) [--prelude] [--mode auto|dag|compact|symbolic] [--steps N] [--nodes N] [--work N] [--context D] [--json]\n\
@@ -36,6 +39,7 @@ fn usage() -> &'static str {
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
        limb rpc     (persistent NDJSON server over stdin/stdout, protocol limb-rpc-1)\n\
        limb bench   (--corpus <path> [trials] | --census [len] | --index)\n"
+    )
 }
 
 fn parse_rank(s: &str) -> Result<Rank, String> {

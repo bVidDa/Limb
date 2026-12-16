@@ -1,4 +1,4 @@
-"""Comprehensive v0.5.0 SDK tests covering all 32 new `limb._native` symbols (68 total),
+"""Comprehensive native SDK tests covering `limb._native` symbols (68 total),
 pure-β prelude exactness, exact arbitrary-precision AIT (zero floats), golf, and >60-bit prove_tree."""
 
 from __future__ import annotations
@@ -8,7 +8,7 @@ import unittest
 import limb
 from limb import native
 
-EXPECTED_V05_SYMBOLS = {
+EXPECTED_SDK_SYMBOLS = {
     "__version__",
     "parse_lam",
     "parse_lam_prelude",
@@ -55,17 +55,17 @@ def assert_no_floats(tc: unittest.TestCase, obj: object, path: str = "root") -> 
 
 
 @unittest.skipIf(native is None, "native extension not built (run scripts/build_py.py)")
-class NativeV05Tests(unittest.TestCase):
+class NativeAitGolfTests(unittest.TestCase):
     def test_version_symbol_count_and_reexports(self) -> None:
-        self.assertEqual(limb.__version__, "0.9.0")
-        self.assertEqual(native.__version__, "0.9.0")
+        self.assertEqual(limb.__version__, "1.0.0-rc1")
+        self.assertEqual(native.__version__, "1.0.0-rc1")
         exported = {
             name
             for name in dir(native)
             if not name.startswith("__") or name == "__version__"
         }
         self.assertEqual(len(exported), 68)
-        self.assertTrue(EXPECTED_V05_SYMBOLS.issubset(exported))
+        self.assertTrue(EXPECTED_SDK_SYMBOLS.issubset(exported))
         for name in exported - {"__version__"}:
             self.assertIs(getattr(limb, name), getattr(native, name))
 

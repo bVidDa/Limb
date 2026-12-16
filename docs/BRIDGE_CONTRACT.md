@@ -96,7 +96,9 @@ Launch `limb rpc`. Send one UTF-8 JSON object per newline on `stdin`; receive on
 {"id": 1, "ok": false, "protocol": "limb-rpc-1", "error": {"code": "invalid_params", "message": "..."}}
 ```
 
-Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params`, `internal_error`.
+Error codes (`limb-rpc-1` ↔ `pimp-rpc-1` unified set): `parse_error`, `invalid_request`, `method_not_found`, `invalid_params`, `internal_error`.
+
+Dual budget parameter aliases: `steps`/`max_steps`, `nodes`/`max_nodes`, and `work`/`max_work` are accepted across `eval`, `prove`, `golf`, and `ait`. A `null` value on the primary key (`max_*`) falls back to the short alias (`steps`/`nodes`/`work`), and when both are absent or `null` the default is used.
 
 ### Method Schemas
 
@@ -105,7 +107,7 @@ Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params
    - Result: `{"pong": true}`
 2. **`version`**
    - Params: `{}`
-   - Result: `{"sdk_version": "0.9.0", "crate_version": "0.9.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "max_blc_bits": 130}`
+   - Result: `{"project": "Limb-TILC", "repository": "Limb", "sdk_version": "1.0.0-rc1", "crate_version": "1.0.0-rc1", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "formats": ["nuevo-lambda"], "max_blc_bits": 130}`
 3. **`eval`**
    - Params: exactly one of `lam` (str), `blc` (str), `lid` (int|str); optional `prelude` (bool, `false`), `mode` (`"auto"|"dag"|"compact"|"symbolic"`, `"auto"`), `steps` (`4096`), `nodes` (`100000`), `work` (`320000`), `context` (`0`), `decode` (`"church"|"bool"|"bin_nat"`).
    - Result (`auto`): `{"mode":"auto","status":"normal"|"steps"|"nodes"|"cycle","steps":u64,"blc"?:str,"lam"?:str,"lid"?:str,"decoded"?:str|bool|null}`.

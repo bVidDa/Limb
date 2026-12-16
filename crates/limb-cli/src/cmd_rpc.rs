@@ -79,10 +79,13 @@ impl RpcSession {
             }
             "version" => {
                 payload.obj(|j| {
+                    j.field_str("project", "Limb-TILC");
+                    j.field_str("repository", "Limb");
                     j.field_str("sdk_version", SDK_VERSION);
                     j.field_str("crate_version", env!("CARGO_PKG_VERSION"));
                     j.field_str("protocol", PROTOCOL_ID);
                     j.field_str("format", FORMAT_ID);
+                    j.field_raw_fn("formats", |a| a.arr(|it| it.elem(|e| e.str_val(FORMAT_ID))));
                     j.field_usize("max_blc_bits", MAX_BLC_BITS);
                 });
                 Ok(())
@@ -93,7 +96,11 @@ impl RpcSession {
             "codec" => self.rpc_codec(params, &mut payload),
             "ait" => self.rpc_ait(params, &mut payload),
             other => {
-                return error_envelope(id, "unknown_method", &format!("unknown method '{other}'"));
+                return error_envelope(
+                    id,
+                    "method_not_found",
+                    &format!("unknown method '{other}'"),
+                );
             }
         };
 
@@ -154,9 +161,9 @@ impl RpcSession {
         out: &mut JsonBuf,
     ) -> Result<(), (&'static str, String)> {
         let context = opt_u64(params, "context", 0)?;
-        let steps = opt_u64(params, "steps", 4_096)?;
-        let nodes = opt_u64(params, "nodes", 100_000)?;
-        let work = opt_usize(params, "work", 320_000)?;
+        let steps = opt_u64_alias(params, "max_steps", "steps", 4_096)?;
+        let nodes = opt_u64_alias(params, "max_nodes", "nodes", 100_000)?;
+        let work = opt_usize_alias(params, "max_work", "work", 320_000)?;
         let mode = opt_str(params, "mode", "auto")?;
         let decode_hint = params.get("decode").and_then(JsonValue::as_str);
         let tree = self.decode_input_tree(params, context)?;
@@ -185,10 +192,10 @@ impl RpcSession {
     ) -> Result<(), (&'static str, String)> {
         let tree = self.decode_input_tree(params, 0)?;
         let opts = TreeProveOpts {
-            max_steps: opt_u64(params, "steps", 4_096)?,
-            max_nodes: opt_u64(params, "nodes", 100_000)?,
+            max_steps: opt_u64_alias(params, "max_steps", "steps", 4_096)?,
+            max_nodes: opt_u64_alias(params, "max_nodes", "nodes", 100_000)?,
             dev_rounds: opt_usize(params, "dev_rounds", 3)?,
-            grammar_work: opt_usize(params, "work", 320_000)?,
+            grammar_work: opt_usize_alias(params, "max_work", "work", 320_000)?,
             deep: opt_bool(params, "deep", false)?,
             ..TreeProveOpts::default()
         };
@@ -215,11 +222,14 @@ impl RpcSession {
                 ))
             }
         };
+        let def_cfg = GolfConfig::default();
         let cfg = GolfConfig {
             metric,
+            max_steps: opt_usize_alias(params, "max_steps", "steps", def_cfg.max_steps)?,
+            max_nodes: opt_usize_alias(params, "max_nodes", "nodes", def_cfg.max_nodes)?,
             enable_au: opt_bool(params, "enable_au", false)?,
             synth_stop: opt_u64(params, "synth_stop", 8_192)?,
-            ..GolfConfig::default()
+            ..def_cfg
         };
         let res = golf_tree(&tree, &cfg).ok_or((
             "internal_error",
@@ -280,8 +290,8 @@ impl RpcSession {
             "ait requires string field 'op'".to_owned(),
         ))?;
         let cfg = CensusConfig {
-            steps: opt_u64(params, "steps", 1_024)?,
-            nodes: opt_u64(params, "nodes", 4_096)?,
+            steps: opt_u64_alias(params, "max_steps", "steps", 1_024)?,
+            nodes: opt_u64_alias(params, "max_nodes", "nodes", 4_096)?,
             emit_certs: opt_bool(params, "emit_certs", false)?,
             ..CensusConfig::default()
         };
@@ -381,6 +391,34 @@ fn opt_usize(p: &JsonValue, key: &str, default: usize) -> Result<usize, (&'stati
         Some(v) => v
             .as_usize()
             .map_err(|e| ("invalid_params", format!("{key}: {e}"))),
+    }
+}
+
+fn opt_u64_alias(
+    p: &JsonValue,
+    primary: &str,
+    alias: &str,
+    default: u64,
+) -> Result<u64, (&'static str, String)> {
+    match p.get(primary) {
+        Some(v) if !matches!(v, JsonValue::Null) => v
+            .as_u64()
+            .map_err(|e| ("invalid_params", format!("{primary}: {e}"))),
+        _ => opt_u64(p, alias, default),
+    }
+}
+
+fn opt_usize_alias(
+    p: &JsonValue,
+    primary: &str,
+    alias: &str,
+    default: usize,
+) -> Result<usize, (&'static str, String)> {
+    match p.get(primary) {
+        Some(v) if !matches!(v, JsonValue::Null) => v
+            .as_usize()
+            .map_err(|e| ("invalid_params", format!("{primary}: {e}"))),
+        _ => opt_usize(p, alias, default),
     }
 }
 
@@ -786,157 +824,5 @@ pub fn cmd_rpc(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn symbolic_size_has_a_bound_instead_of_a_zero() {
-        let rank = limb_ait::SizeRank::from_hyper(3, 17, 0);
-        let mut j = JsonBuf::new();
-        j.obj(|o| write_size(o, "bb_bits", &rank));
-        let result = j.into_string();
-        assert!(result.contains(r#""bb_bits":null"#));
-        assert!(result.contains(r#""bb_bits_bound":">2^^^17""#));
-    }
-
-    #[test]
-    fn rpc_session_all_methods_and_soundness() {
-        let mut s = RpcSession::new();
-
-        let r_ping = json::parse(&s.handle_line(r#"{"id":1,"method":"ping"}"#)).unwrap();
-        assert_eq!(r_ping.get("ok").unwrap().as_bool(), Some(true));
-        assert_eq!(
-            r_ping.get("result").unwrap().get("pong").unwrap().as_bool(),
-            Some(true)
-        );
-
-        let r_ver = json::parse(&s.handle_line(r#"{"id":"v","method":"version"}"#)).unwrap();
-        assert_eq!(r_ver.get("protocol").unwrap().as_str(), Some(PROTOCOL_ID));
-
-        let r_eval = json::parse(&s.handle_line(
-            r#"{"id":2,"method":"eval","params":{"lam":"pow (succ (succ zero)) zero","prelude":true,"decode":"church"}}"#,
-        ))
-        .unwrap();
-        let res = r_eval.get("result").unwrap();
-        assert_eq!(res.get("status").unwrap().as_str(), Some("normal"));
-        assert_eq!(res.get("decoded").unwrap().as_str(), Some("1"));
-
-        // Omega (LID 441): must return divergent WITH a Lean-verifiable cert, never bare Cycle.
-        let r_prove =
-            json::parse(&s.handle_line(r#"{"id":3,"method":"prove","params":{"lid":"441"}}"#))
-                .unwrap();
-        let pres = r_prove.get("result").unwrap();
-        assert_eq!(pres.get("status").unwrap().as_str(), Some("divergent"));
-        assert!(pres
-            .get("cert")
-            .unwrap()
-            .as_str()
-            .is_some_and(|c| !c.is_empty()));
-
-        let r_golf = json::parse(
-            &s.handle_line(r#"{"id":4,"method":"golf","params":{"lam":"(\\x. x) (\\y. y)"}}"#),
-        )
-        .unwrap();
-        assert_eq!(
-            r_golf
-                .get("result")
-                .unwrap()
-                .get("best_blc")
-                .unwrap()
-                .as_str(),
-            Some("0010")
-        );
-
-        let r_codec =
-            json::parse(&s.handle_line(r#"{"id":5,"method":"codec","params":{"bin_nat":"42"}}"#))
-                .unwrap();
-        assert_eq!(
-            r_codec
-                .get("result")
-                .unwrap()
-                .get("bin_nat")
-                .unwrap()
-                .as_str(),
-            Some("42")
-        );
-
-        let r_ait = json::parse(&s.handle_line(
-            r#"{"id":6,"method":"ait","params":{"op":"bb","min_bits":4,"max_bits":10}}"#,
-        ))
-        .unwrap();
-        assert_eq!(r_ait.get("ok").unwrap().as_bool(), Some(true));
-    }
-
-    #[test]
-    fn rpc_golf_accepts_rank_alias_and_dag_to_nodes_roundtrips() {
-        let mut s = RpcSession::new();
-        let r_lid = json::parse(&s.handle_line(
-            r#"{"id":1,"method":"golf","params":{"lam":"(\\x. x) (\\y. y)","metric":"lid"}}"#,
-        ))
-        .unwrap();
-        let r_rank = json::parse(&s.handle_line(
-            r#"{"id":2,"method":"golf","params":{"lam":"(\\x. x) (\\y. y)","metric":"rank"}}"#,
-        ))
-        .unwrap();
-        assert_eq!(r_rank.get("ok").unwrap().as_bool(), Some(true));
-        let res_lid = r_lid.get("result").unwrap();
-        let res_rank = r_rank.get("result").unwrap();
-        assert_eq!(res_rank.get("metric").unwrap().as_str(), Some("lid"));
-        assert_eq!(
-            res_rank.get("best_lid").unwrap().as_str(),
-            res_lid.get("best_lid").unwrap().as_str()
-        );
-        assert_eq!(
-            res_rank.get("best_blc").unwrap().as_str(),
-            res_lid.get("best_blc").unwrap().as_str()
-        );
-
-        // Roundtrip parity: normalize_dag_tree -> limb_codec::dag_to_nodes == normalize_tree.
-        let mut engine = Engine::default();
-        let closed =
-            lambda::parse_lam_with_prelude("mul (succ (succ zero)) (succ (succ (succ zero)))")
-                .unwrap();
-        let form = engine.normalize_dag_tree(&closed, 0, 50_000).unwrap();
-        let unfolded = limb_codec::dag_to_nodes(&form.terms, 0, 10_000).unwrap();
-        let mut nf_tree = Vec::new();
-        let (status, steps) = engine
-            .normalize_tree(
-                &closed,
-                Limits {
-                    context: 0,
-                    steps: 4_096,
-                    nodes: 10_000,
-                },
-                &mut nf_tree,
-            )
-            .unwrap();
-        assert_eq!((status, steps), (Status::Normal, form.steps));
-        assert_eq!(unfolded, nf_tree);
-        assert_eq!(lambda::ast_nodes(&unfolded), lambda::ast_nodes(&nf_tree));
-
-        // Open term (context = 2) roundtrip via normalize_dag_tree + dag_to_nodes.
-        let open = vec![
-            Node::app(0, 2),
-            Node::var(1, 2),
-            Node::app(1, 4),
-            Node::var(0, 0),
-            Node::var(0, 2),
-        ];
-        let open_form = engine.normalize_dag_tree(&open, 2, 10_000).unwrap();
-        let open_unfolded = limb_codec::dag_to_nodes(&open_form.terms, 2, 1_000).unwrap();
-        let mut open_nf = Vec::new();
-        let (ostatus, osteps) = engine
-            .normalize_tree(
-                &open,
-                Limits {
-                    context: 2,
-                    steps: 1_024,
-                    nodes: 1_000,
-                },
-                &mut open_nf,
-            )
-            .unwrap();
-        assert_eq!((ostatus, osteps), (Status::Normal, open_form.steps));
-        assert_eq!(open_unfolded, open_nf);
-    }
-}
+#[path = "cmd_rpc_tests.rs"]
+mod tests;
