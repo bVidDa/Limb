@@ -126,6 +126,9 @@ Error codes: `parse_error`, `invalid_request`, `unknown_method`, `invalid_params
 7. **`ait`**
    - Params: `op` (`"census"|"bb"|"omega"|"solomonoff"`), plus `min_bits`/`max_bits`/`top_k`/`steps`/`nodes`/`emit_certs`.
    - Result: identical JSON structures to `--json` on `limb ait <op>`, with every `BigUint` and `Q0.128` field as a base-10 string.
+   - Solomonoff accepts `4..=127` bits for its Q0.128 weights. Values outside this range produce an invalid-parameter error.
+   - For census and BB, `max_nf_bits`, `bb_bits` and `cumulative_max` are decimal strings (Python integers) when materialized. An unmaterialized size is `null` (Python `None`), with an additional `<field>_bound` string when a symbolic bound is available, e.g. `"bb_bits_bound":">2^^^17"`. Do not coerce missing sizes to zero. A witness size alone does not establish optimality when candidates remain unresolved.
+   - Decimal and binary Omega lower and upper views round outward. The Q0.128 fields remain the exact endpoints.
 
 ---
 

@@ -11,6 +11,15 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+fn write_size(out: &Bound<'_, PyDict>, key: &str, rank: &limb_ait::SizeRank) -> PyResult<()> {
+    let (value, bound) = limb_ait::bb::size_fields(rank);
+    out.set_item(key, value)?;
+    if let Some(bound) = bound {
+        out.set_item(format!("{key}_bound"), bound)?;
+    }
+    Ok(())
+}
+
 fn check_range(min_bits: usize, max_bits: usize) -> PyResult<()> {
     if min_bits > max_bits || max_bits > MAX_BLC_BITS {
         return Err(PyValueError::new_err(format!(
@@ -77,7 +86,7 @@ fn ait_census(
         d.set_item("divergent_route", r.divergent_route)?;
         d.set_item("open", r.open)?;
         d.set_item("beta_steps", r.beta_steps)?;
-        d.set_item("max_nf_bits", r.max_nf_bits.clone())?;
+        write_size(&d, "max_nf_bits", &r.max_nf_rank)?;
         d.set_item("max_nf_witness", &r.max_nf_witness)?;
         d.set_item("max_nf_symbol", r.max_nf_symbol.as_deref())?;
         rows.push(d);
@@ -110,8 +119,8 @@ fn ait_bb(
             d.set_item("bits", e.bits)?;
             d.set_item("closed", e.closed)?;
             d.set_item("open", e.open)?;
-            d.set_item("bb_bits", e.bb_bits)?;
-            d.set_item("cumulative_max", e.cumulative_max)?;
+            write_size(&d, "bb_bits", &e.bb_rank)?;
+            write_size(&d, "cumulative_max", &e.cumulative_rank)?;
             d.set_item("witness_blc", e.witness_blc)?;
             d.set_item("symbol", e.symbol)?;
             Ok(d.unbind())

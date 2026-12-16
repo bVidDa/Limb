@@ -387,7 +387,7 @@ fn flush_all(
 pub fn cmd_prove(args: &[String]) -> Result<(), String> {
     let opts = parse_args(args)?;
     if let Some(lid) = opts.single {
-        return prove_single(lid, opts.rounds, opts.max_nodes);
+        return prove_single(lid, opts.rounds, opts.max_nodes, opts.deep);
     }
     if let Some(path) = opts.schemes_in {
         let out = opts.out_path.ok_or("--schemes requires --out <file>")?;
@@ -641,7 +641,7 @@ fn emit_cert(row: CertRow) {
     }
 }
 
-fn prove_single(lid: u64, rounds: usize, max_nodes: usize) -> Result<(), String> {
+fn prove_single(lid: u64, rounds: usize, max_nodes: usize, deep: bool) -> Result<(), String> {
     if let Some(div) = prove_divergence(lid, rounds, 8, max_nodes) {
         let kind = match div.kind {
             ProofKind::Table(idx) => format!("table:{idx}"),
@@ -681,7 +681,17 @@ fn prove_single(lid: u64, rounds: usize, max_nodes: usize) -> Result<(), String>
         );
         emit_cert(CertRow::Norm(norm));
     } else {
-        println!("status=Unknown lid={lid}");
+        // Keep the fast LID certificates and streaming census untouched. Only
+        // unresolved single queries need the full tree prover (including BIx).
+        let mut tree = Vec::new();
+        limb_codec::lid::decode(lid, 0, &mut tree).ok_or("invalid LID")?;
+        let opts = limb_prove::tree::TreeProveOpts {
+            dev_rounds: rounds,
+            max_nodes: max_nodes as u64,
+            deep,
+            ..Default::default()
+        };
+        return crate::cmd_prove_tree::report_tree(&tree, &opts, None, false, Some(lid));
     }
     Ok(())
 }

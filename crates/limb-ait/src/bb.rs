@@ -74,16 +74,22 @@ pub fn eval_bb_witness(blc_bits: &str) -> Option<(BigUint, Option<String>)> {
     }
 }
 
+/// Shared wire representation. Never export the internal zero placeholder for a
+/// symbolic size as an exact count. A missing measurement has neither field.
+pub fn size_fields(rank: &SizeRank) -> (Option<&BigUint>, Option<String>) {
+    match rank {
+        SizeRank::Exact(n) => (Some(n), None),
+        SizeRank::Unknown => (None, None),
+        _ => (None, Some(rank.format_short())),
+    }
+}
+
 /// Compute exact Busy Beaver `BBλ(n)` (`OEIS A333479`) across `min_bits..=max_bits`.
 pub fn bb_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Vec<BbEntry> {
     let report = census_range(min_bits, max_bits, cfg);
     let mut entries = Vec::with_capacity(report.rows.len());
-    let mut running = BigUint::ZERO;
     let mut running_rank = SizeRank::Exact(BigUint::ZERO);
     for row in report.rows {
-        if row.max_nf_bits > running {
-            running = row.max_nf_bits.clone();
-        }
         if row.max_nf_rank > running_rank {
             running_rank = row.max_nf_rank.clone();
         }
@@ -94,7 +100,10 @@ pub fn bb_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Vec<BbEn
             bb_bits: row.max_nf_bits,
             bb_bits_lb: row.max_nf_bits_lb,
             bb_rank: row.max_nf_rank,
-            cumulative_max: running.clone(),
+            cumulative_max: match &running_rank {
+                SizeRank::Exact(n) => n.clone(),
+                _ => BigUint::ZERO,
+            },
             cumulative_rank: running_rank.clone(),
             witness_blc: row.max_nf_witness,
             symbol: row.max_nf_symbol,
@@ -106,6 +115,15 @@ pub fn bb_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Vec<BbEn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_zero_and_symbolic_bounds_are_distinct() {
+        let zero = SizeRank::Exact(BigUint::ZERO);
+        assert_eq!(size_fields(&zero), (Some(&BigUint::ZERO), None));
+        assert_eq!(size_fields(&SizeRank::Unknown), (None, None));
+        let tower = SizeRank::from_hyper(3, 17, 0);
+        assert_eq!(size_fields(&tower), (None, Some(tower.format_short())));
+    }
 
     #[test]
     fn bb35_witness_resolves_inline_without_unfolding() {

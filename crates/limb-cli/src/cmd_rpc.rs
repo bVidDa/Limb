@@ -393,13 +393,13 @@ impl RpcSession {
             }
             "omega" => {
                 let max_b = opt_usize(params, "max_bits", 30)?;
-                check_max_bits(max_b)?;
+                check_max_bits(max_b, MAX_BLC_BITS)?;
                 let cert = certify_omega(max_b, cfg);
                 write_ait_omega_json(&cert, out);
             }
             "solomonoff" => {
                 let max_b = req_usize(params, "max_bits")?;
-                check_max_bits(max_b)?;
+                check_max_bits(max_b, limb_ait::solomonoff::MAX_SOLOMONOFF_BITS)?;
                 let top_k = opt_usize(params, "top_k", 20)?;
                 let report = solomonoff_distribution(max_b, top_k, cfg);
                 write_ait_solomonoff_json(&report, out);
@@ -529,12 +529,9 @@ fn check_bit_range(min_b: usize, max_b: usize) -> Result<(), (&'static str, Stri
     Ok(())
 }
 
-fn check_max_bits(max_b: usize) -> Result<(), (&'static str, String)> {
-    if !(4..=MAX_BLC_BITS).contains(&max_b) {
-        return Err((
-            "invalid_params",
-            format!("max_bits must be in 4..={MAX_BLC_BITS}"),
-        ));
+fn check_max_bits(max_b: usize, limit: usize) -> Result<(), (&'static str, String)> {
+    if !(4..=limit).contains(&max_b) {
+        return Err(("invalid_params", format!("max_bits must be in 4..={limit}")));
     }
     Ok(())
 }
@@ -741,6 +738,14 @@ pub fn write_tree_proof_json(input_blc: &str, proof: &TreeProof, out: &mut JsonB
     });
 }
 
+fn write_size(out: &mut JsonBuf, key: &str, rank: &limb_ait::SizeRank) {
+    let (value, bound) = limb_ait::bb::size_fields(rank);
+    out.field_opt_big_str(key, value);
+    if let Some(bound) = bound {
+        out.field_str(&format!("{key}_bound"), &bound);
+    }
+}
+
 pub fn write_ait_census_json(
     min_bits: usize,
     max_bits: usize,
@@ -767,7 +772,7 @@ pub fn write_ait_census_json(
                             o.field_u64("divergent", r.divergent);
                             o.field_u64("open", r.open);
                             o.field_u64("beta_steps", r.beta_steps);
-                            o.field_big_str("max_nf_bits", &r.max_nf_bits);
+                            write_size(o, "max_nf_bits", &r.max_nf_rank);
                             o.field_str("max_nf_witness", &r.max_nf_witness);
                             o.field_opt_str("max_nf_symbol", r.max_nf_symbol.as_deref());
                         });
@@ -796,8 +801,8 @@ pub fn write_ait_bb_json(entries: &[BbEntry], out: &mut JsonBuf) {
                     o.field_usize("bits", e.bits);
                     o.field_u64("closed", e.closed);
                     o.field_u64("open", e.open);
-                    o.field_big_str("bb_bits", &e.bb_bits);
-                    o.field_big_str("cumulative_max", &e.cumulative_max);
+                    write_size(o, "bb_bits", &e.bb_rank);
+                    write_size(o, "cumulative_max", &e.cumulative_rank);
                     o.field_str("witness_blc", &e.witness_blc);
                     o.field_opt_str("symbol", e.symbol.as_deref());
                 });
@@ -898,6 +903,16 @@ pub fn cmd_rpc(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn symbolic_size_has_a_bound_instead_of_a_zero() {
+        let rank = limb_ait::SizeRank::from_hyper(3, 17, 0);
+        let mut j = JsonBuf::new();
+        j.obj(|o| write_size(o, "bb_bits", &rank));
+        let result = j.into_string();
+        assert!(result.contains(r#""bb_bits":null"#));
+        assert!(result.contains(r#""bb_bits_bound":">2^^^17""#));
+    }
 
     #[test]
     fn rpc_session_all_methods_and_soundness() {

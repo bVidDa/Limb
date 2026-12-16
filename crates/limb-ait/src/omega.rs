@@ -64,18 +64,47 @@ pub fn format_q128_binary(v: u128, bits: usize) -> String {
 
 /// Format a `Q0.128` fixed-point fraction `v / 2^128` as `"0.<digits>"` in base 10 (exact, zero floats).
 pub fn format_q128_decimal(v: u128, digits: usize) -> String {
-    let mut rem = BigUint::from(v);
-    let shift = 128usize;
-    let mask = (BigUint::from(1u8) << shift) - 1u8;
-    let mut out = String::with_capacity(digits + 2);
-    out.push_str("0.");
-    for _ in 0..digits {
-        rem *= 10u8;
-        let d = (&rem >> shift).to_u8().unwrap_or(0);
-        out.push((b'0' + d) as char);
-        rem &= &mask;
+    decimal_endpoint(v, digits, false)
+}
+
+/// Round outward so displaying fewer digits can never shrink a certified interval.
+pub fn format_q128_decimal_upper(v: u128, digits: usize) -> String {
+    decimal_endpoint(v, digits, true)
+}
+
+fn decimal_endpoint(v: u128, digits: usize, upper: bool) -> String {
+    // All Q0.128 fractions terminate within 128 decimal places.
+    let n = digits.min(128);
+    let scale = BigUint::from(10u8).pow(n as u32);
+    let scaled = BigUint::from(v) * &scale;
+    let mut units = &scaled >> 128usize;
+    if upper && v.trailing_zeros() < 128 - n as u32 {
+        units += 1u8;
     }
+    let mut out = if units == scale {
+        format!("1.{}", "0".repeat(n))
+    } else if n == 0 {
+        "0.".to_owned()
+    } else {
+        format!("0.{units:0n$}")
+    };
+    out.extend(std::iter::repeat_n('0', digits - n));
     out
+}
+
+/// Round a Q0.128 upper endpoint up to the requested binary precision.
+pub fn format_q128_binary_upper(v: u128, bits: usize) -> String {
+    if bits >= 128 || v == 0 {
+        return format_q128_binary(v, bits);
+    }
+    if bits == 0 {
+        return "1.".into();
+    }
+    let mask = u128::MAX >> bits;
+    match v.checked_add(mask) {
+        Some(rounded) => format_q128_binary(rounded, bits),
+        None => format!("1.{}", "0".repeat(bits)),
+    }
 }
 
 /// Exact integer ceiling square root `ceil(sqrt(n))`.
@@ -174,7 +203,7 @@ impl OmegaCert {
     }
 
     pub fn upper_decimal(&self, digits: usize) -> String {
-        format_q128_decimal(self.upper_q128, digits)
+        format_q128_decimal_upper(self.upper_q128, digits)
     }
 
     pub fn lower_binary(&self, bits: usize) -> String {
@@ -182,7 +211,7 @@ impl OmegaCert {
     }
 
     pub fn upper_binary(&self, bits: usize) -> String {
-        format_q128_binary(self.upper_q128, bits)
+        format_q128_binary_upper(self.upper_q128, bits)
     }
 }
 
@@ -262,6 +291,28 @@ pub fn certify_omega(max_bits: usize, cfg: CensusConfig) -> OmegaCert {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_views_enclose_exact_endpoints() {
+        let half = 1u128 << 127;
+        for (v, decimal, binary) in [
+            (0, "0.00", "0.00"),
+            (1, "0.01", "0.01"),
+            (half, "0.50", "0.10"),
+            (half + 1, "0.51", "0.11"),
+            (u128::MAX, "1.00", "1.00"),
+        ] {
+            assert_eq!(format_q128_decimal_upper(v, 2), decimal);
+            assert_eq!(format_q128_binary_upper(v, 2), binary);
+            assert_eq!(
+                format_q128_decimal_upper(v, 129),
+                format_q128_decimal(v, 129)
+            );
+            assert_eq!(format_q128_binary_upper(v, 128), format_q128_binary(v, 128));
+        }
+        let hi = 42868580434809121013914314210632381715;
+        assert_eq!(format_q128_decimal_upper(hi, 11), "0.12597943533");
+    }
 
     #[test]
     fn k_closed_accurate_to_1_ulp_q128() {

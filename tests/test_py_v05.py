@@ -187,6 +187,10 @@ class NativeV05Tests(unittest.TestCase):
         self.assertEqual(bb35[0]["bits"], 35)
         self.assertEqual(bb35[0]["open"], 0)
         self.assertEqual(bb35[0]["bb_bits"], 38_127_987_424_941)
+        self.assertEqual(bb35[0]["cumulative_max"], bb35[0]["bb_bits"])
+        for bits in (128, 129, 130):
+            with self.assertRaisesRegex(ValueError, "127"):
+                native.ait_solomonoff(bits)
         self.assertEqual(bb35[0]["witness_blc"], "01000101101010000001110011100111010")
 
         omega = native.ait_omega(30)

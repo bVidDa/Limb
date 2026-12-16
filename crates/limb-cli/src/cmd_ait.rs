@@ -241,8 +241,8 @@ fn cmd_ait_omega(args: &[String]) -> Result<(), String> {
     );
     println!(
         "  K_closed_hi      = {} ({})",
-        format_q128_decimal(cert.k_closed_hi, 20),
-        format_q128_binary(cert.k_closed_hi, 24)
+        limb_ait::omega::format_q128_decimal_upper(cert.k_closed_hi, 20),
+        limb_ait::omega::format_q128_binary_upper(cert.k_closed_hi, 24)
     );
     println!(
         "  census_normal    = {}",
@@ -280,8 +280,11 @@ fn cmd_ait_solomonoff(args: &[String]) -> Result<(), String> {
         args.first().ok_or("ait solomonoff requires <max_bits>")?,
         "max_bits",
     )?;
-    if !(4..=MAX_BLC_BITS).contains(&max_bits) {
-        return Err(format!("max_bits must be in 4..={MAX_BLC_BITS}"));
+    use limb_ait::solomonoff::MAX_SOLOMONOFF_BITS;
+    if !(4..=MAX_SOLOMONOFF_BITS).contains(&max_bits) {
+        return Err(format!(
+            "max_bits must be in 4..={MAX_SOLOMONOFF_BITS} for solomonoff"
+        ));
     }
 
     let mut top_k = 20usize;

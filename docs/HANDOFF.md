@@ -83,7 +83,7 @@ python -m unittest tests\test_fuzz_differential.py -v
 | **`[0, 1B)` LID census** | `999,999,803 / 1,000,000,000` (`99.9999803 %`) | **`197`** | Down `465 → 197` (`-57.6 %`, **`191.5×`** fewer open than `NuevoLambda` rev6's `37,722`) |
 | **Exhaustive BLC `4..=41` bits** | **`526,039,969 / 526,039,969` (`100 %`)** | **`0`** | **`1,812,540`** `BlcVerify.lean` certs verified live; **`BBλ(41) > 2^(2^134)`** (`N(3^(3^85))`) |
 | **Exhaustive BLC `4..=42` bits** | **`978,614,437 / 978,614,437` (`100 %`)** | **`0`** | **`3,528,867`** `BlcVerify.lean` certs verified live; **`BBλ(42) > 2^^^17`** (`L(1, F F F)`) |
-| **Chaitin's Omega `Ω_λ` (`max_bits = 42`)** | Exact `Q0.128` fixed-point + 4-module `OmegaVerify` | **`0`** | **`[0.12573846598, 0.12597943532]`** (width **`0.000240969`**; **`Ω_λ > 515/4096`** [12-bit] & **`> 65923/524288`** [19-bit] kernel-proved) |
+| **Chaitin's Omega `Ω_λ` (`max_bits = 42`)** | Exact `Q0.128` fixed-point + 4-module `OmegaVerify` | **`0`** | **`[0.12573846597, 0.12597943533]`** (width **`0.000240969`**; **`Ω_λ > 515/4096`** [12-bit] & **`> 65923/524288`** [19-bit] kernel-proved) |
 
 ---
 

@@ -70,9 +70,19 @@ pub fn cmd_prove_tree(args: &[String]) -> Result<(), String> {
     } else {
         return Err("prove requires --lam <expr|@file> or --blc <bits|@file>".to_owned());
     };
-    let blc_bits = blc::format_blc(&input);
+    report_tree(&input, &opts, cert_path, as_json, None)
+}
+
+pub(crate) fn report_tree(
+    input: &[limb_codec::Node],
+    opts: &TreeProveOpts,
+    cert_path: Option<String>,
+    as_json: bool,
+    lid: Option<u64>,
+) -> Result<(), String> {
+    let blc_bits = blc::format_blc(input);
     let t0 = Instant::now();
-    let proof = prove_tree(&input, &opts);
+    let proof = prove_tree(input, opts);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     if let (Some(ref path), Some(bits)) = (&cert_path, blc_bits.as_deref()) {
@@ -95,13 +105,14 @@ pub fn cmd_prove_tree(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
+    let id = lid.map(|n| format!(" lid={n}")).unwrap_or_default();
     match proof {
         TreeProof::Normal {
             steps,
             nf_tree,
             cert,
         } => {
-            println!("status=Normal steps={steps} time={elapsed_ms:.2}ms");
+            println!("status=Normal{id} steps={steps} time={elapsed_ms:.2}ms");
             println!("lam={}", lambda::format_lam(&nf_tree));
             if let Some(nf_blc) = blc::format_blc(&nf_tree) {
                 println!("blc={nf_blc}");
@@ -117,7 +128,7 @@ pub fn cmd_prove_tree(args: &[String]) -> Result<(), String> {
         }
         TreeProof::NormalSymbolic { symbol, work } => {
             println!(
-                "status=NormalSymbolic symbol={} work={work} time={elapsed_ms:.2}ms",
+                "status=NormalSymbolic{id} symbol={} work={work} time={elapsed_ms:.2}ms",
                 symbol.label()
             );
         }
@@ -131,7 +142,7 @@ pub fn cmd_prove_tree(args: &[String]) -> Result<(), String> {
             work,
         } => {
             println!(
-                "status=NormalCompact method={method} rules={rules} nodes_bits={} binders_bits={} height={} steps={} work={work} time={elapsed_ms:.2}ms",
+                "status=NormalCompact{id} method={method} rules={rules} nodes_bits={} binders_bits={} height={} steps={} work={work} time={elapsed_ms:.2}ms",
                 nodes.bits(),
                 binders.bits(),
                 height,
@@ -140,7 +151,7 @@ pub fn cmd_prove_tree(args: &[String]) -> Result<(), String> {
         }
         TreeProof::Divergent { cert } => {
             println!(
-                "status=Divergent kind={} time={elapsed_ms:.2}ms",
+                "status=Divergent{id} kind={} time={elapsed_ms:.2}ms",
                 cert.kind_name()
             );
             if let Some(bits) = blc_bits.as_deref() {
@@ -152,7 +163,7 @@ pub fn cmd_prove_tree(args: &[String]) -> Result<(), String> {
             }
         }
         TreeProof::Unknown => {
-            println!("status=Unknown time={elapsed_ms:.2}ms");
+            println!("status=Unknown{id} time={elapsed_ms:.2}ms");
         }
     }
     Ok(())

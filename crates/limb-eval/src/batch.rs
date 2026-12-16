@@ -361,7 +361,7 @@ fn seed<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<Ve
     let prefix = if start == 0
         && limits.context == 0
         && limits.steps != 0
-        && len >= 4 * BLOCK
+        && (len >= 4 * BLOCK || (mode == Mode::Batch && len >= 2 * BLOCK))
         && matches!(mode, Mode::Batch | Mode::Parallel)
     {
         (len / 12).min(1 << 20)
@@ -379,20 +379,40 @@ fn seed<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<Ve
     }
 }
 
+// Block and seed lengths fit in u32. Independent reductions avoid a serial
+// read/modify/write chain on the overwhelmingly common Normal bucket.
+#[inline]
+fn histogram<R: Row>(rows: &[R]) -> [u64; 4] {
+    debug_assert!(rows.len() <= u32::MAX as usize);
+    let (mut steps, mut nodes, mut cycles) = (0u32, 0u32, 0u32);
+    for row in rows {
+        let s = row.status();
+        steps += u32::from(s == Status::Steps);
+        nodes += u32::from(s == Status::Nodes);
+        cycles += u32::from(s == Status::Cycle);
+    }
+    let normal = rows.len() as u32 - steps - nodes - cycles;
+    [normal, steps, nodes, cycles].map(u64::from)
+}
+
 fn totals<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<[u64; 4]> {
     let seed = seed::<R>(start, len, limits, mode)?;
     let prefix = seed.len();
-    let mut initial = [0; 4];
-    for r in &seed {
-        initial[r.status() as usize] += 1;
-    }
+    let initial = histogram(&seed);
     let add = |mut a: [u64; 4], b: [u64; 4]| {
         for k in 0..4 {
             a[k] += b[k];
         }
         Some(a)
     };
-    let mut chunks = 0..(len - prefix).div_ceil(BLOCK);
+    // For short sequential scans the shared prefix comes out of the
+    // existing block budget. It replaces rows and reduces target storage.
+    let chunk_len = if len < 4 * BLOCK {
+        BLOCK - prefix
+    } else {
+        BLOCK
+    };
+    let mut chunks = 0..(len - prefix).div_ceil(chunk_len);
     #[cfg(not(target_arch = "wasm32"))]
     if mode == Mode::Parallel {
         return add(
@@ -403,14 +423,10 @@ fn totals<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<
                     || (Engine::default(), Vec::<R::Target>::new(), Vec::<R>::new()),
                     |(engine, targets, rows), j| {
                         let i = prefix + j * BLOCK;
-                        let mut totals = [0; 4];
                         let begin = start + i as u64;
                         let size = BLOCK.min(len - i);
                         block_into(begin, size, limits, mode, &seed, engine, targets, rows)?;
-                        for r in rows.iter() {
-                            totals[r.status() as usize] += 1;
-                        }
-                        Some(totals)
+                        Some(histogram(rows))
                     },
                 )
                 .try_reduce(|| [0; 4], add)?,
@@ -418,10 +434,9 @@ fn totals<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<
     }
     let (mut engine, mut targets, mut rows) = (Engine::default(), Vec::new(), Vec::new());
     chunks.try_fold(initial, |acc, j| {
-        let i = prefix + j * BLOCK;
-        let mut totals = [0; 4];
+        let i = prefix + j * chunk_len;
         let begin = start + i as u64;
-        let size = BLOCK.min(len - i);
+        let size = chunk_len.min(len - i);
         block_into(
             begin,
             size,
@@ -432,10 +447,7 @@ fn totals<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode) -> Option<
             &mut targets,
             &mut rows,
         )?;
-        for r in &rows {
-            totals[r.status() as usize] += 1;
-        }
-        add(acc, totals)
+        add(acc, histogram(&rows))
     })
 }
 
@@ -746,6 +758,28 @@ pub fn scan_with_seed_and_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_seed_matches_independent_rows_at_block_boundaries() {
+        for (steps, nodes) in [(0, 3), (4, 3), (256, 4096)] {
+            let limits = Limits {
+                context: 0,
+                steps,
+                nodes,
+            };
+            let mut reference = Engine::default();
+            let mut expected = [0; 4];
+            let mut prev = 0;
+            for len in [2 * BLOCK - 1, 2 * BLOCK, 100_000, 4 * BLOCK - 1, 4 * BLOCK] {
+                for n in prev..len {
+                    let r = reference.normalize(&Rank::Small(n as u64), limits).unwrap();
+                    expected[r.status as usize] += 1;
+                }
+                prev = len;
+                assert_eq!(counts(0, len, limits, Mode::Batch), Some(expected));
+            }
+        }
+    }
 
     #[test]
     fn golden_census_100k() {

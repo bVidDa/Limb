@@ -397,6 +397,7 @@ impl Engine {
     }
 
     /// Same status and exact logical step count as `normalize`, without encoding the normal LID.
+    #[inline]
     pub fn classify(&mut self, n: u64, limits: Limits) -> Option<(Status, u64)> {
         if limits.context == 0
             && machine::probe_limit(limits.steps) == limits.steps

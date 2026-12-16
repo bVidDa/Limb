@@ -10,27 +10,19 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
-/// Exact-materialization threshold: `Exact(b)` holds values with `b.bits() <= MAX_EXACT_BITS + 1`,
-/// i.e. strictly below `2^((1 << 20) + 1)`, so every canonical `ExpTower { height: 1, top }` with
-/// `top > (1 << 20)` strictly exceeds every `Exact` value.
+/// Limit for materializing *new* powers. An existing BigUint retains every bit.
 pub const MAX_EXACT_BITS: u64 = 1 << 20;
 
-/// Exact total order over normal-form BLC bit-lengths, from unknown up through Knuth up-arrows.
-///
-/// Canonical invariants (enforced by constructors):
-/// - `Exact(b)`: `b.bits() <= (1 << 20) + 1` (strictly `< 2^((1 << 20) + 1)`)
-/// - `ExpTower { height: 1, top, .. }`: `top > (1 << 20)`
-/// - `ExpTower { height >= 2, top, .. }`: `top >= 64`
-/// - `Hyper { arrows: 3, count, .. }`: `count >= 5`
-/// - `Hyper { arrows >= 4, count, .. }`: `count >= 4`
-///
-/// Under these invariants, `Unknown < Exact < ExpTower < Hyper` with lexicographic field ordering
-/// is a mathematically sound total order with zero floating-point operations.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Order of the represented sizes or lower bounds, not a proof of the order
+/// of two unknown normal forms. Use the constructors to normalize towers:
+/// height 1 has top > MAX_EXACT_BITS, higher towers have top >= 64.
+/// A height-1 tower can overlap an already materialized exact value.
+/// Higher towers exceed every BigUint addressable by a u64 bit count.
+#[derive(Clone, Debug)]
 pub enum SizeRank {
     /// Unmeasured normal form (e.g. closure-interned demand proof); never beats any known size.
     Unknown,
-    /// Exact BLC bit-length (`b < 2^((1 << 20) + 1)`).
+    /// Materialized BLC bit-length.
     Exact(BigUint),
     /// Power-of-two tower `2^(2^(... height twos ... ^ top))`, plus `dead_lams` outer lambdas.
     ExpTower {
@@ -49,17 +41,7 @@ pub enum SizeRank {
 impl SizeRank {
     /// Construct a canonical `SizeRank` from an exact `BigUint`.
     pub fn from_exact(b: BigUint) -> Self {
-        let bits = b.bits();
-        if bits <= MAX_EXACT_BITS + 1 {
-            Self::Exact(b)
-        } else {
-            // `b >= 2^(bits - 1)` and `bits - 1 >= MAX_EXACT_BITS + 1 > (1 << 20)`.
-            Self::ExpTower {
-                height: 1,
-                top: bits - 1,
-                dead_lams: 0,
-            }
-        }
+        Self::Exact(b)
     }
 
     /// Construct a canonical `SizeRank` for `2^(2^(... height twos ... ^ top)) + 2 * dead_lams`.
@@ -93,7 +75,7 @@ impl SizeRank {
             return Self::from_exact(BigUint::from(2u8) + dead);
         }
         match arrows {
-            0 => Self::from_exact(BigUint::from(count.saturating_mul(2)) + dead),
+            0 => Self::from_exact((BigUint::from(count) << 1usize) + dead),
             1 => Self::from_exp_tower(1, count, dead_lams),
             2 => match count {
                 2 => Self::from_exact(BigUint::from(4u8) + dead),
@@ -239,20 +221,156 @@ impl fmt::Display for SizeRank {
     }
 }
 
+// For k >= 128, compute b - 2^k without allocating, where k is
+// the leading bit index. None means the residual exceeds u128.
+fn tower_tail(b: &BigUint, k: u64) -> Option<u128> {
+    let mut words = b.iter_u64_digits();
+    let lo = u128::from(words.next()?);
+    let hi = u128::from(words.next()?);
+    if words.next_back()? != 1 << (k % 64) || words.any(|w| w != 0) {
+        return None;
+    }
+    Some(lo | (hi << 64))
+}
+
+#[inline]
+fn cmp_tower(b: &BigUint, top: u64, dead: u64) -> Ordering {
+    let tail = u128::from(dead) << 1;
+    if top < 128 {
+        // Only possible for a directly constructed, non-canonical variant.
+        return b
+            .to_u128()
+            .map_or(Ordering::Greater, |v| v.cmp(&small_tower(top, dead)));
+    }
+    match b.bits().saturating_sub(1).cmp(&top) {
+        Ordering::Equal => tower_tail(b, top).map_or(Ordering::Greater, |t| t.cmp(&tail)),
+        ord => ord,
+    }
+}
+
+impl PartialEq for SizeRank {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for SizeRank {}
+
+impl std::hash::Hash for SizeRank {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        use SizeRank::*;
+        // Equal exact and symbolic values share the same hash key.
+        match self {
+            Unknown => 0u8.hash(state),
+            ExpTower {
+                height: 0,
+                top,
+                dead_lams,
+            } => Self::from_exp_tower(0, *top, *dead_lams).hash(state),
+            Exact(b) => {
+                let k = b.bits().saturating_sub(1);
+                if k >= 128 {
+                    if let Some(tail) = tower_tail(b, k) {
+                        return (2u8, 1u64, k, tail).hash(state);
+                    }
+                }
+                (1u8, b).hash(state);
+            }
+            ExpTower {
+                height: 1,
+                top,
+                dead_lams,
+            } if *top < 128 => {
+                (1u8, BigUint::from(small_tower(*top, *dead_lams))).hash(state);
+            }
+            ExpTower {
+                height,
+                top,
+                dead_lams,
+            } => (2u8, height, top, u128::from(*dead_lams) << 1).hash(state),
+            Hyper {
+                arrows,
+                count,
+                dead_lams,
+            } => (3u8, arrows, count, dead_lams).hash(state),
+        }
+    }
+}
+
+fn small_tower(top: u64, dead: u64) -> u128 {
+    (1u128 << top) + (u128::from(dead) << 1)
+}
+
 impl PartialOrd for SizeRank {
+    #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for SizeRank {
+    #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
+        use SizeRank::*;
+        match (self, other) {
+            (Exact(a), Exact(b)) => a.cmp(b),
+            // The common mixed pair needs only the length of the existing integer.
+            (Exact(b), ExpTower { height: 1, top, .. })
+                if *top >= 128 && b.iter_u64_digits().len() as u64 <= *top / 64 =>
+            {
+                Ordering::Less
+            }
+            (ExpTower { height: 1, top, .. }, Exact(b))
+                if *top >= 128 && b.iter_u64_digits().len() as u64 <= *top / 64 =>
+            {
+                Ordering::Greater
+            }
+            _ => self.cmp_symbolic(other),
+        }
+    }
+}
+
+impl SizeRank {
+    fn cmp_symbolic(&self, other: &Self) -> Ordering {
         use SizeRank::*;
         match (self, other) {
             (Unknown, Unknown) => Ordering::Equal,
             (Unknown, _) => Ordering::Less,
             (_, Unknown) => Ordering::Greater,
-            (Exact(a), Exact(b)) => a.cmp(b),
+            (Exact(_), Exact(_)) => unreachable!(),
+            // Raw zero-height variants denote top + 2 * dead_lams.
+            (
+                ExpTower {
+                    height: 0,
+                    top,
+                    dead_lams,
+                },
+                rhs,
+            ) => SizeRank::from_exp_tower(0, *top, *dead_lams).cmp(rhs),
+            (
+                lhs,
+                ExpTower {
+                    height: 0,
+                    top,
+                    dead_lams,
+                },
+            ) => lhs.cmp(&SizeRank::from_exp_tower(0, *top, *dead_lams)),
+            (
+                Exact(b),
+                ExpTower {
+                    height: 1,
+                    top,
+                    dead_lams,
+                },
+            ) => cmp_tower(b, *top, *dead_lams),
+            (
+                ExpTower {
+                    height: 1,
+                    top,
+                    dead_lams,
+                },
+                Exact(b),
+            ) => cmp_tower(b, *top, *dead_lams).reverse(),
             (Exact(_), _) => Ordering::Less,
             (_, Exact(_)) => Ordering::Greater,
             (
@@ -266,7 +384,13 @@ impl Ord for SizeRank {
                     top: t2,
                     dead_lams: d2,
                 },
-            ) => (*h1, *t1, *d1).cmp(&(*h2, *t2, *d2)),
+            ) => {
+                if *h1 == 1 && *h2 == 1 && *t1 < 128 && *t2 < 128 {
+                    small_tower(*t1, *d1).cmp(&small_tower(*t2, *d2))
+                } else {
+                    (*h1, *t1, *d1).cmp(&(*h2, *t2, *d2))
+                }
+            }
             (ExpTower { .. }, Hyper { .. }) => Ordering::Less,
             (Hyper { .. }, ExpTower { .. }) => Ordering::Greater,
             (
