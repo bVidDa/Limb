@@ -17,7 +17,10 @@ use limb_eval::Engine;
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
-const PERSISTENT_SEED_LEN: usize = 1 << 22;
+#[cfg(not(target_arch = "wasm32"))]
+const PERSISTENT_SEED_LEN: usize = 1 << 24;
+#[cfg(target_arch = "wasm32")]
+const PERSISTENT_SEED_LEN: usize = 1 << 20;
 const PERSISTENT_SEED_THRESHOLD: u64 = 131_072;
 
 /// Configuration for [`Queue`].

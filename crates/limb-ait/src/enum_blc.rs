@@ -323,7 +323,8 @@ pub fn split_prefixes_filtered(
         return vec![root];
     }
     let mut out = Vec::with_capacity(target_tasks * 2);
-    split_recursive(&tbl, root, threshold, 0, &mut out);
+    let max_depth = if bits >= 42 { 18 } else { 14 };
+    split_recursive(&tbl, root, threshold, 0, max_depth, &mut out);
     bit_reverse_interleave(&mut out);
     out
 }
@@ -333,12 +334,13 @@ fn split_recursive(
     state: PrefixState,
     threshold: u128,
     split_depth: usize,
+    max_depth: usize,
     out: &mut Vec<PrefixState>,
 ) {
     if state.weight == 0 {
         return;
     }
-    if state.weight <= threshold || split_depth >= 14 || state.index + 2 >= MAX_NODES {
+    if state.weight <= threshold || split_depth >= max_depth || state.index + 2 >= MAX_NODES {
         out.push(state);
         return;
     }
@@ -422,7 +424,7 @@ fn split_recursive(
         if child.budget == 0 {
             out.push(child);
         } else {
-            split_recursive(tbl, child, threshold, split_depth + 1, out);
+            split_recursive(tbl, child, threshold, split_depth + 1, max_depth, out);
         }
     }
 }

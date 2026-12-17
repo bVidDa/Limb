@@ -1,12 +1,14 @@
 //! High-throughput bounded-memory interval processing and range census.
 //!
-//! Uses `limb-arith` 1-step affine projections, a 128-slot per-block destination cache,
-//! and a read-only 2-byte `Cost` seed prefix (up to 2^20 entries) shared across workers.
+//! Uses `limb-arith` 1-step affine projections, a 512-slot per-block destination cache,
+//! and a read-only 2-byte `Cost` seed prefix shared across workers.
 //! Parallelizes via Rayon on native targets and falls back seamlessly to sequential on `wasm32`.
 
 use crate::{Engine, Limits, Rank, ResultRow, Status};
+use limb_codec::{edges, lid, Node, APP};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -16,7 +18,8 @@ pub enum Mode {
     Parallel,
 }
 
-const BLOCK: usize = 32_768;
+const BLOCK: usize = 65_536;
+const SLOTS: usize = 512;
 
 #[derive(Clone, Copy)]
 struct Cost(u16);
@@ -102,56 +105,55 @@ fn block_into<R: Row>(
         && limits.context == 0
         && limits.steps > 0
         && len >= 1024;
-    if use_proj {
-        limb_arith::project_into_buf(start, len, R::NONE, targets);
-    } else {
-        targets.clear();
-    }
-    const SLOTS: usize = 128;
-    let mut normal = [0usize; SLOTS];
     rows.clear();
     rows.reserve(len);
-    for i in 0..len {
+    if !use_proj {
+        for i in 0..len {
+            rows.push(R::resolve(engine, start + i as u64, limits, mode)?);
+        }
+        return Some(());
+    }
+    limb_arith::project_into_buf(start, len, R::NONE, targets);
+    let proj = &targets[..len];
+    let mut normal = [0usize; SLOTS];
+    for (i, &raw_y) in proj.iter().enumerate() {
         let n = start + i as u64;
-        if let Some(y) = targets
-            .get(i)
-            .copied()
-            .filter(|&y| y != R::NONE)
-            .map(Into::<u64>::into)
-            .filter(|&y| y != n)
-        {
-            let prev = if y >= start && y < n {
-                rows.get((y - start) as usize)
-            } else {
-                seed.get(usize::try_from(y).ok()?)
-            };
-            let prior = match prev {
-                Some(r) => r.clone().reuse(limits.steps),
-                None => {
-                    let slot = &mut normal[y as usize % SLOTS];
-                    if *slot != 0 && targets[*slot - 1] == targets[i] {
-                        rows.push(rows[*slot - 1].clone());
-                        continue;
+        if raw_y != R::NONE {
+            let y: u64 = raw_y.into();
+            if y != n {
+                let prev = if y >= start && y < n {
+                    rows.get((y - start) as usize)
+                } else {
+                    seed.get(usize::try_from(y).ok()?)
+                };
+                let prior = match prev {
+                    Some(r) => r.clone().reuse(limits.steps),
+                    None => {
+                        let slot = &mut normal[y as usize & (SLOTS - 1)];
+                        if *slot != 0 && proj[*slot - 1] == raw_y {
+                            rows.push(rows[*slot - 1].clone());
+                            continue;
+                        }
+                        let row = R::resolve(
+                            engine,
+                            y,
+                            Limits {
+                                steps: limits.steps - 1,
+                                ..limits
+                            },
+                            mode,
+                        )
+                        .and_then(|r| r.reuse(limits.steps));
+                        if row.is_some() {
+                            *slot = i + 1;
+                        }
+                        row
                     }
-                    let row = R::resolve(
-                        engine,
-                        y,
-                        Limits {
-                            steps: limits.steps - 1,
-                            ..limits
-                        },
-                        mode,
-                    )
-                    .and_then(|r| r.reuse(limits.steps));
-                    if row.is_some() {
-                        *slot = i + 1;
-                    }
-                    row
+                };
+                if let Some(r) = prior {
+                    rows.push(r);
+                    continue;
                 }
-            };
-            if let Some(r) = prior {
-                rows.push(r);
-                continue;
             }
         }
         rows.push(R::resolve(engine, n, limits, mode)?);
@@ -179,6 +181,52 @@ fn block<R: Row>(start: u64, len: usize, limits: Limits, mode: Mode, seed: &[R])
 /// Direct 1-step negative link `(lid, target, compressed_path)` short-circuited during scan.
 pub type DirectLink = (u64, u64, &'static str);
 
+fn catalog_path_pool() -> &'static [&'static str] {
+    static PATHS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        let mut paths: Vec<&'static str> = limb_arith::catalog_with_paths()
+            .iter()
+            .map(|&(_, p)| p)
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        paths
+    })
+}
+
+fn lazy_redex_path(n: u64, y: u64, tree: &mut Vec<Node>) -> Option<&'static str> {
+    if let Some((sy, path)) = limb_arith::shortcut_with_path(n) {
+        if sy == y {
+            return Some(path);
+        }
+    }
+    lid::decode(n, 0, tree)?;
+    let pos = edges::first_redex(tree)?;
+    if pos == 0 {
+        return Some("r");
+    }
+    let mut buf = [0u8; 64];
+    let mut len = 0usize;
+    let mut i = 0usize;
+    while i < pos {
+        let node = *tree.get(i)?;
+        if node.v != APP || node.right <= i || len >= buf.len() {
+            return None;
+        }
+        if pos < node.right {
+            buf[len] = b'0';
+            i += 1;
+        } else {
+            buf[len] = b'1';
+            i = node.right;
+        }
+        len += 1;
+    }
+    let path = std::str::from_utf8(&buf[..len]).ok()?;
+    let pool = catalog_path_pool();
+    pool.binary_search(&path).ok().map(|idx| pool[idx])
+}
+
 #[allow(clippy::too_many_arguments)]
 fn block_scan_cost<const FILTER: bool>(
     start: u64,
@@ -188,7 +236,7 @@ fn block_scan_cost<const FILTER: bool>(
     seed: &[Cost],
     engine: &mut Engine,
     targets: &mut Vec<u32>,
-    rules: &mut Vec<u16>,
+    tree_buf: &mut Vec<Node>,
     rows: &mut Vec<Cost>,
     is_known_neg: &(impl Fn(u64) -> bool + Sync),
 ) -> Option<(Scan, Vec<DirectLink>)> {
@@ -196,26 +244,29 @@ fn block_scan_cost<const FILTER: bool>(
         && limits.context == 0
         && limits.steps > 0
         && len >= 1024;
-    let catalog = if FILTER && use_proj {
-        limb_arith::project_with_rules_into_buf(start, len, u32::MAX, targets, rules);
-        limb_arith::catalog_with_paths()
-    } else {
-        if use_proj {
-            limb_arith::project_into_buf(start, len, u32::MAX, targets);
-        } else {
-            targets.clear();
-        }
-        &[]
-    };
-    const SLOTS: usize = 128;
-    let mut normal = [0usize; SLOTS];
     rows.clear();
     rows.reserve(len);
     let mut scan = Scan::default();
     let mut direct_links = Vec::new();
-    for i in 0..len {
+    if !use_proj {
+        for i in 0..len {
+            let n = start + i as u64;
+            let cost = Cost::resolve(engine, n, limits, mode)?;
+            let status = cost.status();
+            rows.push(cost);
+            scan.counts[status as usize] += 1;
+            if status != Status::Normal {
+                scan.exceptions.push((n, status));
+            }
+        }
+        return Some((scan, direct_links));
+    }
+    limb_arith::project_into_buf(start, len, u32::MAX, targets);
+    let proj = &targets[..len];
+    let mut normal = [0usize; SLOTS];
+    for (i, &y32) in proj.iter().enumerate() {
         let n = start + i as u64;
-        if let Some(y32) = targets.get(i).copied().filter(|&y| y != u32::MAX) {
+        if y32 != u32::MAX {
             let y = u64::from(y32);
             if y != n {
                 let prev = if y >= start && y < n {
@@ -232,24 +283,28 @@ fn block_scan_cost<const FILTER: bool>(
                         continue;
                     }
                     if FILTER && y < n && is_known_neg(y) {
-                        rows.push(Cost::new(Status::Cycle, 0));
-                        scan.counts[Status::Cycle as usize] += 1;
-                        direct_links.push((n, y, catalog[rules[i] as usize].1));
-                        continue;
+                        if let Some(path) = lazy_redex_path(n, y, tree_buf) {
+                            rows.push(Cost::new(Status::Cycle, 0));
+                            scan.counts[Status::Cycle as usize] += 1;
+                            direct_links.push((n, y, path));
+                            continue;
+                        }
                     }
                 } else {
-                    let slot = &mut normal[y as usize % SLOTS];
-                    if *slot != 0 && targets[*slot - 1] == y32 {
+                    let slot = &mut normal[y as usize & (SLOTS - 1)];
+                    if *slot != 0 && proj[*slot - 1] == y32 {
                         let reused = rows[*slot - 1];
                         rows.push(reused);
                         scan.counts[Status::Normal as usize] += 1;
                         continue;
                     }
                     if FILTER && y < n && is_known_neg(y) {
-                        rows.push(Cost::new(Status::Cycle, 0));
-                        scan.counts[Status::Cycle as usize] += 1;
-                        direct_links.push((n, y, catalog[rules[i] as usize].1));
-                        continue;
+                        if let Some(path) = lazy_redex_path(n, y, tree_buf) {
+                            rows.push(Cost::new(Status::Cycle, 0));
+                            scan.counts[Status::Cycle as usize] += 1;
+                            direct_links.push((n, y, path));
+                            continue;
+                        }
                     }
                     if let Some(reused) = Cost::resolve(
                         engine,
@@ -464,8 +519,12 @@ fn build_seed_rows(len: usize, limits: Limits, mode: Mode) -> Option<Vec<Cost>> 
     if len <= BLOCK {
         return block::<Cost>(0, len, limits, mode, &[]);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    const SEED_PREFIX_CAP: usize = 1 << 21;
+    #[cfg(target_arch = "wasm32")]
+    const SEED_PREFIX_CAP: usize = 1 << 18;
     let prefix_len = if limits.context == 0 && limits.steps > 0 {
-        (len / 12).min(1 << 18)
+        (len / 12).min(SEED_PREFIX_CAP)
     } else {
         0
     };
@@ -652,11 +711,11 @@ fn scan_impl<const FILTER: bool>(
                     (
                         Engine::default(),
                         Vec::<u32>::new(),
-                        Vec::<u16>::new(),
+                        Vec::<Node>::new(),
                         Vec::<Cost>::new(),
                     )
                 },
-                |(engine, targets, rules, rows), j| {
+                |(engine, targets, tree_buf, rows), j| {
                     let offset = j * BLOCK;
                     let begin = rem_start + offset as u64;
                     block_scan_cost::<FILTER>(
@@ -667,7 +726,7 @@ fn scan_impl<const FILTER: bool>(
                         seed_rows,
                         engine,
                         targets,
-                        rules,
+                        tree_buf,
                         rows,
                         &is_known_neg,
                     )
@@ -681,7 +740,7 @@ fn scan_impl<const FILTER: bool>(
         }
         return Some((result, direct_links));
     }
-    let (mut engine, mut targets, mut rules, mut rows) =
+    let (mut engine, mut targets, mut tree_buf, mut rows) =
         (Engine::default(), Vec::new(), Vec::new(), Vec::new());
     for j in chunks {
         let offset = j * BLOCK;
@@ -694,7 +753,7 @@ fn scan_impl<const FILTER: bool>(
             seed_rows,
             &mut engine,
             &mut targets,
-            &mut rules,
+            &mut tree_buf,
             &mut rows,
             &is_known_neg,
         )?;
@@ -770,7 +829,7 @@ mod tests {
             let mut reference = Engine::default();
             let mut expected = [0; 4];
             let mut prev = 0;
-            for len in [2 * BLOCK - 1, 2 * BLOCK, 100_000, 4 * BLOCK - 1, 4 * BLOCK] {
+            for len in [100_000, 2 * BLOCK - 1, 2 * BLOCK, 4 * BLOCK - 1, 4 * BLOCK] {
                 for n in prev..len {
                     let r = reference.normalize(&Rank::Small(n as u64), limits).unwrap();
                     expected[r.status as usize] += 1;

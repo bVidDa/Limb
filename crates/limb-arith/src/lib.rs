@@ -149,15 +149,58 @@ pub fn project_into_buf<T: Copy + TryFrom<u64>>(
 ) {
     targets.clear();
     targets.resize(len, none);
+    if len == 0 {
+        return;
+    }
+    let small_range = start
+        .checked_add(len as u64)
+        .is_some_and(|end| end <= u64::from(u32::MAX));
+    let out = targets.as_mut_slice();
     for &(a, b, c, e) in catalog() {
         let q = start.saturating_sub(a).div_ceil(b);
-        let Ok(mut i) = usize::try_from(a as u128 + b as u128 * q as u128 - start as u128) else {
-            continue;
+        let mut i = if small_range {
+            let Some(pos) = b.checked_mul(q).and_then(|bq| a.checked_add(bq)) else {
+                continue;
+            };
+            let diff = pos - start;
+            if diff >= len as u64 {
+                continue;
+            }
+            diff as usize
+        } else {
+            let Ok(idx) = usize::try_from(a as u128 + b as u128 * q as u128 - start as u128) else {
+                continue;
+            };
+            if idx >= len {
+                continue;
+            }
+            idx
         };
         let step = usize::try_from(b).unwrap_or(usize::MAX);
+        if small_range {
+            let hits = ((len - 1 - i) as u64) / b;
+            let fits_u64 = q
+                .checked_add(hits)
+                .and_then(|q_max| e.checked_mul(q_max))
+                .and_then(|eq| c.checked_add(eq))
+                .is_some();
+            if fits_u64 {
+                let mut y = c + e * q;
+                if step >= len {
+                    out[i] = T::try_from(y).unwrap_or(none);
+                } else {
+                    while i < len {
+                        out[i] = T::try_from(y).unwrap_or(none);
+                        y = y.wrapping_add(e);
+                        i += step;
+                    }
+                }
+                continue;
+            }
+        }
         let mut y = u128::from(c) + u128::from(e) * u128::from(q);
         while i < len {
-            targets[i] = u64::try_from(y)
+            out[i] = u64::try_from(y)
                 .ok()
                 .and_then(|v| T::try_from(v).ok())
                 .unwrap_or(none);
@@ -352,6 +395,32 @@ mod tests {
                     "overflowing rule must not write sentinel u64::MAX"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn project_u64_fast_path_matches_u128_reference_across_boundaries() {
+        let mut fast_u64 = Vec::new();
+        let mut ref_u64 = Vec::new();
+        let mut fast_u32 = Vec::new();
+        let mut ref_u32 = Vec::new();
+        let mut rules = Vec::new();
+
+        for (start, len) in [
+            (0u64, 100_000usize),
+            (u64::from(u32::MAX) - 4096, 4096),
+            (u64::from(u32::MAX) - 2048, 4096),
+            (u64::from(u32::MAX) + 1, 4096),
+            (10_000_000_000, 4096),
+            (u64::MAX - 2048, 2048),
+        ] {
+            project_into_buf(start, len, u64::MAX, &mut fast_u64);
+            project_with_rules_into_buf(start, len, u64::MAX, &mut ref_u64, &mut rules);
+            assert_eq!(fast_u64, ref_u64, "u64 mismatch at {start}..+{len}");
+
+            project_into_buf(start, len, u32::MAX, &mut fast_u32);
+            project_with_rules_into_buf(start, len, u32::MAX, &mut ref_u32, &mut rules);
+            assert_eq!(fast_u32, ref_u32, "u32 mismatch at {start}..+{len}");
         }
     }
 }

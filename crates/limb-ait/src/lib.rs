@@ -13,6 +13,7 @@
 
 pub mod bb;
 pub mod census;
+pub mod census_fast;
 pub mod certs;
 pub mod enum_blc;
 pub mod omega;
@@ -22,7 +23,11 @@ pub mod solomonoff;
 
 pub use bb::{bb_range, eval_bb_witness, BbEntry, BB35_EXPECTED_BITS, BB35_WITNESS};
 pub use census::{census_range, CensusConfig, CensusReport, CensusRow, NodeProver};
-pub use certs::{format_blc_certs, prove_blc_divergence, BlcCert};
+pub use census_fast::{
+    inline_tier1_check, lift_dead_outer_cert, pack_blc_bits, table_is_unit_from1, unpack_blc_bits,
+    CompactBlcCert,
+};
+pub use certs::{format_blc_certs, format_blc_pool, prove_blc_divergence, write_blc_pool, BlcCert};
 pub use enum_blc::{
     a114852, a114852_table, blc_width, count_table_u128, enumerate_closed, enumerate_prefix,
     split_prefixes, PrefixState, MAX_BLC_BITS,
