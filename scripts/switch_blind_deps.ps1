@@ -6,7 +6,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Manifest = Join-Path (Split-Path -Parent $PSScriptRoot) "crates\limb-blind\Cargo.toml"
+$Root = Split-Path -Parent $PSScriptRoot
+$Manifest = Join-Path (Join-Path (Join-Path $Root "crates") "limb-blind") "Cargo.toml"
 $Text = [System.IO.File]::ReadAllText($Manifest)
 
 foreach ($crate in @("blind-bigint", "blind-codec", "blind-ir", "blind-core")) {

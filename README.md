@@ -18,7 +18,7 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  Pimp-PLIM  (v0.6.0) — Unified .xd language & dual-engine compiler      │
 │  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp-rpc-1          │
-│  Pure-β functions + loops fused into Blind PIDs & Limb LIDs · Lean 4    │
+│  FastDag/Tetrate · 0-open census · Compact loops · --opt · 13 Lean mods │
 └───────────────────┬─────────────────────────────────┬───────────────────┘
                     │ depends on                      │ depends on
                     ▼                                 ▼
@@ -77,6 +77,10 @@ Start with [`AGENTS.md`](AGENTS.md) (invariants, verification runbook, and guard
 | [`docs/BRIDGE_CONTRACT.md`](docs/BRIDGE_CONTRACT.md) | `limb-rpc-1` NDJSON schema, `limb-py`, `limb-blind`, `limb-counter-ir-1`, and Lean CLI |
 | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Measured benchmarks, `limb-blind` speedups, and verification gate metrics |
 | [`docs/DEAD_ENDS.md`](docs/DEAD_ENDS.md) | Verified dead ends (`Ω_λ < 129/1024` static/affine wall; root-workspace optional `blind-*`) |
+
+## Acknowledgments
+
+Special thanks to [rain-1](https://github.com/rain-1) ([`lambweh`](https://github.com/rain-1/lambweh)) for his immediate response and for inspiring me to bring this milestone across the finish line today, and to [John Tromp](https://github.com/tromp) for his support sharing this discovery.
 
 ## License
 

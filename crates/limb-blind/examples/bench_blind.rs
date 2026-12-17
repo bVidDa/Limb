@@ -498,7 +498,7 @@ fn main() {
     }]);
     let add_p = compile_ast(&[ord(&[0], &[], &[1]), ord(&[2], &[], &[1])]);
 
-    println!("limb-blind v0.9.0 benchmark (pure-beta limb-eval vs BlindSession)");
+    println!("limb-blind v1.1.0 benchmark (pure-beta limb-eval vs BlindSession)");
     println!("{}", "-".repeat(108));
 
     for t in [20u64, 24, 28, 30] {
