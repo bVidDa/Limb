@@ -75,6 +75,8 @@ pub use unitaries::{
 
 pub mod counter_marks;
 pub mod counter_marks_synth;
+pub mod ctl;
 pub mod ind_schemes;
 pub mod indexed_marks;
+pub mod relay;
 pub mod towers2;

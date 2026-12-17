@@ -851,12 +851,12 @@ fn collect_redexes(t: &SchemeTerm, cur: &mut String, out: &mut Vec<String>) {
 
 fn leftmost_step(cur: &SchemeTerm) -> Option<(String, SchemeTerm)> {
     let (mut h, mut p) = (cur, String::from("r"));
-    while let App(f, _) = h {
-        if matches!(f.as_ref(), Lam(_)) {
+    while let Lam(b) | App(b, _) = h {
+        if matches!(h, App(f, _) if matches!(f.as_ref(), Lam(_))) {
             break;
         }
         p.push('0');
-        h = f;
+        h = b;
     }
     let next = contract(cur, &p)?;
     next.fits_budget(256).then_some((p, next))
