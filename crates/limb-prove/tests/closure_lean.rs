@@ -1,4 +1,4 @@
-//! End-to-end automated closure cascade + live Lean 4.36.0 kernel verification across
+//! End-to-end automated closure cascade + live Lean 4.37.0 kernel verification across
 //! `Verify.lean` (extended tables), `Routes.lean`, `Theory/Rates.lean`, `Theory/Patterns.lean`,
 //! and `Theory/Schemes.lean` (including multi-phase cycles).
 
@@ -316,7 +316,7 @@ fn closure_cascade_200_open_cases_and_lean_audit() {
         assert_eq!(rem.len(), 0, "all fallback golden open cases must close");
     }
 
-    // Live Lean 4.36.0 audit of EVERY certificate category!
+    // Live Lean 4.37.0 audit of EVERY certificate category!
     let mut all_routes = routes_s1;
     all_routes.extend(routes_ext);
     if !all_routes.is_empty() {

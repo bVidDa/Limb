@@ -1,4 +1,4 @@
-//! Lean 4.36.0 certificate emission for both normal forms (`N`) and divergence (`C`).
+//! Lean 4.37.0 certificate emission for both normal forms (`N`) and divergence (`C`).
 //!
 //! Emits the exact wire format verified by `lean/Verify.lean`.
 

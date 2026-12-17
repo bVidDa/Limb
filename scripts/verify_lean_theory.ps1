@@ -4,9 +4,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$LeanBin = Join-Path (& lean --print-prefix) "bin"
-$lean = Join-Path $LeanBin "lean.exe"
-$OutDir = Join-Path $Root "target\lean"
+$IsWin = ($env:OS -eq "Windows_NT") -or ($PSVersionTable.Platform -eq "Win32NT")
+$LeanBin = Join-Path (& lean --print-prefix).Trim() "bin"
+$lean = Join-Path $LeanBin $(if ($IsWin) { "lean.exe" } else { "lean" })
+$OutDir = Join-Path (Join-Path $Root "target") "lean"
 $TheoryOutDir = Join-Path $OutDir "Theory"
 New-Item -ItemType Directory -Force -Path $TheoryOutDir | Out-Null
 
@@ -159,12 +160,15 @@ $prevPath = $env:PATH
 $prevLeanPath = $env:LEAN_PATH
 Push-Location $Root
 try {
-    $env:PATH = "$LeanBin;$env:PATH"
+    $pathSep = [System.IO.Path]::PathSeparator
+    $env:PATH = "$LeanBin$pathSep$env:PATH"
     $env:LEAN_PATH = $OutDir
+    $leanDir = Join-Path $Root "lean"
+    $theoryLeanDir = Join-Path $leanDir "Theory"
 
     foreach ($base in $BaseModules) {
         $olean = Join-Path $OutDir "$base.olean"
-        $src = Join-Path $Root "lean\$base.lean"
+        $src = Join-Path $leanDir "$base.lean"
         if ($RebuildBase -or -not (Test-Path $olean)) {
             if (-not (Test-Path $src)) {
                 throw "Missing base dependency: neither $olean nor $src exists"
@@ -180,7 +184,7 @@ try {
     Write-Host "==> Compiling $($TheoryModules.Count) Lean 4 theory modules in lean/Theory/" -ForegroundColor Cyan
     $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
     foreach ($mod in $TheoryModules) {
-        $src = Join-Path $Root "lean\Theory\$mod.lean"
+        $src = Join-Path $theoryLeanDir "$mod.lean"
         $olean = Join-Path $TheoryOutDir "$mod.olean"
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $out = & $lean -R lean -o $olean $src 2>&1

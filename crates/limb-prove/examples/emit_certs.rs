@@ -1,4 +1,4 @@
-//! Emit real Lean 4.36.0 normalization (`N`) and divergence (`C`) certificates for
+//! Emit real Lean 4.37.0 normalization (`N`) and divergence (`C`) certificates for
 //! census exceptions and golden witnesses, ready for live verification by `lean/Verify.lean`.
 //!
 //! Usage:

@@ -1,4 +1,4 @@
-//! Live Lean 4.36.0 verification suite for Wave 4 Zero-TCB prover breakthroughs:
+//! Live Lean 4.37.0 verification suite for Wave 4 Zero-TCB prover breakthroughs:
 //! - CDCL SAT `Tag P` synthesizer (`counter_marks_synth`) closing `41b #7` (`275369577`),
 //!   `41b #6` (`169647081`), `127049517`, and `120790017` + rejecting normals
 //! - Demand-guided `Patterns.lean` (`demand_status` + `find_pattern_demand_guided`) closing

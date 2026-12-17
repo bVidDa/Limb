@@ -1,5 +1,5 @@
 //! Parametric scheme prover (`schemes.rs`), WHNF divergence memory (`memory.rs`),
-//! and live Lean 4.36.0 kernel roundtrip verification via `lean/Audit.lean`.
+//! and live Lean 4.37.0 kernel roundtrip verification via `lean/Audit.lean`.
 
 use limb_prove::memory::DivergenceMemory;
 use limb_prove::schemes::{
@@ -112,7 +112,7 @@ fn golden_schemes_and_lean_roundtrip() {
     assert!(find_scheme_with_opts(86_857_281, 16, 1024, false).is_some());
     assert!(find_scheme_with_opts(883, 16, 1024, false).is_none());
 
-    // Live Lean 4.36.0 kernel verification of all 10 emitted schemes.
+    // Live Lean 4.37.0 kernel verification of all 10 emitted schemes.
     let batch = format_scheme_batch(&certs);
     let expected = certs.len().to_string();
     if let Some(out) = run_lean_audit(&["schemes", "-", &expected], &batch) {
@@ -122,7 +122,7 @@ fn golden_schemes_and_lean_roundtrip() {
         );
     }
 
-    // Invalid scheme must be rejected by Lean 4.36.0.
+    // Invalid scheme must be rejected by Lean 4.37.0.
     let bad = "H 0 - r r v0 lv0 - r v0\n";
     if let Some(output) = run_lean_audit_raw(&["schemes", "-", "1"], bad) {
         assert!(
@@ -207,7 +207,7 @@ fn golden_divergence_memory_and_lean_roundtrip() {
     assert!(cache_only.propose(25_347_033, 0, 1024, false).is_none());
     assert!(cache_only.propose(21_185, 0, 1024, false).is_none());
 
-    // Live Lean 4.36.0 audit of the golden memory batch.
+    // Live Lean 4.37.0 audit of the golden memory batch.
     let batch = mem.format_lean();
     assert!(batch.starts_with("5\n"));
     if let Some(out) = run_lean_audit(&["memory", "-"], &batch) {
@@ -218,7 +218,7 @@ fn golden_divergence_memory_and_lean_roundtrip() {
     }
 
     // Sweep over [0, 5000) (pasos=8, nodos=1024, multiphase=true):
-    // 12 entries (including 4761 and multiphase H/R), all audited live in Lean 4.36.0.
+    // 12 entries (including 4761 and multiphase H/R), all audited live in Lean 4.37.0.
     let mut sweep = DivergenceMemory::new();
     for lid in 0..5_000u64 {
         sweep.propose(lid, 8, 1024, true);

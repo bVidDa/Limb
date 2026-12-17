@@ -1,5 +1,5 @@
 //! Deterministic seeded differential fuzzing for `limb-codec`, `limb-eval`, `limb-prove`,
-//! and live Lean 4.36.0 `BlcVerify.lean` (`BN`, `B`, `BH`, `BR`, `BP`, `BA`, `BS`).
+//! and live Lean 4.37.0 `BlcVerify.lean` (`BN`, `B`, `BH`, `BR`, `BP`, `BA`, `BS`).
 
 use limb_codec::{
     blc,
@@ -83,13 +83,18 @@ fn tree_to_unitary_tape(tree: &[Node], ctx: u64) -> Vec<u64> {
     out
 }
 
-fn run_lean_blc(payload: &str, expected: Option<usize>) -> Output {
+fn run_lean_blc(payload: &str, expected: Option<usize>) -> Option<Output> {
     let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
         "../../target/lean/limb_verify.exe"
     } else {
         "../../target/lean/limb_verify"
     });
-    assert!(exe.exists(), "missing Lean verifier at {}", exe.display());
+    if !exe.exists() {
+        if std::env::var_os("LIMB_REQUIRE_LEAN").is_some() {
+            panic!("missing Lean verifier at {}", exe.display());
+        }
+        return None;
+    }
     let mut cmd = Command::new(exe);
     cmd.args(["blc", "-"]);
     if let Some(n) = expected {
@@ -106,7 +111,7 @@ fn run_lean_blc(payload: &str, expected: Option<usize>) -> Output {
         .unwrap()
         .write_all(payload.as_bytes())
         .unwrap();
-    c.wait_with_output().unwrap()
+    Some(c.wait_with_output().unwrap())
 }
 
 #[test]
@@ -373,7 +378,10 @@ fn fuzz_batched_lean_blc_verify_and_mutation_rejection() {
         .chain(&batch.clines)
         .map(|l| format!("{l}\n"))
         .collect();
-    let out = run_lean_blc(&payload, Some(batch.clines.len()));
+    let Some(out) = run_lean_blc(&payload, Some(batch.clines.len())) else {
+        eprintln!("skipping live Lean BLC fuzz verification: limb_verify not built");
+        return;
+    };
     assert!(
         out.status.success(),
         "{}",
@@ -394,6 +402,7 @@ fn fuzz_batched_lean_blc_verify_and_mutation_rejection() {
             format!("BS H {b_bn} - r r aallaav1v1av0v0llaav1v1av0v0v0 lv0 r0,r r av0v0\n"),
         ),
     ] {
-        assert!(!run_lean_blc(&bad, None).status.success(), "accepted {tag}");
+        let rej = run_lean_blc(&bad, None).expect("limb_verify available");
+        assert!(!rej.status.success(), "accepted {tag}");
     }
 }

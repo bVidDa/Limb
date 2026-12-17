@@ -1,4 +1,4 @@
-# Architecture Overview (`v1.0.1`)
+# Architecture Overview (`v1.0.2`)
 
 `Limb-TILC` is organized as a strictly **acyclic** 6-crate pure-core Rust workspace plus `limb-cli` (including the `limb rpc` NDJSON server and `limb extract-ir`), two excluded standalone optional bridges (`crates/limb-py` 68-symbol PyO3 extension and `crates/limb-blind` pure-$\beta$ `Blind` accelerator), an independent Python reference oracle (`python/limb/oracle.py`), pure-Python algebraic DSL (`python/limb/expr.py`), stdlib `mmap` class reader (`python/limb/classes.py`), optional standalone SAT table synthesizer (`tools/synth_tables.py`), and a self-contained 37-file Lean 4.37.0 formal verification kernel + engine-theory suite (`lean/`).
 
@@ -38,7 +38,7 @@
   - **21-module native verifier (`target\lean\limb_verify.exe`)** supporting 14 streaming modes (`certs`, `links`, `routes`, `blc` [14 tags: `BN`/`B`/`BH`/`BR`/`BP`/`BA`/`BS`/`BU`/`BNR`/`BI`/`BInd`/`BC`/`BIx`/`BT2`], `schemes`, `memory`, `patterns`, `rates`, `intersections`, `unitaries`, `indschemes`, `countermarks`, `indexedmarks`, `towers2`) + parallel runner `scripts/verify_lean_parallel.ps1`.
   - **37 / 37 `.lean` files & 219 / 219 theorems audited (`scripts/audit_all_lean.ps1`):** `14` root kernel modules (`106` theorems, incl. 4-module `OmegaVerify`) + `23` `lean/Theory/*` modules (`113` theorems), zero Mathlib dependencies, `0` warnings, `0` forbidden constructs, strictly `[propext, Classical.choice, Quot.sound]`.
 
-## 2. Complete Module Map (`v1.0.1`)
+## 2. Complete Module Map (`v1.0.2`)
 
 | Crate / Path | Responsibility | Key Entry Points |
 |---|---|---|

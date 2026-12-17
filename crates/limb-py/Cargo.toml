@@ -1,6 +1,6 @@
 [package]
 name = "limb-py"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 authors = ["David Beteta"]
 license = "MIT OR Apache-2.0"

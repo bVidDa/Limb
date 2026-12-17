@@ -1,6 +1,6 @@
 //! Live automated closure of the `[0, 100M)` frontier (`22` open LIDs from v0.4.0)
 //! verifying `< 10` remaining open automatically with zero per-LID hacks, plus live
-//! Lean 4.36.0 kernel verification of EVERY emitted proof category:
+//! Lean 4.37.0 kernel verification of EVERY emitted proof category:
 //! `Verify`, `Routes`, `Links`, `Patterns`, `Rates`, `Intersections`, `Unitaries`.
 
 use limb_codec::{edges, lid, Node, Rank};
@@ -419,7 +419,7 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
         final_open
     );
 
-    // Live Lean 4.36.0 audit across EVERY emitted certificate category!
+    // Live Lean 4.37.0 audit across EVERY emitted certificate category!
     if !certs_cur.is_empty() {
         let p = format_lean_certs(&certs_cur, curated).unwrap();
         if let Some(o) = run_lean_audit(

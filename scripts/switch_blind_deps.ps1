@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("local", "github")]
     [string]$Mode,
-    [string]$BlindTag = "v3.0.0"
+    [string]$BlindTag = "v3.0.2"
 )
 
 $ErrorActionPreference = "Stop"

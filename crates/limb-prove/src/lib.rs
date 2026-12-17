@@ -1,7 +1,7 @@
 //! Sound beta-equivalence meets, rigid Ω destinations, large-scale divergence proving
 //! (461 safe marking tables, periodic complete developments, two-tier parallel queue with
 //! three-state `TriSigns` prefixes, head-descent / structural-recurrence route search,
-//! parametric schemes, and WHNF divergence memory), and Lean 4.36.0 certificate emission.
+//! parametric schemes, and WHNF divergence memory), and Lean 4.37.0 certificate emission.
 //!
 //! Pure Rust, `wasm32-unknown-unknown` compatible. Every certificate emitted by this crate
 //! is independently checkable by `lean/{Verify,Links,Routes,Theory/Schemes,Theory/Memory}.lean`.

@@ -2,6 +2,13 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.0.2] - 2026-12-17
+
+### Fixed
+- Made standalone Rust integration tests (`fuzz_workspace`, `golf_links_lean`, `fuzz_invariants`, `indexed_marks_lean`, `towers2_lean`, `tag_i_sat_lean`, `tree_blc_lean`) portable across Linux and Windows and able to skip live Lean subprocess calls cleanly when Lean / `target/lean/limb_verify` has not been built (fixing GitHub Actions `rust-python-wasm` on `ubuntu-latest`; set `LIMB_REQUIRE_LEAN=1` to enforce hard failure).
+- Made `scripts/verify_lean.ps1` and `scripts/verify_lean_theory.ps1` cross-platform for Linux and Windows (`lean`/`leanc`/`limb_verify` naming, `[System.IO.Path]::PathSeparator`, `Join-Path`, `pwsh`).
+- Updated default `-BlindTag` in `scripts/switch_blind_deps.ps1` to `v3.0.2` and replaced all remaining `4.36.0` comments in `crates/limb-prove/` with `4.37.0`.
+
 ## [1.0.1] - 2026-12-16
 
 ### Fixed

@@ -32,10 +32,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-$LeanBin = Join-Path (& lean --print-prefix) "bin"
-$lean = Join-Path $LeanBin "lean.exe"
-$leanc = Join-Path $LeanBin "leanc.exe"
-$OutDir = Join-Path $Root "target\lean"
+$IsWin = ($env:OS -eq "Windows_NT") -or ($PSVersionTable.Platform -eq "Win32NT")
+$LeanBin = Join-Path (& lean --print-prefix).Trim() "bin"
+$lean = Join-Path $LeanBin $(if ($IsWin) { "lean.exe" } else { "lean" })
+$leanc = Join-Path $LeanBin $(if ($IsWin) { "leanc.exe" } else { "leanc" })
+$OutDir = Join-Path (Join-Path $Root "target") "lean"
+$VerifierExe = Join-Path $OutDir $(if ($IsWin) { "limb_verify.exe" } else { "limb_verify" })
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "Theory") | Out-Null
 
 $Modules = @(
@@ -47,17 +49,17 @@ $Modules = @(
     "Recurrence",
     "Height",
     "Routes",
-    "Theory\Common",
-    "Theory\Schemes",
-    "Theory\Memory",
-    "Theory\Patterns",
-    "Theory\Rates",
-    "Theory\Intersections",
-    "Theory\Unitaries",
-    "Theory\IndSchemes",
-    "Theory\CounterMarks",
-    "Theory\IndexedMarks",
-    "Theory\Towers2",
+    "Theory/Common",
+    "Theory/Schemes",
+    "Theory/Memory",
+    "Theory/Patterns",
+    "Theory/Rates",
+    "Theory/Intersections",
+    "Theory/Unitaries",
+    "Theory/IndSchemes",
+    "Theory/CounterMarks",
+    "Theory/IndexedMarks",
+    "Theory/Towers2",
     "BlcVerify",
     "Audit"
 )
@@ -66,102 +68,109 @@ $prevPath = $env:PATH
 $prevLeanPath = $env:LEAN_PATH
 Push-Location $Root
 try {
-    $env:PATH = "$LeanBin;$env:PATH"
+    $pathSep = [System.IO.Path]::PathSeparator
+    $env:PATH = "$LeanBin$pathSep$env:PATH"
     $env:LEAN_PATH = $OutDir
+    $leanDir = Join-Path $Root "lean"
 
     Write-Host "==> Compiling Lean 4 trust kernel ($($Modules -join ', '))" -ForegroundColor Cyan
     $cFiles = @()
     foreach ($mod in $Modules) {
-        & $lean -R lean -o "$OutDir\$mod.olean" -c "$OutDir\$mod.c" "lean\$mod.lean"
+        $modRel = $mod -replace '/', [System.IO.Path]::DirectorySeparatorChar
+        $src = Join-Path $leanDir "$modRel.lean"
+        $olean = Join-Path $OutDir "$modRel.olean"
+        $cOut = Join-Path $OutDir "$modRel.c"
+        & $lean -R lean -o $olean -c $cOut $src
         if ($LASTEXITCODE -ne 0) { throw "Lean compilation failed on $mod.lean" }
-        $cFiles += "$OutDir\$mod.c"
+        $cFiles += $cOut
     }
 
-    Write-Host "==> Linking native Lean 4 verifier (target\lean\limb_verify.exe)" -ForegroundColor Cyan
-    & $leanc -O2 -o "$OutDir\limb_verify.exe" @cFiles
+    Write-Host "==> Linking native Lean 4 verifier ($VerifierExe)" -ForegroundColor Cyan
+    & $leanc -O2 -o $VerifierExe @cFiles
     if ($LASTEXITCODE -ne 0) { throw "leanc linking failed" }
 
     if ($CertFile) {
         Write-Host "==> Verifying certificate file: $CertFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" certs $CertFile $Limit $Expected
+        & $VerifierExe certs $CertFile $Limit $Expected
         if ($LASTEXITCODE -ne 0) { throw "Lean certificate verification failed" }
     }
     if ($LinksFile) {
         Write-Host "==> Verifying links file: $LinksFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" links $LinksFile $LinksExpected $Limit
+        & $VerifierExe links $LinksFile $LinksExpected $Limit
         if ($LASTEXITCODE -ne 0) { throw "Lean links verification failed" }
     }
     if ($RoutesFile) {
         Write-Host "==> Verifying routes file: $RoutesFile" -ForegroundColor Cyan
         if ($RoutesExpected -gt 0) {
-            & "$OutDir\limb_verify.exe" routes $RoutesFile $Limit $RoutesExpected
+            & $VerifierExe routes $RoutesFile $Limit $RoutesExpected
         } else {
-            & "$OutDir\limb_verify.exe" routes $RoutesFile $Limit
+            & $VerifierExe routes $RoutesFile $Limit
         }
         if ($LASTEXITCODE -ne 0) { throw "Lean routes verification failed" }
     }
     if ($SchemesFile) {
         Write-Host "==> Verifying schemes file: $SchemesFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" schemes $SchemesFile $SchemesExpected
+        & $VerifierExe schemes $SchemesFile $SchemesExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean schemes verification failed" }
     }
     if ($MemoryFile) {
         Write-Host "==> Verifying memory file: $MemoryFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" memory $MemoryFile
+        & $VerifierExe memory $MemoryFile
         if ($LASTEXITCODE -ne 0) { throw "Lean memory verification failed" }
     }
     if ($PatternsFile) {
         Write-Host "==> Verifying patterns file: $PatternsFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" patterns $PatternsFile $PatternsExpected
+        & $VerifierExe patterns $PatternsFile $PatternsExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean patterns verification failed" }
     }
     if ($RatesFile) {
         Write-Host "==> Verifying rates file: $RatesFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" rates $RatesFile $RatesExpected
+        & $VerifierExe rates $RatesFile $RatesExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean rates verification failed" }
     }
     if ($IntersectionsFile) {
         Write-Host "==> Verifying intersections file: $IntersectionsFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" intersections $IntersectionsFile $IntersectionsExpected
+        & $VerifierExe intersections $IntersectionsFile $IntersectionsExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean intersections verification failed" }
     }
     if ($UnitariesFile) {
         Write-Host "==> Verifying unitaries file: $UnitariesFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" unitaries $UnitariesFile $UnitariesExpected
+        & $VerifierExe unitaries $UnitariesFile $UnitariesExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean unitaries verification failed" }
     }
     if ($IndSchemesFile) {
         Write-Host "==> Verifying inductive schemes file: $IndSchemesFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" indschemes $IndSchemesFile $IndSchemesExpected
+        & $VerifierExe indschemes $IndSchemesFile $IndSchemesExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean inductive schemes verification failed" }
     }
     if ($CounterMarksFile) {
         Write-Host "==> Verifying counter-marks file: $CounterMarksFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" countermarks $CounterMarksFile $CounterMarksExpected
+        & $VerifierExe countermarks $CounterMarksFile $CounterMarksExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean counter-marks verification failed" }
     }
     if ($IndexedMarksFile) {
         Write-Host "==> Verifying indexed-marks file: $IndexedMarksFile" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" indexedmarks $IndexedMarksFile $IndexedMarksExpected
+        & $VerifierExe indexedmarks $IndexedMarksFile $IndexedMarksExpected
         if ($LASTEXITCODE -ne 0) { throw "Lean indexed-marks verification failed" }
     }
     if ($Towers2File) {
         Write-Host "==> Verifying Towers2 file: $Towers2File" -ForegroundColor Cyan
-        & "$OutDir\limb_verify.exe" towers2 $Towers2File $Towers2Expected
+        & $VerifierExe towers2 $Towers2File $Towers2Expected
         if ($LASTEXITCODE -ne 0) { throw "Lean Towers2 verification failed" }
     }
     if ($BlcFile) {
         Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan
         if ($BlcExpected -gt 0) {
-            & "$OutDir\limb_verify.exe" blc $BlcFile $BlcExpected
+            & $VerifierExe blc $BlcFile $BlcExpected
         } else {
-            & "$OutDir\limb_verify.exe" blc $BlcFile
+            & $VerifierExe blc $BlcFile
         }
         if ($LASTEXITCODE -ne 0) { throw "Lean BLC verification failed" }
     }
     if ($Theory) {
-        Write-Host "==> Verifying Lean 4 engine-theory suite (lean\Theory\*)" -ForegroundColor Cyan
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "verify_lean_theory.ps1")
+        Write-Host "==> Verifying Lean 4 engine-theory suite (lean/Theory/*)" -ForegroundColor Cyan
+        $psExe = if ($IsWin) { "powershell" } else { "pwsh" }
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "verify_lean_theory.ps1")
         if ($LASTEXITCODE -ne 0) { throw "Lean theory suite verification failed" }
     }
     Write-Host "LEAN VERIFICATION PASSED." -ForegroundColor Green
