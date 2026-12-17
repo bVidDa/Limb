@@ -139,8 +139,8 @@ impl CensusReport {
     pub fn total_open(&self) -> u64 {
         self.rows.iter().map(|r| r.open).sum()
     }
-    pub fn total_beta_steps(&self) -> u64 {
-        self.rows.iter().map(|r| r.beta_steps).sum()
+    pub fn total_beta_steps(&self) -> u128 {
+        self.rows.iter().map(|r| u128::from(r.beta_steps)).sum()
     }
     pub fn total_certs(&self) -> usize {
         self.certs.len() + self.synth_certs.len() + self.extra_certs.len()

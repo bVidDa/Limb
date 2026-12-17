@@ -12,7 +12,7 @@ This technical note documents the Limb-TILC v1.1.0 pure-beta normalization and s
 
 ## The 14 Open 43-Bit Frontier Terms
 
-Across all 840,914,719 closed 43-bit BLC terms, Limb v1.0.2 left 14 frontier terms open (`results/coordination43.csv` in `rain-1/lambweh`): 4 normalizing and 10 divergent.
+Across all 840,914,719 closed 43-bit BLC terms (`1,819,529,156` across `4..=43` bits), Limb v1.0.2 left 14 frontier terms open (`results/coordination43.csv` in `rain-1/lambweh`): 4 normalizing and 10 divergent. Limb `v1.1.0` closes all 14 (**0 open** across `4..=43` bits in `511.8 s`, with all `6,689,927 / 6,689,927` divergent certificates verified live in Lean 4.37.0 in `24.9 s` via `limb_verify blc --jobs 8`):
 
 | # | 43-bit BLC | Verdict | Lambweh Rule | Limb v1.1.0 Mechanism |
 |---:|---|---|---|---|
@@ -20,16 +20,16 @@ Across all 840,914,719 closed 43-bit BLC terms, Limb v1.0.2 left 14 frontier ter
 | 2 | `0100011010000110011000000111001110000111010` | **Normal** | `iteration` (note 32) | `BT H <bits> 3` (`Theory/SimpleTypes.lean`) |
 | 3 | `0100011010000110000101100000011100111010110` | **Normal (`BB_λ(43)`)** | `block_halt` (`pre`, note 26) | `BE pre <bits> 1` + `EvenBlockKind::Pre(1)` (`>2^^^^4`) |
 | 4 | `0100011010000101100000011100111010000110110` | **Normal (runner-up)** | `block_halt` (`post`, note 26) | `BE post <bits> 1` + `EvenBlockKind::Post` (`>2^^^u64::MAX`) |
-| 5 | `0001000101101010000001100101101100110001110` | Divergent | `nf_flow` | Wave 2–3 divergence pipeline |
-| 6 | `0001100100011010000110000111001011100011010` | Divergent | `weight` | Wave 2–3 divergence pipeline |
-| 7 | `0100011010000101100000000110010111101011010` | Divergent | non-erasing (note 34) | Wave 2–3 divergence pipeline |
-| 8 | `0100011010000101100000000111100110011101010` | Divergent | non-erasing (note 34) | Wave 2–3 divergence pipeline |
-| 9 | `0100011010000101100001011100011001110100010` | Divergent | `relay` | Wave 2–3 divergence pipeline |
-| 10 | `0100011010000101100001110010111000110100010` | Divergent | `relay` | Wave 2–3 divergence pipeline |
-| 11 | `0100011010000110000101011100011001110100010` | Divergent | `relay` | Wave 2–3 divergence pipeline |
-| 12 | `0100011010000110000101110010111000110100010` | Divergent | `relay` | Wave 2–3 divergence pipeline |
-| 13 | `0100011010000110000110000101100000111110110` | Divergent | `nf_flow` | Wave 2–3 divergence pipeline |
-| 14 | `0100011010000110010110000000011110011101010` | Divergent | non-erasing (note 34) | Wave 2–3 divergence pipeline |
+| 5 | `0001000101101010000001100101101100110001110` | Divergent | `nf_flow` | `BW` / `BC` (`Theory/CounterMarks.lean`, dead-λ peel) |
+| 6 | `0001100100011010000110000111001011100011010` | Divergent | `weight` | `BW` / `BA` (`Theory/Rates.lean`, required-subterm peel) |
+| 7 | `0100011010000101100000000110010111101011010` | Divergent | non-erasing (note 34) | `BLI` (`Theory/LambdaI.lean` + `Theory/NonErasing.lean`) |
+| 8 | `0100011010000101100000000111100110011101010` | Divergent | non-erasing (note 34) | `BCTL` (`Theory/Ctl.lean`, CPS Krivine-Full) |
+| 9 | `0100011010000101100001011100011001110100010` | Divergent | `relay` | `BRy L` (`Theory/Relay.lean`, loop-back relay) |
+| 10 | `0100011010000101100001110010111000110100010` | Divergent | `relay` | `BRy L` (`Theory/Relay.lean`, loop-back relay) |
+| 11 | `0100011010000110000101011100011001110100010` | Divergent | `relay` | `BRy L` (`Theory/Relay.lean`, loop-back relay) |
+| 12 | `0100011010000110000101110010111000110100010` | Divergent | `relay` | `BRy L` (`Theory/Relay.lean`, loop-back relay) |
+| 13 | `0100011010000110000110000101100000111110110` | Divergent | `nf_flow` | `BCTL` (`Theory/Ctl.lean`, CPS Krivine-Full) |
+| 14 | `0100011010000110010110000000011110011101010` | Divergent | non-erasing (note 34) | `BLI` (`Theory/LambdaI.lean` + `Theory/NonErasing.lean`) |
 
 ## Certificate Formats & Formal Soundness
 

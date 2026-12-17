@@ -1,7 +1,7 @@
-# `Limb-TILC` Bridge & SDK Contract (`v1.0.2` / `limb-rpc-1`)
+# `Limb-TILC` Bridge & SDK Contract (`v1.1.0` / `limb-rpc-1`)
 
 Versioned interoperability contract governing all external machine-readable surfaces of `Limb-TILC` ([`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb)):
-- **Python native extension**: `limb._native` (`crates/limb-py` `v1.0.2`, PyPI `limb-tilc`, 68 exported symbols)
+- **Python native extension**: `limb._native` (`crates/limb-py` `v1.1.0`, PyPI `limb-tilc`, 68 exported symbols)
 - **Persistent NDJSON server**: `limb rpc` (protocol `limb-rpc-1` over `stdin`/`stdout`)
 - **One-shot CLI JSON & prelude flags**: `--json` and `--prelude` on `eval`, `codec`, `golf`, `prove`, `ait`
 - **Pure-β functional prelude**: `limb_codec::prelude` (`PRELUDE_LAM`, `MAX_PRELUDE_NODES = 1_000_000`)
@@ -63,9 +63,9 @@ All encoders in `limb_codec::prelude` enforce `MAX_PRELUDE_NODES = 1_000_000` an
 
 ---
 
-## 4. Python Native Extension (`limb-py v0.9.0`, 68 Symbols)
+## 4. Python Native Extension (`limb-py v1.1.0`, 68 Symbols)
 
-Build with `python scripts/build_py.py`. `limb.__version__ == limb.native.__version__ == "0.9.0"`. If `_native` is absent, `import limb` degrades gracefully with `limb.native is None`.
+Build with `python scripts/build_py.py`. `limb.__version__ == limb.native.__version__ == "1.1.0"`. If `_native` is absent, `import limb` degrades gracefully with `limb.native is None`.
 
 - **GIL release:** Every compute-heavy native call runs inside `py.allow_threads(...)`.
 - **Strict extractors:** `PyRank`, `StrictU64`, and `StrictBigUint` reject `bool` (`TypeError`), negative ints (`ValueError`), and out-of-range `u64` (`OverflowError`).
@@ -107,7 +107,7 @@ Dual budget parameter aliases: `steps`/`max_steps`, `nodes`/`max_nodes`, and `wo
    - Result: `{"pong": true}`
 2. **`version`**
    - Params: `{}`
-   - Result: `{"project": "Limb-TILC", "repository": "Limb", "sdk_version": "1.0.2", "crate_version": "1.0.2", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "formats": ["nuevo-lambda"], "max_blc_bits": 130}`
+   - Result: `{"project": "Limb-TILC", "repository": "Limb", "sdk_version": "1.1.0", "crate_version": "1.1.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "formats": ["nuevo-lambda"], "max_blc_bits": 130}`
 3. **`eval`**
    - Params: exactly one of `lam` (str), `blc` (str), `lid` (int|str); optional `prelude` (bool, `false`), `mode` (`"auto"|"dag"|"compact"|"symbolic"`, `"auto"`), `steps` (`4096`), `nodes` (`100000`), `work` (`320000`), `context` (`0`), `decode` (`"church"|"bool"|"bin_nat"`).
    - Result (`auto`): `{"mode":"auto","status":"normal"|"steps"|"nodes"|"cycle","steps":u64,"blc"?:str,"lam"?:str,"lid"?:str,"decoded"?:str|bool|null}`.
@@ -129,7 +129,7 @@ Dual budget parameter aliases: `steps`/`max_steps`, `nodes`/`max_nodes`, and `wo
    - Result: `{"blc", "lam", "db", "lid", "blc_bits", "ast_nodes", "church", "bool", "bin_nat", "diagram"?}`.
 7. **`ait`**
    - Params: `op` (`"census"|"bb"|"omega"|"solomonoff"`), plus `min_bits`/`max_bits`/`top_k`/`steps`/`nodes`/`emit_certs`.
-   - Result: identical JSON structures to `--json` on `limb ait <op>`, with every `BigUint` and `Q0.128` field as a base-10 string.
+   - Result: identical JSON structures to `--json` on `limb ait <op>`, with every `BigUint` and `Q0.128` field as a base-10 string and `total_beta_steps` summed in exact `u128`. On CLI `limb ait census --certs <path> --json`, the huge `certs_text` blob is omitted in favor of `certs_file` and `certs_count` metadata.
    - Solomonoff accepts `4..=127` bits for its Q0.128 weights. Values outside this range produce an invalid-parameter error.
    - For census and BB, `max_nf_bits`, `bb_bits` and `cumulative_max` are decimal strings (Python integers) when materialized. An unmaterialized size is `null` (Python `None`), with an additional `<field>_bound` string when a symbolic bound is available, e.g. `"bb_bits_bound":">2^^^17"`. Do not coerce missing sizes to zero. A witness size alone does not establish optimality when candidates remain unresolved.
    - Decimal and binary Omega lower and upper views round outward. The Q0.128 fields remain the exact endpoints.
@@ -145,7 +145,9 @@ limb eval  --lam "pow (succ (succ zero)) zero" --prelude --json
 limb codec --from-lam "add (succ zero) zero" --prelude --json
 limb golf  --lam "(\x. x) (\y. y)" --json
 limb prove --lam "(\x. x x) (\x. x x)" --cert omega.cert --json
+limb prove --blc-file open44.txt --deep --certs closed44.certs --json
 limb ait   census 4 20 --json
+limb ait   extract-certs blc43.certs --filter holdouts.txt --out subset.certs --json
 limb ait   bb 4 20 --json
 limb ait   omega --max-bits 24 --json
 limb ait   solomonoff 18 --top 10 --json
@@ -158,11 +160,11 @@ limb ait   solomonoff 18 --top 10 --json
 Every certificate emitted by `limb prove`, `limb golf`, `limb-py`, or `limb rpc` is independently checkable by the native Lean 4.37.0 verifier compiled via `scripts\verify_lean.ps1` (`target\lean\limb_verify.exe`):
 
 ```powershell
-# Build target\lean\limb_verify.exe (21 linked modules, 0 warnings)
+# Build target\lean\limb_verify.exe (29 linked modules, 17 modes, 0 warnings)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_lean.ps1
 
-# Arbitrary BLC / .lam certificates (BN, T+B, BH, BR, BP, BA, BS) from prove_tree / limb prove --blc
-.\target\lean\limb_verify.exe blc omega.cert
+# Arbitrary BLC / .lam certificates (BN, T+B, BH, BR, BP, BA, BS, BU, BNR, BI, BInd, BC, BIx, BT2, BT, BE, BW, BLI, BCTL, BRy)
+.\target\lean\limb_verify.exe blc omega.cert [expected] [--jobs N] [--sorted]
 
 # Pure-beta compression certificates (<left> <right> <path_left> <path_right>) from limb golf
 .\target\lean\limb_verify.exe links golf.cert <count> <limit>
@@ -179,6 +181,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_lean.ps1
 .\target\lean\limb_verify.exe unitaries     unitaries.txt <expected># find_unitary (U / N)
 .\target\lean\limb_verify.exe intersections inter.txt <expected>    # synth_safe (inter)
 .\target\lean\limb_verify.exe schemes       schemes.txt <expected>  # parametric schemes
+.\target\lean\limb_verify.exe lambdai       lambdai.txt <expected>  # non-erasing Lambda-I
+.\target\lean\limb_verify.exe ctl           ctl.txt <expected>      # CPS Krivine-Full CTL
+.\target\lean\limb_verify.exe relay         relay.txt <expected>    # Relay divergence
 ```
 
 ---

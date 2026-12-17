@@ -51,17 +51,20 @@ enum PeelHit {
     IterateClass,
 }
 
-fn try_peel_lid(lid: u64, deep: bool, prover: &mut TreeProver) -> Option<PeelHit> {
+fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
     let mut tree = Vec::new();
     lid::decode(lid, 0, &mut tree)?;
     let orig_blc = blc::format_blc(&tree)?;
+    // Keep `deep: false` inside peeling so `TreeProver::prove` never re-enters
+    // `find_required_closed_subterms` (`depth == 0` quadratic 16x17 blowup) or
+    // runs deep SAT/CTL/demand per candidate subterm.
     let opts = TreeProveOpts {
         max_steps: 4_096,
         max_nodes: 100_000,
         dev_rounds: 4,
         grammar_work: 320_000,
         grammar_bits: 65_536,
-        deep,
+        deep: false,
     };
 
     let dead = peel::dead_outer_lams(&tree);
@@ -173,7 +176,7 @@ pub(crate) fn run_v11_closure(
     let peel_hits: Vec<(u64, Option<PeelHit>)> = rem
         .par_iter()
         .map_init(TreeProver::new, |prover, &id| {
-            (id, try_peel_lid(id, deep, prover))
+            (id, try_peel_lid(id, prover))
         })
         .collect();
     let (mut bw_lines, mut typed_lines, mut ic_lids, mut rem) =

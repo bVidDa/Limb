@@ -457,6 +457,11 @@ impl JsonBuf {
         let _ = write!(self.buf, "{v}");
     }
 
+    pub fn field_u128(&mut self, k: &str, v: u128) {
+        self.key(k);
+        let _ = write!(self.buf, "{v}");
+    }
+
     pub fn field_usize(&mut self, k: &str, v: usize) {
         self.key(k);
         let _ = write!(self.buf, "{v}");

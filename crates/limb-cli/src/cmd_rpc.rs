@@ -301,7 +301,7 @@ impl RpcSession {
                 let max_b = req_usize(params, "max_bits")?;
                 check_bit_range(min_b, max_b)?;
                 let report = census_range(min_b, max_b, cfg);
-                write_ait_census_json(min_b, max_b, &report, cfg.emit_certs, out);
+                write_ait_census_json(min_b, max_b, &report, cfg.emit_certs, None, out);
             }
             "bb" => {
                 let min_b = req_usize(params, "min_bits")?;
@@ -674,6 +674,7 @@ pub fn write_ait_census_json(
     max_bits: usize,
     report: &CensusReport,
     emit_certs: bool,
+    certs_file: Option<&str>,
     out: &mut JsonBuf,
 ) {
     out.obj(|j| {
@@ -683,7 +684,7 @@ pub fn write_ait_census_json(
         j.field_u64("total_normal", report.total_normal());
         j.field_u64("total_divergent", report.total_divergent());
         j.field_u64("total_open", report.total_open());
-        j.field_u64("total_beta_steps", report.total_beta_steps());
+        j.field_u128("total_beta_steps", report.total_beta_steps());
         j.field_raw_fn("rows", |arr| {
             arr.arr(|a| {
                 for r in &report.rows {
@@ -704,8 +705,13 @@ pub fn write_ait_census_json(
             });
         });
         j.field_usize("cert_count", report.total_certs());
-        let certs_text = emit_certs.then(|| report.format_lean_certs());
-        j.field_opt_str("certs_text", certs_text.as_deref());
+        if let Some(path) = certs_file {
+            j.field_str("certs_file", path);
+            j.field_usize("certs_count", report.total_certs());
+        } else {
+            let certs_text = emit_certs.then(|| report.format_lean_certs());
+            j.field_opt_str("certs_text", certs_text.as_deref());
+        }
         j.field_raw_fn("open_blc", |arr| {
             arr.arr(|a| {
                 for b in &report.open_blc {

@@ -203,3 +203,57 @@ fn rpc_rc1_harmonized_version_errors_and_null_aliases() {
         Some("steps")
     );
 }
+
+#[test]
+fn ait_census_json_u128_beta_steps_and_certs_file_omits_blob() {
+    let cfg = CensusConfig {
+        emit_certs: true,
+        ..Default::default()
+    };
+    let mut report = census_range(4, 18, cfg);
+    assert!(report.total_certs() > 0);
+
+    // When writing certs to a file (`--certs <path> --json`), omit huge `certs_text` blob.
+    let mut j_file = JsonBuf::new();
+    write_ait_census_json(4, 18, &report, false, Some("blc18.certs"), &mut j_file);
+    let parsed_file = json::parse(&j_file.into_string()).unwrap();
+    assert!(parsed_file.get("certs_text").is_none());
+    assert_eq!(
+        parsed_file.get("certs_file").unwrap().as_str(),
+        Some("blc18.certs")
+    );
+    assert_eq!(
+        parsed_file.get("certs_count").unwrap().as_usize().unwrap(),
+        report.total_certs()
+    );
+
+    // Without `--certs` file (e.g. RPC), keep `certs_text`.
+    let mut j_rpc = JsonBuf::new();
+    write_ait_census_json(4, 18, &report, true, None, &mut j_rpc);
+    let parsed_rpc = json::parse(&j_rpc.into_string()).unwrap();
+    assert!(parsed_rpc
+        .get("certs_text")
+        .unwrap()
+        .as_str()
+        .is_some_and(|s| s.contains("B ")));
+    assert!(parsed_rpc.get("certs_file").is_none());
+
+    // `total_beta_steps()` sums in `u128` without wrapping `u64`.
+    report.rows[0].beta_steps = u64::MAX;
+    report.rows[1].beta_steps = u64::MAX;
+    let expected: u128 = report.rows.iter().map(|r| u128::from(r.beta_steps)).sum();
+    assert!(expected > u128::from(u64::MAX));
+    assert_eq!(report.total_beta_steps(), expected);
+    let mut j_big = JsonBuf::new();
+    write_ait_census_json(4, 18, &report, false, None, &mut j_big);
+    let parsed_big = json::parse(&j_big.into_string()).unwrap();
+    assert_eq!(
+        parsed_big
+            .get("total_beta_steps")
+            .unwrap()
+            .as_biguint()
+            .unwrap()
+            .to_string(),
+        expected.to_string()
+    );
+}

@@ -121,7 +121,14 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
     }
     if as_json {
         let mut j = JsonBuf::new();
-        write_ait_census_json(min_bits, max_bits, &report, cfg.emit_certs, &mut j);
+        write_ait_census_json(
+            min_bits,
+            max_bits,
+            &report,
+            cfg.emit_certs && certs_path.is_none(),
+            certs_path,
+            &mut j,
+        );
         println!("{}", j.into_string());
         return Ok(());
     }

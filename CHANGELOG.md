@@ -2,6 +2,30 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.1.0] - 2026-12-17
+
+### Added
+- **0-Open Lean-Verified Closure of Exhaustive `BLC 4..=43` (`1,819,529,156` terms) & Exact `BB_λ(43)` (`docs/BLC43.md`):**
+  - **Pure-β STLC strong normalization (`BT H` / `BT G`):** `lean/Theory/SimpleTypes.lean` (Kripke–Tait reducibility candidates `Red`/`CR1`–`CR3`, zero η, standard axioms only) + `crates/limb-prove/src/typed.rs` (homogeneous tower + general Church-annotated HM union-find). Inspired by **rain-1 / Astra 6.3** (Limb PR #1 & `rain-1/lambweh` note 32).
+  - **Decorated Church numerals, Even-Block termination, & Iterate Classes (`BE`, `EvenBlock`, `IterateClasses`):** `lean/Theory/DecoratedChurch.lean` + `crates/limb-eval/src/grammar/even_blocks.rs` + `crates/limb-prove/src/iterate_classes.rs`, formally proving exact `BB_λ(43) = (M+56)·2^(M-1)-24 > 2^^^^4` (`EB_pre(1)`) and strictly separating it from the `BE post` runner-up. Credits **rain-1 / Astra 6.3** (`rain-1/lambweh` note 26 & `iterate_classes.py`) and **mxdys** (BusyBeaverWiki champion discovery).
+  - **Non-erasing Lambda-I (`BLI` / `lambdai`):** `lean/Theory/LambdaI.lean` + `lean/Theory/NonErasing.lean` + `crates/limb-prove/src/lambda_i.rs` (`R`/`W`/`C`/`T` witnesses).
+  - **CPS Krivine-Full CTL (`BCTL` / `ctl`) & Relay (`BRy` / `relay`):** `lean/Theory/Ctl.lean` + `lean/Theory/Relay.lean` + `crates/limb-prove/src/{ctl,relay}.rs`, plus dead-outer-λ / required-subterm `BW` peeling (`crates/limb-prove/src/peel.rs`).
+- **BLC Census Speedups, Batch Prover, & Parallel Lean Verification:**
+  - Exact dead-outer-λ (`M` at `bits-2` ↔ `λx. M` at `bits`) & beta-normal-form bijection skipping + streaming `write_blc_pool` in `limb-ait`, `limb ait extract-certs` subset extractor (`crates/limb-cli/src/cmd_extract_certs.rs`), `limb prove --blc-file` batch prover (`crates/limb-cli/src/cmd_prove_blc.rs`), Stage-5 v1.1.0 cascade in `limb close` (`crates/limb-cli/src/cmd_close_v11.rs`), and multi-threaded `limb_verify blc --jobs N [--sorted]` (`lean/BlcParallel.lean`).
+
+### Fixed
+- Fixed quadratic `16×17` `TreeProver(deep=true)` re-entry inside `cmd_close_v11.rs` (`try_peel_lid`) by keeping `deep: false` on candidate subterm proves.
+- Widened `CensusReport::total_beta_steps(&self)` from `u64` to `u128` (with `JsonBuf::field_u128`) so 43-bit+ cumulative β-step totals never wrap `u64`.
+- Omitted the huge `certs_text` JSON blob from stdout when both `--certs <path>` and `--json` are passed to `limb ait census`, emitting `certs_file` and `certs_count` metadata instead (preserving `certs_text` when `--certs` is not passed).
+
+### Verified
+- **`BLC 4..=43` (`1,819,529,156` terms):** **0 open** (`511.8 s`, `1,987.6 MB` peak RSS), exact `BB_λ(43) > 2^^^^4` (`EB_pre(1)`), **`6,689,927 / 6,689,927`** certs verified live in `24.9 s` (`limb_verify blc --jobs 8`); `extract-certs` matched `10/10` 43-bit divergent holdouts in `0.872 s`.
+- **`BLC 44` (`1,573,331,752` terms):** closed `18 / 31` previously open (`4` norm + `14` div verified live in Lean in `0.061 s`) → **`13` open** (`99.9999992 %`).
+- **First Billion `[0, 1B)` LID frontier (`limb close` default deep mode, `1,691.8 s`):** closed `74 / 197` (`37.56 %`: `ctl:48, ic:10, typed:6, lambdai:5, bw:4, relay:1`; all `64/64` certs verified live in Lean) → **`[0, 100M): 0`**, **`[0, 200M): 2 → 0` (100% closed!)**, **`[0, 500M): 66 → 41`**, **`[0, 1B): 197 → 123`** (`99.9999877 %`).
+- **Chaitin's `Ω_λ(43)` (`Q0.128`, `534.5 s`):** `[0.12574552601, 0.12597933423]` (width `2.33808e-4`, `0` open).
+- **Lean 4.37.0 kernel audit (`scripts/audit_all_lean.ps1`):** `44 / 44` modules, `283 / 283` theorems, `0` warnings, `0` `sorry`, standard axioms only.
+- **Full quality gate (`scripts/fast_check.ps1`):** `35/35` Python tests, all workspace + `limb-blind` release Rust tests (`LIMB_REQUIRE_LEAN=1`), `wasm32` clean, `clippy -D warnings` clean, root `Cargo.lock` == `18` packages, `< 1000` LOC cap clean.
+
 ## [1.0.2] - 2026-12-17
 
 ### Fixed
