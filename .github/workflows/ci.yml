@@ -66,8 +66,8 @@ jobs:
           print("LOC cap check passed.")
           PY
 
-      - name: Rust unit & integration tests (release, standalone)
-        run: cargo test --release --workspace
+      - name: Rust unit & integration tests (fast-test, standalone)
+        run: cargo test --profile fast-test --workspace
 
       - name: Python oracle & test suite
         env:
@@ -88,6 +88,6 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
 
-      - name: Run full Lean 4.37.0 audit (37 modules, 219 theorems)
+      - name: Run full Lean 4.37.0 audit (44 modules, 283 theorems)
         shell: pwsh
         run: pwsh -NoProfile -File scripts/audit_all_lean.ps1

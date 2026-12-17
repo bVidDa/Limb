@@ -15,6 +15,7 @@ use limb_prove::patterns::find_pattern_demand_guided_nodes;
 use limb_prove::synth_safe::{
     format_inter_batch, format_synth_safe_batch, synth_safe_deep, SynthCert,
 };
+use rayon::prelude::*;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -78,31 +79,33 @@ fn verify_in_lean(mode: &str, payload: &str, count: usize, tag: &str) {
 #[test]
 fn tag_i_sat_closes_42b_targets_live_in_lean_and_rejects_normals() {
     let targets = [1_533_713_001u64, 538_753_689];
-    let mut certs = Vec::with_capacity(targets.len());
-    for lid_val in targets {
-        let t0 = Instant::now();
-        let cert = sat::synth_tag_i(lid_val)
-            .unwrap_or_else(|| panic!("synth_tag_i failed on LID {lid_val}"));
-        let ms = t0.elapsed().as_millis();
-        eprintln!(
-            "synth_tag_i({lid_val}) solved in {ms} ms: {}",
-            cert.format_lean()
-        );
-        assert_eq!(cert.lid, lid_val);
-        assert!(cert.format_lean().starts_with(&format!("I {lid_val} ")));
-        let mut tree = Vec::new();
-        lid::decode(lid_val, 0, &mut tree).expect("decode target");
-        assert!(
-            sat::synth_tag_i_nodes(&tree).is_some(),
-            "synth_tag_i_nodes failed on {lid_val}"
-        );
-        certs.push(cert);
-    }
+    let mut certs: Vec<_> = targets
+        .par_iter()
+        .map(|&lid_val| {
+            let t0 = Instant::now();
+            let cert = sat::synth_tag_i(lid_val)
+                .unwrap_or_else(|| panic!("synth_tag_i failed on LID {lid_val}"));
+            let ms = t0.elapsed().as_millis();
+            eprintln!(
+                "synth_tag_i({lid_val}) solved in {ms} ms: {}",
+                cert.format_lean()
+            );
+            assert_eq!(cert.lid, lid_val);
+            assert!(cert.format_lean().starts_with(&format!("I {lid_val} ")));
+            let mut tree = Vec::new();
+            lid::decode(lid_val, 0, &mut tree).expect("decode target");
+            assert!(
+                sat::synth_tag_i_nodes(&tree).is_some(),
+                "synth_tag_i_nodes failed on {lid_val}"
+            );
+            cert
+        })
+        .collect();
     certs.sort_by_key(|c| c.lid);
     let batch = format_indexed_mark_batch(&certs);
     verify_in_lean("indexedmarks", &batch, certs.len(), "tag_i_sat_42b");
 
-    for n in [
+    [
         0u64,
         1,
         2,
@@ -112,12 +115,14 @@ fn tag_i_sat_closes_42b_targets_live_in_lean_and_rejects_normals() {
         951_705,
         623_394_177,
         623_394_225,
-    ] {
+    ]
+    .par_iter()
+    .for_each(|&n| {
         assert!(
             sat::synth_tag_i(n).is_none(),
             "synth_tag_i must reject normal LID {n}"
         );
-    }
+    });
 }
 
 #[test]
@@ -144,14 +149,20 @@ fn synth_safe_closes_free_and_absorb_targets_live_in_lean() {
     // Absorb intersection targets: 149469417 (G G), 1345224705 (G G G), 1345224753 (G (G G))
     let mut inter_certs = Vec::new();
     let mut safe_certs = Vec::new();
-    for lid_val in [149_469_417u64, 1_345_224_705, 1_345_224_753] {
-        let t1 = Instant::now();
-        let cert = synth_safe_deep(lid_val, 2)
-            .unwrap_or_else(|| panic!("synth_safe_deep must close {lid_val}"));
-        eprintln!(
-            "synth_safe_deep({lid_val}) solved in {} ms",
-            t1.elapsed().as_millis()
-        );
+    let results: Vec<(u64, SynthCert)> = [149_469_417u64, 1_345_224_705, 1_345_224_753]
+        .par_iter()
+        .map(|&lid_val| {
+            let t1 = Instant::now();
+            let cert = synth_safe_deep(lid_val, 2)
+                .unwrap_or_else(|| panic!("synth_safe_deep must close {lid_val}"));
+            eprintln!(
+                "synth_safe_deep({lid_val}) solved in {} ms",
+                t1.elapsed().as_millis()
+            );
+            (lid_val, cert)
+        })
+        .collect();
+    for (_lid_val, cert) in results {
         match cert {
             SynthCert::Inter(ic) => inter_certs.push(ic),
             SynthCert::Safe { lid, paths, table } => safe_certs.push((lid, paths, table)),
@@ -186,16 +197,18 @@ fn find_pattern_demand_guided_nodes_matches_lid_api() {
 #[test]
 fn tag_i_sat_stubborn_latency_bounded() {
     let strict = !cfg!(debug_assertions);
-    for lid_val in [115_115_937u64, 111_414_633, 123_607_329] {
-        let t0 = Instant::now();
-        let _ = sat::synth_tag_i(lid_val);
-        let ms = t0.elapsed().as_millis();
-        eprintln!("synth_tag_i stubborn({lid_val}): {ms} ms");
-        if strict {
-            assert!(
-                ms < 5_000,
-                "synth_tag_i({lid_val}) took {ms} ms (>= 5000 ms)"
-            );
-        }
-    }
+    [115_115_937u64, 111_414_633, 123_607_329]
+        .par_iter()
+        .for_each(|&lid_val| {
+            let t0 = Instant::now();
+            let _ = sat::synth_tag_i(lid_val);
+            let ms = t0.elapsed().as_millis();
+            eprintln!("synth_tag_i stubborn({lid_val}): {ms} ms");
+            if strict {
+                assert!(
+                    ms < 5_000,
+                    "synth_tag_i({lid_val}) took {ms} ms (>= 5000 ms)"
+                );
+            }
+        });
 }

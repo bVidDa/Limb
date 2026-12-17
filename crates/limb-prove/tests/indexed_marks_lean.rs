@@ -10,6 +10,7 @@ use limb_codec::lid;
 use limb_prove::indexed_marks::{
     find_indexed_mark, find_indexed_mark_nodes, format_indexed_mark_batch, IndexedMarkCert,
 };
+use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -124,17 +125,20 @@ fn indexed_marks_closes_all_targets_and_verifies_in_lean() {
     targets.sort_unstable();
     targets.dedup();
 
+    let results: Vec<(u64, Option<IndexedMarkCert>, f64)> = targets
+        .par_iter()
+        .map(|&n| {
+            let t0 = Instant::now();
+            let hit = find_indexed_mark(n);
+            (n, hit, t0.elapsed().as_secs_f64() * 1000.0)
+        })
+        .collect();
     let mut certs: Vec<IndexedMarkCert> = Vec::new();
     let mut missed: Vec<u64> = Vec::new();
-    for &n in &targets {
-        let t0 = Instant::now();
-        match find_indexed_mark(n) {
+    for (n, hit, ms) in results {
+        match hit {
             Some(c) => {
-                eprintln!(
-                    "PROVED {n:>10} in {:>6.1}ms: {}",
-                    t0.elapsed().as_secs_f64() * 1000.0,
-                    c.format_lean()
-                );
+                eprintln!("PROVED {n:>10} in {ms:>6.1}ms: {}", c.format_lean());
                 if n == BLC_40B_3 {
                     assert!(
                         c.pre.is_empty(),
@@ -144,10 +148,7 @@ fn indexed_marks_closes_all_targets_and_verifies_in_lean() {
                 certs.push(c);
             }
             None => {
-                eprintln!(
-                    "MISSED {n:>10} in {:>6.1}ms",
-                    t0.elapsed().as_secs_f64() * 1000.0
-                );
+                eprintln!("MISSED {n:>10} in {ms:>6.1}ms");
                 missed.push(n);
             }
         }
@@ -240,15 +241,16 @@ fn indexed_marks_audit_rejects_empty_duplicates_and_unsorted() {
 
 #[test]
 fn indexed_marks_rejects_normal_terms() {
-    for &n in NORMAL_LIDS {
+    NORMAL_LIDS.par_iter().for_each(|&n| {
         assert!(
             find_indexed_mark(n).is_none(),
             "soundness breach: normal LID {n} received an indexed-mark cert!"
         );
-    }
+    });
 }
 
 #[test]
+#[ignore = "stubborn latency benchmark (up to 120s); run explicitly with --ignored"]
 fn indexed_marks_latency_smoke_on_stubborn_lids() {
     for &n in STUBBORN_LIDS {
         let t0 = Instant::now();

@@ -33,10 +33,15 @@ param(
     [int]$RelayExpected = 0,
     [string]$BlcFile = "",
     [int]$BlcExpected = 0,
-    [switch]$Theory
+    [switch]$Theory,
+    [switch]$Force,
+    [int]$Jobs = 0
 )
 
 $ErrorActionPreference = "Stop"
+if ($Jobs -le 0) {
+    $Jobs = [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, 8))
+}
 $Root = Split-Path -Parent $PSScriptRoot
 $IsWin = ($env:OS -eq "Windows_NT") -or ($PSVersionTable.Platform -eq "Win32NT")
 $LeanBin = Join-Path (& lean --print-prefix).Trim() "bin"
@@ -87,21 +92,162 @@ try {
     $env:LEAN_PATH = $OutDir
     $leanDir = Join-Path $Root "lean"
 
-    Write-Host "==> Compiling Lean 4 trust kernel ($($Modules -join ', '))" -ForegroundColor Cyan
-    $cFiles = @()
-    foreach ($mod in $Modules) {
-        $modRel = $mod -replace '/', [System.IO.Path]::DirectorySeparatorChar
-        $src = Join-Path $leanDir "$modRel.lean"
-        $olean = Join-Path $OutDir "$modRel.olean"
-        $cOut = Join-Path $OutDir "$modRel.c"
-        & $lean -R lean -o $olean -c $cOut $src
-        if ($LASTEXITCODE -ne 0) { throw "Lean compilation failed on $mod.lean" }
-        $cFiles += $cOut
+    Write-Host "==> Compiling Lean 4 trust kernel ($($Modules.Count) modules, jobs=$Jobs)" -ForegroundColor Cyan
+    $modSet = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($m in $Modules) { [void]$modSet.Add($m) }
+    $rdeps = @{}
+    $indeg = @{}
+    $localDeps = @{}
+    foreach ($m in $Modules) {
+        $rdeps[$m] = New-Object 'System.Collections.Generic.List[string]'
+        $localDeps[$m] = New-Object 'System.Collections.Generic.List[string]'
+        $indeg[$m] = 0
     }
+    foreach ($m in $Modules) {
+        $mRel = $m -replace '/', [System.IO.Path]::DirectorySeparatorChar
+        $mSrc = Join-Path $leanDir "$mRel.lean"
+        foreach ($line in [System.IO.File]::ReadAllLines($mSrc)) {
+            if ($line -match '^\s*import\s+([A-Za-z0-9_.]+)') {
+                $imp = $Matches[1] -replace '\.', '/'
+                if ($modSet.Contains($imp)) {
+                    $rdeps[$imp].Add($m)
+                    $localDeps[$m].Add($imp)
+                    $indeg[$m]++
+                }
+            }
+        }
+    }
+    $prio = @{}
+    function Get-ChainHeight([string]$m) {
+        if ($prio.ContainsKey($m)) { return $prio[$m] }
+        $best = 0
+        foreach ($nxt in $rdeps[$m]) {
+            $h = 1 + (Get-ChainHeight $nxt)
+            if ($h -gt $best) { $best = $h }
+        }
+        $prio[$m] = $best
+        return $best
+    }
+    foreach ($m in $Modules) { [void](Get-ChainHeight $m) }
 
-    Write-Host "==> Linking native Lean 4 verifier ($VerifierExe)" -ForegroundColor Cyan
-    & $leanc -O2 -o $VerifierExe @cFiles
-    if ($LASTEXITCODE -ne 0) { throw "leanc linking failed" }
+    $ready = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($m in $Modules) {
+        if ($indeg[$m] -eq 0) { $ready.Add($m) }
+    }
+    $running = New-Object 'System.Collections.Generic.List[object]'
+    $compiledAny = $false
+    $completed = 0
+    try {
+        while ($ready.Count -gt 0 -or $running.Count -gt 0) {
+            while ($ready.Count -gt 0 -and $running.Count -lt $Jobs) {
+                $bestIdx = 0
+                $bestH = $prio[$ready[0]]
+                for ($k = 1; $k -lt $ready.Count; $k++) {
+                    $kh = $prio[$ready[$k]]
+                    if ($kh -gt $bestH) { $bestH = $kh; $bestIdx = $k }
+                }
+                $mod = $ready[$bestIdx]
+                $ready.RemoveAt($bestIdx)
+                $modRel = $mod -replace '/', [System.IO.Path]::DirectorySeparatorChar
+                $src = Join-Path $leanDir "$modRel.lean"
+                $olean = Join-Path $OutDir "$modRel.olean"
+                $cOut = Join-Path $OutDir "$modRel.c"
+                $upToDate = $false
+                if (-not $Force -and (Test-Path $olean) -and (Test-Path $cOut)) {
+                    $oTime = (Get-Item $olean).LastWriteTimeUtc
+                    $cTime = (Get-Item $cOut).LastWriteTimeUtc
+                    $outTime = if ($oTime -lt $cTime) { $oTime } else { $cTime }
+                    $upToDate = ($outTime -ge (Get-Item $src).LastWriteTimeUtc)
+                    if ($upToDate) {
+                        foreach ($dep in $localDeps[$mod]) {
+                            $dRel = $dep -replace '/', [System.IO.Path]::DirectorySeparatorChar
+                            $dOlean = Join-Path $OutDir "$dRel.olean"
+                            if (-not (Test-Path $dOlean) -or $outTime -lt (Get-Item $dOlean).LastWriteTimeUtc) {
+                                $upToDate = $false
+                                break
+                            }
+                        }
+                    }
+                }
+                if ($upToDate) {
+                    $completed++
+                    foreach ($nxt in $rdeps[$mod]) {
+                        $indeg[$nxt]--
+                        if ($indeg[$nxt] -eq 0) { $ready.Add($nxt) }
+                    }
+                    continue
+                }
+                $compiledAny = $true
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $lean
+                $psi.Arguments = "-R lean -o `"$olean`" -c `"$cOut`" `"$src`""
+                $psi.WorkingDirectory = $Root
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.EnvironmentVariables["LEAN_PATH"] = $OutDir
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $running.Add([PSCustomObject]@{
+                    Mod = $mod
+                    Proc = $proc
+                    OutTask = $proc.StandardOutput.ReadToEndAsync()
+                    ErrTask = $proc.StandardError.ReadToEndAsync()
+                })
+            }
+            if ($running.Count -gt 0) {
+                $anyDone = $false
+                for ($r = $running.Count - 1; $r -ge 0; $r--) {
+                    $job = $running[$r]
+                    if ($job.Proc.HasExited) {
+                        $anyDone = $true
+                        $job.Proc.WaitForExit()
+                        $stdout = $job.OutTask.GetAwaiter().GetResult()
+                        $stderr = $job.ErrTask.GetAwaiter().GetResult()
+                        $code = $job.Proc.ExitCode
+                        $job.Proc.Dispose()
+                        $running.RemoveAt($r)
+                        if ($code -ne 0) {
+                            $combined = (@($stdout, $stderr) -join "`n").Trim()
+                            throw "Lean compilation failed on $($job.Mod).lean:`n$combined"
+                        }
+                        $completed++
+                        foreach ($nxt in $rdeps[$job.Mod]) {
+                            $indeg[$nxt]--
+                            if ($indeg[$nxt] -eq 0) { $ready.Add($nxt) }
+                        }
+                    }
+                }
+                if (-not $anyDone) { [System.Threading.Thread]::Sleep(20) }
+            }
+        }
+        if ($completed -ne $Modules.Count) {
+            throw "Lean DAG cycle or unresolved dependency: compiled $completed/$($Modules.Count) modules"
+        }
+    } finally {
+        foreach ($job in $running) {
+            try { if (-not $job.Proc.HasExited) { $job.Proc.Kill() } } catch {}
+            try { $job.Proc.Dispose() } catch {}
+        }
+    }
+    $cFiles = @($Modules | ForEach-Object {
+        $modRel = $_ -replace '/', [System.IO.Path]::DirectorySeparatorChar
+        Join-Path $OutDir "$modRel.c"
+    })
+
+    $needLink = $Force -or $compiledAny -or (-not (Test-Path $VerifierExe))
+    if (-not $needLink) {
+        $exeTime = (Get-Item $VerifierExe).LastWriteTimeUtc
+        foreach ($cf in $cFiles) {
+            if ((Get-Item $cf).LastWriteTimeUtc -gt $exeTime) { $needLink = $true; break }
+        }
+    }
+    if ($needLink) {
+        Write-Host "==> Linking native Lean 4 verifier ($VerifierExe)" -ForegroundColor Cyan
+        & $leanc -O2 -o $VerifierExe @cFiles
+        if ($LASTEXITCODE -ne 0) { throw "leanc linking failed" }
+    } else {
+        Write-Host "==> Native Lean 4 verifier up-to-date ($VerifierExe)" -ForegroundColor Cyan
+    }
 
     if ($CertFile) {
         Write-Host "==> Verifying certificate file: $CertFile" -ForegroundColor Cyan
@@ -199,7 +345,9 @@ try {
     if ($Theory) {
         Write-Host "==> Verifying Lean 4 engine-theory suite (lean/Theory/*)" -ForegroundColor Cyan
         $psExe = if ($IsWin) { "powershell" } else { "pwsh" }
-        & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "verify_lean_theory.ps1")
+        $theoryArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "verify_lean_theory.ps1"), "-Jobs", "$Jobs")
+        if (-not $Force) { $theoryArgs += "-SkipUpToDate" }
+        & $psExe @theoryArgs
         if ($LASTEXITCODE -ne 0) { throw "Lean theory suite verification failed" }
     }
     Write-Host "LEAN VERIFICATION PASSED." -ForegroundColor Green

@@ -7,6 +7,7 @@ use limb_prove::demand_pos::{
 };
 use limb_prove::indexed_marks::{find_indexed_mark, IndexedMarkKind};
 use num_bigint::BigUint;
+use rayon::prelude::*;
 use std::time::Instant;
 
 fn decode(n: u64) -> Vec<limb_codec::Node> {
@@ -191,7 +192,7 @@ fn gfp_v08_closes_target_divergent_lids() {
         9_044_146_377,  // 42b
         183_234_969,    // 200M
     ];
-    for &n in &targets {
+    targets.par_iter().for_each(|&n| {
         let cert = find_indexed_mark(n)
             .unwrap_or_else(|| panic!("find_indexed_mark failed on divergent target LID {n}"));
         assert!(
@@ -201,13 +202,15 @@ fn gfp_v08_closes_target_divergent_lids() {
             ),
             "unexpected cert kind for {n}"
         );
-    }
+    });
 
     // Soundness: normalizing terms must never get an indexed-mark divergence certificate.
-    for n in [0u64, 1, 2, 112_357_401, 124_353_873, 1_300_393_132] {
-        assert!(
-            find_indexed_mark(n).is_none(),
-            "find_indexed_mark falsely certified normalizing LID {n}"
-        );
-    }
+    [0u64, 1, 2, 112_357_401, 124_353_873, 1_300_393_132]
+        .par_iter()
+        .for_each(|&n| {
+            assert!(
+                find_indexed_mark(n).is_none(),
+                "find_indexed_mark falsely certified normalizing LID {n}"
+            );
+        });
 }

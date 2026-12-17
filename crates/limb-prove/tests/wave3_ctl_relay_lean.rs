@@ -1,7 +1,8 @@
 //! Live automated verification for Limb-TILC v1.1.0 Wave 3:
 //! - `Theory/Relay.lean` + `relay.rs`: all 4 43-bit Relays (`L`) and 44-bit `delay_rates` (`D`)
 //! - `Theory/Ctl.lean` + `ctl.rs`: 43-bit `nf_flow` #2, all 7 44-bit `nf_flow`+`ctl` cases,
-//!   and `>= 10` open 1B LIDs from `remaining_open.txt`
+//!   and 12 embedded golden open 1B LIDs (incl. `[0, 200M)` holdout `192451257`) plus
+//!   1B Relay LID `205275177` (full 197-LID corpus scan available via `--ignored`)
 //! - Negative soundness checks on normalizers (BLC + LID)
 //! - Strict `audit` rejection (`expected = 0`, duplicates, unsorted LIDs, count mismatch)
 //!   for both `Limb.Theory.Ctl.audit` and `Limb.Theory.Relay.audit`
@@ -45,7 +46,25 @@ const NORMAL_BLCS: &[&str] = &[
 
 const NORMAL_LIDS: &[u64] = &[0, 1, 2, 13, 17, 21_185, 951_705];
 
-const OPEN_1B_PATH: &str = r"C:\Users\bvidd\Documents\Claude\Source\UltimoLamb\target\censo_1b\close_v080\remaining_open.txt";
+/// Portable embedded golden subset of hardened `[0, 1B)` open LIDs proved by CTL
+/// (sorted strictly ascending; includes `[0, 200M)` holdout `192451257`).
+const GOLDEN_1B_CTL_LIDS: &[u64] = &[
+    192_451_257,
+    214_051_977,
+    265_701_177,
+    328_464_081,
+    379_048_977,
+    398_364_513,
+    398_364_561,
+    423_429_561,
+    472_107_321,
+    477_656_515,
+    484_532_073,
+    485_364_105,
+];
+
+/// Portable embedded golden hardened `[0, 1B)` open LID proved by Relay.
+const GOLDEN_1B_RELAY_LIDS: &[u64] = &[205_275_177];
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -240,12 +259,102 @@ fn ctl_closes_43b_nf_flow2_and_all_7_44b_cases_and_verifies_in_lean() {
 
 #[test]
 fn ctl_closes_1b_open_lids_and_verifies_batch_in_lean() {
-    let path = Path::new(OPEN_1B_PATH);
+    let t0 = Instant::now();
+    let mut ctl_certs: Vec<(u64, usize, String)> = Vec::with_capacity(GOLDEN_1B_CTL_LIDS.len());
+    for &lid in GOLDEN_1B_CTL_LIDS {
+        let cert = find_ctl(lid, true)
+            .unwrap_or_else(|| panic!("expected CTL cert for golden 1B LID {lid}"));
+        assert!(
+            cert.limit <= 10_000,
+            "golden 1B CTL LID {lid} limit {} exceeded fast Lean bound 10000",
+            cert.limit
+        );
+        ctl_certs.push((lid, cert.limit, cert.format_lean(lid)));
+    }
+    let ctl_elapsed = t0.elapsed();
+
+    let t1 = Instant::now();
+    let mut relay_certs: Vec<(u64, String)> = Vec::with_capacity(GOLDEN_1B_RELAY_LIDS.len());
+    for &lid in GOLDEN_1B_RELAY_LIDS {
+        let cert = find_relay(lid)
+            .unwrap_or_else(|| panic!("expected Relay cert for golden 1B LID {lid}"));
+        relay_certs.push((lid, cert.format_lean(lid)));
+    }
+    let relay_elapsed = t1.elapsed();
+    eprintln!(
+        "wave3 golden 1B subset: CTL {}/{} ({:?}), Relay {}/{} ({:?})",
+        ctl_certs.len(),
+        GOLDEN_1B_CTL_LIDS.len(),
+        ctl_elapsed,
+        relay_certs.len(),
+        GOLDEN_1B_RELAY_LIDS.len(),
+        relay_elapsed
+    );
+
+    let tmp_dir = std::env::temp_dir().join("limb_wave3_ctl_relay_lean");
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    let data_file = tmp_dir.join("ctl_1b_golden.txt");
+    let payload: String = ctl_certs
+        .iter()
+        .map(|(_, _, line)| format!("{line}\n"))
+        .collect();
+    fs::write(&data_file, &payload).expect("write ctl_1b_golden.txt");
+    let escaped = data_file.to_string_lossy().replace('\\', "/");
+    let script = format!(
+        "import Theory.Ctl\ndef main : IO Unit := do\n  let s ← Limb.Verify.openStream \"{escaped}\"\n  Limb.Theory.Ctl.audit s {}\n",
+        ctl_certs.len()
+    );
+    if let Some(out) = run_lean_script("audit_1b_ctl_golden", &script) {
+        assert!(
+            out.status.success(),
+            "Lean Ctl.audit failed on golden 1B hits:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_file(&data_file);
+
+    let r_file = tmp_dir.join("relay_1b_golden.txt");
+    let r_payload: String = relay_certs
+        .iter()
+        .map(|(_, line)| format!("{line}\n"))
+        .collect();
+    fs::write(&r_file, &r_payload).expect("write relay_1b_golden.txt");
+    let r_esc = r_file.to_string_lossy().replace('\\', "/");
+    let r_script = format!(
+        "import Theory.Relay\ndef main : IO Unit := do\n  let s ← Limb.Verify.openStream \"{r_esc}\"\n  Limb.Theory.Relay.audit s {}\n",
+        relay_certs.len()
+    );
+    if let Some(out) = run_lean_script("audit_1b_relay_golden", &r_script) {
+        assert!(
+            out.status.success(),
+            "Lean Relay.audit failed on golden 1B hits:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let _ = fs::remove_file(&r_file);
+}
+
+#[test]
+#[ignore = "full 1B open corpus scan; set LIMB_SHARED_TARGET and run with --ignored"]
+fn ctl_closes_full_1b_open_corpus_and_verifies_batch_in_lean() {
+    let Some(shared) = std::env::var_os("LIMB_SHARED_TARGET") else {
+        eprintln!("skipping full 1B open corpus scan: LIMB_SHARED_TARGET not set");
+        return;
+    };
+    let path = PathBuf::from(shared)
+        .join("censo_1b")
+        .join("close_v080")
+        .join("remaining_open.txt");
     if !path.exists() {
-        eprintln!("skipping 1B open LID scan: {} not found", path.display());
+        eprintln!(
+            "skipping full 1B open corpus scan: {} not found",
+            path.display()
+        );
         return;
     }
-    let text = fs::read_to_string(path).expect("read remaining_open.txt");
+    let text = fs::read_to_string(&path).expect("read remaining_open.txt");
     let mut lids: Vec<u64> = text
         .lines()
         .filter_map(|l| l.trim().parse::<u64>().ok())
@@ -254,60 +363,23 @@ fn ctl_closes_1b_open_lids_and_verifies_batch_in_lean() {
     lids.dedup();
     assert!(!lids.is_empty(), "remaining_open.txt should be non-empty");
 
-    let t0 = Instant::now();
-    let mut ctl_certs: Vec<(u64, usize, String)> = Vec::new();
-    for &lid in &lids {
-        let lt = Instant::now();
-        if let Some(cert) = find_ctl(lid, true) {
-            ctl_certs.push((lid, cert.limit, cert.format_lean(lid)));
-        }
-        let dt = lt.elapsed();
-        if dt.as_millis() > 200 {
-            eprintln!("  slow ctl lid {lid}: {dt:?}");
-        }
-    }
-    let ctl_elapsed = t0.elapsed();
-    let t1 = Instant::now();
-    let mut relay_certs: Vec<(u64, String)> = Vec::new();
-    for &lid in &lids {
-        let lt = Instant::now();
-        if let Some(cert) = find_relay(lid) {
-            relay_certs.push((lid, cert.format_lean(lid)));
-        }
-        let dt = lt.elapsed();
-        if dt.as_millis() > 10 {
-            eprintln!("  slow relay lid {lid}: {dt:?}");
-        }
-    }
-    let relay_elapsed = t1.elapsed();
-    eprintln!(
-        "wave3 1B open scan ({} LIDs): CTL hits = {} ({:?}), Relay hits = {} ({:?})",
-        lids.len(),
-        ctl_certs.len(),
-        ctl_elapsed,
-        relay_certs.len(),
-        relay_elapsed
-    );
+    let ctl_certs: Vec<(u64, usize, String)> = lids
+        .iter()
+        .filter_map(|&lid| find_ctl(lid, true).map(|c| (lid, c.limit, c.format_lean(lid))))
+        .collect();
     assert!(
         ctl_certs.len() >= 10,
         "expected >= 10 1B open LIDs proved by CTL, got {}",
         ctl_certs.len()
     );
-
-    // Verify emitted 1B CTL certs live in Lean via Limb.Theory.Ctl.audit
     let lean_subset: Vec<&(u64, usize, String)> = ctl_certs
         .iter()
         .filter(|(_, lim, _)| *lim <= 10_000)
         .collect();
     assert!(
         lean_subset.len() >= 10,
-        "expected >= 10 fast 1B CTL certs (limit <= 10000) for live Lean audit, got {}",
+        "expected >= 10 fast 1B CTL certs (limit <= 10000), got {}",
         lean_subset.len()
-    );
-    eprintln!(
-        "  verifying {}/{} 1B CTL hits live in Lean (limit <= 10000)...",
-        lean_subset.len(),
-        ctl_certs.len()
     );
     let tmp_dir = std::env::temp_dir().join("limb_wave3_ctl_relay_lean");
     fs::create_dir_all(&tmp_dir).expect("create temp dir");
@@ -322,38 +394,15 @@ fn ctl_closes_1b_open_lids_and_verifies_batch_in_lean() {
         "import Theory.Ctl\ndef main : IO Unit := do\n  let s ← Limb.Verify.openStream \"{escaped}\"\n  Limb.Theory.Ctl.audit s {}\n",
         lean_subset.len()
     );
-    if let Some(out) = run_lean_script("audit_1b_ctl", &script) {
+    if let Some(out) = run_lean_script("audit_1b_ctl_full", &script) {
         assert!(
             out.status.success(),
-            "Lean Ctl.audit failed on 1B hits:\nstdout: {}\nstderr: {}",
+            "Lean Ctl.audit failed on 1B corpus:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
     }
     let _ = fs::remove_file(&data_file);
-
-    if !relay_certs.is_empty() {
-        let r_file = tmp_dir.join("relay_1b_hits.txt");
-        let r_payload: String = relay_certs
-            .iter()
-            .map(|(_, line)| format!("{line}\n"))
-            .collect();
-        fs::write(&r_file, &r_payload).expect("write relay_1b_hits.txt");
-        let r_esc = r_file.to_string_lossy().replace('\\', "/");
-        let r_script = format!(
-            "import Theory.Relay\ndef main : IO Unit := do\n  let s ← Limb.Verify.openStream \"{r_esc}\"\n  Limb.Theory.Relay.audit s {}\n",
-            relay_certs.len()
-        );
-        if let Some(out) = run_lean_script("audit_1b_relay", &r_script) {
-            assert!(
-                out.status.success(),
-                "Lean Relay.audit failed on 1B hits:\nstdout: {}\nstderr: {}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-        let _ = fs::remove_file(&r_file);
-    }
 }
 
 #[test]

@@ -1,8 +1,13 @@
 param(
-    [switch]$RebuildBase
+    [switch]$RebuildBase,
+    [switch]$SkipUpToDate,
+    [int]$Jobs = 0
 )
 
 $ErrorActionPreference = "Stop"
+if ($Jobs -le 0) {
+    $Jobs = [Math]::Max(1, [Math]::Min([Environment]::ProcessorCount, 8))
+}
 $Root = Split-Path -Parent $PSScriptRoot
 $IsWin = ($env:OS -eq "Windows_NT") -or ($PSVersionTable.Platform -eq "Win32NT")
 $LeanBin = Join-Path (& lean --print-prefix).Trim() "bin"
@@ -242,23 +247,153 @@ try {
         }
     }
 
-    Write-Host "==> Compiling $($TheoryModules.Count) Lean 4 theory modules in lean/Theory/" -ForegroundColor Cyan
+    Write-Host "==> Compiling $($TheoryModules.Count) Lean 4 theory modules in lean/Theory/ (jobs=$Jobs)" -ForegroundColor Cyan
     $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
-    foreach ($mod in $TheoryModules) {
-        $src = Join-Path $theoryLeanDir "$mod.lean"
-        $olean = Join-Path $TheoryOutDir "$mod.olean"
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $out = & $lean -R lean -o $olean $src 2>&1
-        $code = $LASTEXITCODE
-        $sw.Stop()
-        if ($code -ne 0) {
-            throw "Lean compilation failed on lean/Theory/$mod.lean:`n$($out -join "`n")"
+    $modSet = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($m in $TheoryModules) { [void]$modSet.Add($m) }
+    $rdeps = @{}
+    $indeg = @{}
+    $allImports = @{}
+    foreach ($m in $TheoryModules) {
+        $rdeps[$m] = New-Object 'System.Collections.Generic.List[string]'
+        $allImports[$m] = New-Object 'System.Collections.Generic.List[string]'
+        $indeg[$m] = 0
+    }
+    foreach ($m in $TheoryModules) {
+        $mSrc = Join-Path $theoryLeanDir "$m.lean"
+        foreach ($line in [System.IO.File]::ReadAllLines($mSrc)) {
+            if ($line -match '^\s*import\s+([A-Za-z0-9_.]+)') {
+                $imp = $Matches[1] -replace '\.', '/'
+                if (Test-Path (Join-Path $leanDir (($imp -replace '/', [System.IO.Path]::DirectorySeparatorChar) + ".lean"))) {
+                    $allImports[$m].Add($imp)
+                }
+                if ($imp -like 'Theory/*') {
+                    $sub = $imp.Substring(7)
+                    if ($modSet.Contains($sub)) {
+                        $rdeps[$sub].Add($m)
+                        $indeg[$m]++
+                    }
+                }
+            }
         }
-        $nonEmpty = @($out | Where-Object { $_.ToString().Trim().Length -gt 0 })
-        if ($nonEmpty.Count -gt 0) {
-            throw "Unexpected warnings/output on lean/Theory/$mod.lean:`n$($nonEmpty -join "`n")"
+    }
+    $prio = @{}
+    function Get-TheoryChainHeight([string]$m) {
+        if ($prio.ContainsKey($m)) { return $prio[$m] }
+        $best = 0
+        foreach ($nxt in $rdeps[$m]) {
+            $h = 1 + (Get-TheoryChainHeight $nxt)
+            if ($h -gt $best) { $best = $h }
         }
-        Write-Host ("  [ok] Theory.{0,-12} ({1,4} ms)" -f $mod, $sw.ElapsedMilliseconds)
+        $prio[$m] = $best
+        return $best
+    }
+    foreach ($m in $TheoryModules) { [void](Get-TheoryChainHeight $m) }
+
+    $ready = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($m in $TheoryModules) {
+        if ($indeg[$m] -eq 0) { $ready.Add($m) }
+    }
+    $running = New-Object 'System.Collections.Generic.List[object]'
+    $completed = 0
+    $skipped = 0
+    try {
+        while ($ready.Count -gt 0 -or $running.Count -gt 0) {
+            while ($ready.Count -gt 0 -and $running.Count -lt $Jobs) {
+                $bestIdx = 0
+                $bestH = $prio[$ready[0]]
+                for ($k = 1; $k -lt $ready.Count; $k++) {
+                    $kh = $prio[$ready[$k]]
+                    if ($kh -gt $bestH) { $bestH = $kh; $bestIdx = $k }
+                }
+                $mod = $ready[$bestIdx]
+                $ready.RemoveAt($bestIdx)
+                $src = Join-Path $theoryLeanDir "$mod.lean"
+                $olean = Join-Path $TheoryOutDir "$mod.olean"
+                $upToDate = $false
+                if ($SkipUpToDate -and (Test-Path $olean)) {
+                    $oTime = (Get-Item $olean).LastWriteTimeUtc
+                    $upToDate = ($oTime -ge (Get-Item $src).LastWriteTimeUtc)
+                    if ($upToDate) {
+                        foreach ($imp in $allImports[$mod]) {
+                            $dRel = $imp -replace '/', [System.IO.Path]::DirectorySeparatorChar
+                            $dOlean = Join-Path $OutDir "$dRel.olean"
+                            if (-not (Test-Path $dOlean) -or $oTime -lt (Get-Item $dOlean).LastWriteTimeUtc) {
+                                $upToDate = $false
+                                break
+                            }
+                        }
+                    }
+                }
+                if ($upToDate) {
+                    $skipped++
+                    $completed++
+                    foreach ($nxt in $rdeps[$mod]) {
+                        $indeg[$nxt]--
+                        if ($indeg[$nxt] -eq 0) { $ready.Add($nxt) }
+                    }
+                    continue
+                }
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $lean
+                $psi.Arguments = "-R lean -o `"$olean`" `"$src`""
+                $psi.WorkingDirectory = $Root
+                $psi.UseShellExecute = $false
+                $psi.RedirectStandardOutput = $true
+                $psi.RedirectStandardError = $true
+                $psi.EnvironmentVariables["LEAN_PATH"] = $OutDir
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $running.Add([PSCustomObject]@{
+                    Mod = $mod
+                    Proc = $proc
+                    OutTask = $proc.StandardOutput.ReadToEndAsync()
+                    ErrTask = $proc.StandardError.ReadToEndAsync()
+                    Sw = $sw
+                })
+            }
+            if ($running.Count -gt 0) {
+                $anyDone = $false
+                for ($r = $running.Count - 1; $r -ge 0; $r--) {
+                    $job = $running[$r]
+                    if ($job.Proc.HasExited) {
+                        $anyDone = $true
+                        $job.Proc.WaitForExit()
+                        $job.Sw.Stop()
+                        $stdout = $job.OutTask.GetAwaiter().GetResult()
+                        $stderr = $job.ErrTask.GetAwaiter().GetResult()
+                        $code = $job.Proc.ExitCode
+                        $job.Proc.Dispose()
+                        $running.RemoveAt($r)
+                        $combined = @($stdout, $stderr) -join "`n"
+                        if ($code -ne 0) {
+                            throw "Lean compilation failed on lean/Theory/$($job.Mod).lean:`n$($combined.Trim())"
+                        }
+                        if ($combined.Trim().Length -gt 0) {
+                            throw "Unexpected warnings/output on lean/Theory/$($job.Mod).lean:`n$($combined.Trim())"
+                        }
+                        Write-Host ("  [ok] Theory.{0,-15} ({1,4} ms)" -f $job.Mod, $job.Sw.ElapsedMilliseconds)
+                        $completed++
+                        foreach ($nxt in $rdeps[$job.Mod]) {
+                            $indeg[$nxt]--
+                            if ($indeg[$nxt] -eq 0) { $ready.Add($nxt) }
+                        }
+                    }
+                }
+                if (-not $anyDone) { [System.Threading.Thread]::Sleep(20) }
+            }
+        }
+        if ($completed -ne $TheoryModules.Count) {
+            throw "Lean Theory DAG cycle or unresolved dependency: compiled $completed/$($TheoryModules.Count) modules"
+        }
+        if ($skipped -gt 0) {
+            Write-Host "  [ok] Reused $skipped up-to-date Theory/*.olean modules"
+        }
+    } finally {
+        foreach ($job in $running) {
+            try { if (-not $job.Proc.HasExited) { $job.Proc.Kill() } } catch {}
+            try { $job.Proc.Dispose() } catch {}
+        }
     }
     $totalSw.Stop()
 

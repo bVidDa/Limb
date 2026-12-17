@@ -856,7 +856,23 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         &format_route_batch(&s3.routes).ok_or("duplicate LID in routes_ext")?,
     )?;
 
-    let s4 = stage4_synth_schemes_bridges_demand(&s3.remaining, &closed_so_far, &opts)?;
+    // Run fast v1.1.0 provers (Relay, LambdaI, CTL, BW peel, IterateClasses, STLC) BEFORE
+    // heavy Stage-4 CDCL/SAT synthesis so already-closed LIDs skip expensive synthesis
+    // and become available as bridge targets in `closed_so_far`.
+    let s5 = crate::cmd_close_v11::run_v11_closure(&s3.remaining, out_dir, opts.deep_patterns)?;
+    for &lid in &s3.remaining {
+        if s5.remaining.binary_search(&lid).is_err() {
+            closed_so_far.insert(lid);
+        }
+    }
+    counts.relay = s5.relay;
+    counts.lambdai = s5.lambdai;
+    counts.ctl = s5.ctl;
+    counts.bw = s5.bw;
+    counts.iterate_classes = s5.iterate_classes;
+    counts.typed = s5.typed;
+
+    let s4 = stage4_synth_schemes_bridges_demand(&s5.remaining, &closed_so_far, &opts)?;
     patterns.extend(s4.demand_patterns);
     patterns.sort_by_key(|c| c.lid);
     counts.patterns = patterns.len();
@@ -870,15 +886,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     counts.memory_ext = s4.memory_count;
     counts.bridges_ext = s4.bridges_count;
     counts.late_pos_ext = s4.late_pos.len();
-
-    let s5 = crate::cmd_close_v11::run_v11_closure(&s4.remaining, out_dir, opts.deep_patterns)?;
-    counts.relay = s5.relay;
-    counts.lambdai = s5.lambdai;
-    counts.ctl = s5.ctl;
-    counts.bw = s5.bw;
-    counts.iterate_classes = s5.iterate_classes;
-    counts.typed = s5.typed;
-    counts.remaining = s5.remaining.len();
+    counts.remaining = s4.remaining.len();
 
     write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
 
@@ -920,7 +928,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         write_text(out_dir, "bridges_ext.txt", &s4.bridges_text)?;
     }
     write_text(out_dir, "late_pos_ext.txt", &format_lids(&s4.late_pos))?;
-    write_text(out_dir, "remaining_open.txt", &format_lids(&s5.remaining))?;
+    write_text(out_dir, "remaining_open.txt", &format_lids(&s4.remaining))?;
 
     let elapsed = t0.elapsed().as_secs_f64();
     let summary = format_summary(&counts, elapsed);

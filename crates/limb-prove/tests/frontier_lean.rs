@@ -282,23 +282,10 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
         }
     }
 
-    // Stage 4: synth_safe (Trap.Safe + Marcas501) -> schemes -> bridges -> demand_pos
-    let mut certs_synth: Vec<(u64, Vec<String>, Table)> = Vec::new();
-    let mut inters: Vec<InterCert> = Vec::new();
-    let mut after_sy: Vec<u64> = Vec::new();
-    for (lid, hit) in rem
-        .par_iter()
-        .map(|&l| (l, synth_safe_deep(l, 3)))
-        .collect::<Vec<_>>()
-    {
-        match hit {
-            Some(SynthCert::Safe { lid, paths, table }) => certs_synth.push((lid, paths, table)),
-            Some(SynthCert::Inter(ic)) => inters.push(ic),
-            None => after_sy.push(lid),
-        }
-    }
+    // Stage 4: schemes -> counter_marks -> indexed_marks -> synth_safe_deep (avoids burning
+    // ~60s of exhaustive CDCL SAT on holdouts already closed by faster algebraic provers).
     let (mut schemes, mut after_sc): (Vec<SchemeCert>, Vec<u64>) = (Vec::new(), Vec::new());
-    for (lid, hit) in after_sy
+    for (lid, hit) in rem
         .par_iter()
         .map(|&l| (l, find_scheme_multiphase(l, 96, 2048)))
         .collect::<Vec<_>>()
@@ -320,7 +307,8 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
             None => after_cm.push(lid),
         }
     }
-    let (mut indexed_marks, mut rem): (Vec<IndexedMarkCert>, Vec<u64>) = (Vec::new(), Vec::new());
+    let (mut indexed_marks, mut after_im): (Vec<IndexedMarkCert>, Vec<u64>) =
+        (Vec::new(), Vec::new());
     for (lid, hit) in after_cm
         .par_iter()
         .map(|&l| (l, find_indexed_mark(l)))
@@ -328,6 +316,20 @@ fn frontier_100m_under_10_open_and_full_lean_audit() {
     {
         match hit {
             Some(c) => indexed_marks.push(c),
+            None => after_im.push(lid),
+        }
+    }
+    let mut certs_synth: Vec<(u64, Vec<String>, Table)> = Vec::new();
+    let mut inters: Vec<InterCert> = Vec::new();
+    let mut rem: Vec<u64> = Vec::new();
+    for (lid, hit) in after_im
+        .par_iter()
+        .map(|&l| (l, synth_safe_deep(l, 3)))
+        .collect::<Vec<_>>()
+    {
+        match hit {
+            Some(SynthCert::Safe { lid, paths, table }) => certs_synth.push((lid, paths, table)),
+            Some(SynthCert::Inter(ic)) => inters.push(ic),
             None => rem.push(lid),
         }
     }

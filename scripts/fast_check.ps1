@@ -1,3 +1,6 @@
+param(
+    [switch]$Release
+)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $PSScriptRoot
@@ -45,11 +48,13 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    Write-Host "==> 5. cargo test --release --workspace" -ForegroundColor Cyan
-    cargo test --release --workspace
+    $testArgs = if ($Release) { @("--release") } else { @("--profile", "fast-test") }
+    $profileLabel = if ($Release) { "release" } else { "fast-test" }
+    Write-Host "==> 5. cargo test ($profileLabel) --workspace" -ForegroundColor Cyan
+    cargo test @testArgs --workspace
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     if ($hasBlind) {
-        cargo test --release --manifest-path "$Root\crates\limb-blind\Cargo.toml"
+        cargo test @testArgs --manifest-path "$Root\crates\limb-blind\Cargo.toml"
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
