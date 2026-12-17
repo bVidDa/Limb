@@ -4,6 +4,7 @@
 //! Strictly pure beta-calculus (zero eta); unrecognized operations yield to the general evaluator.
 
 use super::{
+    even_blocks::detect_even_block,
     nat::{Linear, Nat},
     self_iter::{HyperExpr, SizeRank, StepExpr},
     symbol::{const_literal, literal, SymbolCore, Template},
@@ -563,7 +564,8 @@ impl Engine {
         };
         let symbol = ev
             .eval(root, &Rc::default(), 0)
-            .and_then(|v| ev.finish(v, 0));
+            .and_then(|v| ev.finish(v, 0))
+            .or_else(|| detect_even_block(graph.terms(), root));
         let spent = cap - ev.left;
         if graph.large() {
             self.graph = None;
@@ -593,7 +595,8 @@ impl Engine {
         };
         let symbol = ev
             .eval(root, &Rc::default(), 0)
-            .and_then(|v| ev.finish(v, 0));
+            .and_then(|v| ev.finish(v, 0))
+            .or_else(|| detect_even_block(graph.terms(), root));
         Some((root, symbol.map(|s| (s, cap - ev.left))))
     }
 }

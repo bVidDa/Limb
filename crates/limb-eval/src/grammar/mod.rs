@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 mod canonical;
 mod classify;
+mod even_blocks;
 mod metrics;
 pub mod nat;
 mod neutral;
@@ -21,6 +22,7 @@ mod symbolic;
 mod visit;
 
 pub use classify::{classify, first_compact, Class};
+pub use even_blocks::EvenBlockKind;
 pub use self_iter::SizeRank;
 pub use symbol::Symbol;
 
