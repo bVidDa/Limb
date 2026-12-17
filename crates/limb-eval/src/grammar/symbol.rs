@@ -1,6 +1,7 @@
 //! Symbolic normal-form representations (`Template`, `Symbol`) and exact/ranked BLC bit-lengths.
 
 use super::{
+    even_blocks::EvenBlockKind,
     nat::Nat,
     self_iter::{rank_pow, SizeRank},
     Id, Term,
@@ -174,6 +175,7 @@ pub(super) enum SymbolCore {
     Iterate(Arc<Template>, Nat),
     Const(Nat),
     NeutralWrap(Arc<Symbol>),
+    EvenBlock(EvenBlockKind, Nat),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -205,12 +207,20 @@ impl Symbol {
         &self.dead_lams
     }
 
+    pub fn even_block(&self) -> Option<EvenBlockKind> {
+        match self.core {
+            SymbolCore::EvenBlock(kind, _) => Some(kind),
+            _ => None,
+        }
+    }
+
     pub(super) fn core_tag(&self) -> u8 {
         match self.core {
             SymbolCore::Church(_) => 0,
             SymbolCore::Iterate(_, _) => 1,
             SymbolCore::Const(_) => 2,
             SymbolCore::NeutralWrap(_) => 3,
+            SymbolCore::EvenBlock(_, _) => 4,
         }
     }
 
@@ -224,6 +234,7 @@ impl Symbol {
             },
             SymbolCore::Const(m) => format!("C({})", m.label()),
             SymbolCore::NeutralWrap(inner) => format!("A({})", inner.label()),
+            SymbolCore::EvenBlock(kind, _) => kind.label(),
         };
         if self.dead_lams.small() == Some(0) {
             core
@@ -234,7 +245,10 @@ impl Symbol {
 
     pub fn count(&self) -> &Nat {
         match &self.core {
-            SymbolCore::Church(n) | SymbolCore::Iterate(_, n) | SymbolCore::Const(n) => n,
+            SymbolCore::Church(n)
+            | SymbolCore::Iterate(_, n)
+            | SymbolCore::Const(n)
+            | SymbolCore::EvenBlock(_, n) => n,
             SymbolCore::NeutralWrap(inner) => inner.count(),
         }
     }
@@ -242,7 +256,10 @@ impl Symbol {
     pub fn template(&self) -> Option<&Template> {
         match &self.core {
             SymbolCore::Iterate(g, _) => Some(g),
-            SymbolCore::Church(_) | SymbolCore::Const(_) | SymbolCore::NeutralWrap(_) => None,
+            SymbolCore::Church(_)
+            | SymbolCore::Const(_)
+            | SymbolCore::NeutralWrap(_)
+            | SymbolCore::EvenBlock(_, _) => None,
         }
     }
 
@@ -309,6 +326,7 @@ impl Symbol {
                 "00" => Some(2),
                 _ => rest.strip_prefix("01").and_then(|sub| inner.token(sub)),
             },
+            SymbolCore::EvenBlock(kind, _) => kind.token(rest),
         }
     }
 
@@ -364,6 +382,7 @@ impl Symbol {
                     r(dl + 2 + u64::from(in_h)),
                 )
             }
+            SymbolCore::EvenBlock(_, _) => return None,
         })
     }
 
@@ -376,6 +395,7 @@ impl Symbol {
             }
             SymbolCore::Const(k) => dl + k.value(bits)? + 2u8,
             SymbolCore::NeutralWrap(inner) => dl + inner.height(bits)? + 2u8,
+            SymbolCore::EvenBlock(_, _) => return None,
         })
     }
 
@@ -411,6 +431,7 @@ impl Symbol {
                 SizeRank::Exact(b) => SizeRank::from_exact(b + 6u8),
                 other => other.add_neutral_wrap(),
             },
+            SymbolCore::EvenBlock(kind, _) => kind.size_rank(),
         };
         let dl_rank = match self.dead_lams.size_rank() {
             SizeRank::Exact(b) => SizeRank::from_exact(b << 1usize),
@@ -437,6 +458,7 @@ impl Symbol {
                 }
             }
             SymbolCore::NeutralWrap(inner) => inner.blc_bits_lower_bound(),
+            SymbolCore::EvenBlock(_, _) => u64::MAX,
         };
         core_lb.max(self.dead_lams.bits_lower_bound().saturating_add(1))
     }
@@ -486,6 +508,7 @@ impl Symbol {
                 }
             }
             SymbolCore::NeutralWrap(inner) => inner.blc_bits_bounded(max_bits)? + 6u8,
+            SymbolCore::EvenBlock(_, _) => return None,
         };
         let total = dead_bits + core_bits;
         (total.bits() <= max_bits).then_some(total)
