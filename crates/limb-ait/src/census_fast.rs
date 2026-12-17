@@ -7,7 +7,7 @@ use crate::certs::BlcCert;
 use limb_codec::{Node, APP};
 use limb_prove::extended_tables::extended_tables;
 use limb_prove::fast::{Plan, Scratch, TableProof};
-use limb_prove::tables;
+use limb_prove::tables::{self, format_lean_table, Table};
 use limb_prove::trap::ProofKind;
 use smallvec::SmallVec;
 use std::sync::OnceLock;
@@ -237,6 +237,8 @@ fn extract_cert_blc<'a>(tokens: &[&'a str]) -> Option<&'a str> {
 fn shift_single_path(path: &str, prefix: &str) -> String {
     if path == "-" || path == "r" {
         prefix.to_owned()
+    } else if let Some(rest) = path.strip_prefix('r') {
+        format!("r{prefix}{rest}")
     } else {
         format!("{prefix}{path}")
     }
@@ -294,4 +296,95 @@ pub fn lift_dead_outer_cert(cert_line: &str, bits: usize) -> String {
     }
 
     format!("BW {prefix_bits}{inner_blc} - {req_zeros} {trimmed}")
+}
+
+fn lookup_catalog_table(orig_idx: usize) -> Option<&'static Table> {
+    let curated = tables::catalog();
+    if orig_idx < curated.len() {
+        curated.get(orig_idx)
+    } else {
+        extended_tables().get(orig_idx - curated.len())
+    }
+}
+
+/// Lift a single extra cert line (optionally preceded by a `T <rows>\n` line) to `target_bits`.
+pub(crate) fn lift_extra_line(ec: &str, target_bits: usize) -> String {
+    if let Some((t_line, body)) = ec.split_once('\n') {
+        format!("{t_line}\n{}", lift_dead_outer_cert(body, target_bits))
+    } else {
+        lift_dead_outer_cert(ec, target_bits)
+    }
+}
+
+/// Lift a `BlcCert` by `dead` dead outer lambdas (direct `B` for `unit_from1`/periodic no-paths,
+/// `"T ...\nBW ..."` or `"BW ..."` into `extra_out` otherwise).
+pub(crate) fn lift_blc_cert_by_lams(
+    c: &BlcCert,
+    dead: usize,
+    certs_out: &mut Vec<BlcCert>,
+    extra_out: &mut Vec<String>,
+) {
+    let prefix = "00".repeat(dead);
+    let direct = c.paths.is_empty()
+        && match c.kind {
+            ProofKind::Periodic(_) => true,
+            ProofKind::Table(idx) => table_is_unit_from1(idx),
+        };
+    if direct {
+        certs_out.push(BlcCert {
+            blc: format!("{prefix}{}", c.blc),
+            rounds: c.rounds,
+            kind: c.kind,
+            paths: Vec::new(),
+        });
+        return;
+    }
+    let req_zeros = "0".repeat(dead);
+    let mut b_line = match c.kind {
+        ProofKind::Table(_) => format!("B {} {} 0", c.blc, c.rounds),
+        ProofKind::Periodic(p) => format!("B {} {} -{p}", c.blc, c.rounds),
+    };
+    for p in &c.paths {
+        b_line.push(' ');
+        b_line.push_str(p);
+    }
+    let bw = format!("BW {prefix}{} - {req_zeros} {b_line}", c.blc);
+    match c.kind {
+        ProofKind::Table(orig) => {
+            if let Some(tbl) = lookup_catalog_table(orig) {
+                extra_out.push(format!("{}\n{bw}", format_lean_table(tbl)));
+            }
+        }
+        ProofKind::Periodic(_) => extra_out.push(bw),
+    }
+}
+
+/// Lift a synthesized safe-table cert by `dead` dead outer lambdas.
+pub(crate) fn lift_synth_cert_by_lams(
+    inner_blc: &str,
+    paths: &[String],
+    tbl: &Table,
+    dead: usize,
+    synth_out: &mut Vec<(String, Vec<String>, Table)>,
+    extra_out: &mut Vec<String>,
+) {
+    let prefix = "00".repeat(dead);
+    let is_u1 = tbl
+        .by_fun
+        .get(1)
+        .is_some_and(|edges| edges.as_slice() == [(Some(0), 1)]);
+    if paths.is_empty() && is_u1 {
+        synth_out.push((format!("{prefix}{inner_blc}"), Vec::new(), tbl.clone()));
+    } else {
+        let req_zeros = "0".repeat(dead);
+        let mut b_line = format!("B {inner_blc} 0 0");
+        for p in paths {
+            b_line.push(' ');
+            b_line.push_str(p);
+        }
+        extra_out.push(format!(
+            "{}\nBW {prefix}{inner_blc} - {req_zeros} {b_line}",
+            format_lean_table(tbl)
+        ));
+    }
 }

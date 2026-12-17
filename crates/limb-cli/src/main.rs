@@ -5,9 +5,12 @@ mod bench;
 mod cmd_ait;
 mod cmd_classes;
 mod cmd_close;
+mod cmd_close_v11;
+mod cmd_extract_certs;
 mod cmd_extract_ir;
 mod cmd_golf;
 mod cmd_prove;
+mod cmd_prove_blc;
 mod cmd_prove_tree;
 mod cmd_rpc;
 mod json;
@@ -31,10 +34,10 @@ fn usage() -> &'static str {
        limb codec   (--from-lam <expr|@file> | --to-lid <bits> | --to-blc <rank> | --to-lam <rank> | --to-db <rank>) [--prelude] [--to-lid|--to-blc|--to-lam|--to-db|--diagram [unicode|ascii]] [--context D] [--json]\n\
        limb golf    (--lam <expr|@file> | --blc <bits> | --lid <rank>) [--prelude] [--metric blc|lid|nodes] [--cert <file>] [--au] [--synth-stop N] [--json]\n\
        limb census  <start> <len> [--steps N] [--nodes N] [--scan]\n\
-       limb prove   (--lam <expr|@file> | --blc <bits|@file> [--prelude] [--cert <file>] [--steps N] [--nodes N] [--work N] [--deep] [--json] | --lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
+       limb prove   (--lam <expr|@file> | --blc <bits|@file> [--prelude] [--cert <file>] [--steps N] [--nodes N] [--work N] [--deep] [--json] | --blc-file <path> [--deep] [--certs <out>] [--open-out <out>] [--normal-out <out>] [--json] | --lid <u64> | --census <limit> (--dir <dir> [--resume] | --out <certs>) [--deep] [--cert-normals] [--links <f>] [--routes <f>] [--signs <bin>] [--late <f>] | --schemes <lids> --out <f> | --memory <lids> --out <f> | --close-open <open.txt> --out-dir <dir>)\n\
        limb close   <open.txt> --out-dir <dir> [--signs <bin> --known <bin> --limit <N>] [--fast]\n\
        limb extract-ir (--lid <u64> | --lam <expr|@file> | --blc <bits|@file> | --batch <open.txt>) [--events N] [--mode strong|whnf] [--out <file.json>]\n\
-       limb ait     (census <min> <max> [--certs <f>] [--json] | bb <min> <max> [--json] | omega [--max-bits N] [--json] | solomonoff <max_bits> [--top K] [--json])\n\
+       limb ait     (census <min> <max> [--certs <f>] [--json] | extract-certs <all.certs> --filter <blc.txt> --out <subset.certs> [--json] | bb <min> <max> [--json] | omega [--max-bits N] [--json] | solomonoff <max_bits> [--top K] [--json])\n\
        limb classes (build ... | audit <dir> | query <dir> ... | forest --limit N --signs <bin> --known <bin> --out <dir> | bridges --limit N --pending <f> --signs <bin> --known <bin> --out <f>)\n\
        limb index   (inverse <start> <count> <target> | extract <rank> | synth <stop> <target>...)\n\
        limb rpc     (persistent NDJSON server over stdin/stdout, protocol limb-rpc-1)\n\
@@ -475,6 +478,9 @@ fn run() -> Result<(), String> {
         Some("index") => cmd_index(&args[1..]),
         Some("prove") if args.get(1).map(String::as_str) == Some("--close-open") => {
             cmd_close::cmd_close(&args[2..])
+        }
+        Some("prove") if args[1..].iter().any(|a| a == "--blc-file") => {
+            cmd_prove_blc::run_prove_blc_file(&args[1..])
         }
         Some("prove") if args[1..].iter().any(|a| a == "--lam" || a == "--blc") => {
             cmd_prove_tree::cmd_prove_tree(&args[1..])

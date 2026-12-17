@@ -25,6 +25,12 @@ param(
     [int]$IndexedMarksExpected = 0,
     [string]$Towers2File = "",
     [int]$Towers2Expected = 0,
+    [string]$LambdaIFile = "",
+    [int]$LambdaIExpected = 0,
+    [string]$CtlFile = "",
+    [int]$CtlExpected = 0,
+    [string]$RelayFile = "",
+    [int]$RelayExpected = 0,
     [string]$BlcFile = "",
     [int]$BlcExpected = 0,
     [switch]$Theory
@@ -50,6 +56,7 @@ $Modules = @(
     "Height",
     "Routes",
     "Theory/Common",
+    "Theory/Church",
     "Theory/Schemes",
     "Theory/Memory",
     "Theory/Patterns",
@@ -60,7 +67,14 @@ $Modules = @(
     "Theory/CounterMarks",
     "Theory/IndexedMarks",
     "Theory/Towers2",
+    "Theory/SimpleTypes",
+    "Theory/DecoratedChurch",
+    "Theory/LambdaI",
+    "Theory/NonErasing",
+    "Theory/Ctl",
+    "Theory/Relay",
     "BlcVerify",
+    "BlcParallel",
     "Audit"
 )
 
@@ -157,6 +171,21 @@ try {
         Write-Host "==> Verifying Towers2 file: $Towers2File" -ForegroundColor Cyan
         & $VerifierExe towers2 $Towers2File $Towers2Expected
         if ($LASTEXITCODE -ne 0) { throw "Lean Towers2 verification failed" }
+    }
+    if ($LambdaIFile) {
+        Write-Host "==> Verifying LambdaI file: $LambdaIFile" -ForegroundColor Cyan
+        & $VerifierExe lambdai $LambdaIFile $LambdaIExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean LambdaI verification failed" }
+    }
+    if ($CtlFile) {
+        Write-Host "==> Verifying CTL file: $CtlFile" -ForegroundColor Cyan
+        & $VerifierExe ctl $CtlFile $CtlExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean CTL verification failed" }
+    }
+    if ($RelayFile) {
+        Write-Host "==> Verifying Relay file: $RelayFile" -ForegroundColor Cyan
+        & $VerifierExe relay $RelayFile $RelayExpected
+        if ($LASTEXITCODE -ne 0) { throw "Lean Relay verification failed" }
     }
     if ($BlcFile) {
         Write-Host "==> Verifying BLC divergence file: $BlcFile" -ForegroundColor Cyan

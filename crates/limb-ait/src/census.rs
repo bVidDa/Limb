@@ -7,6 +7,10 @@
 //!   complete developments (`Scratch::find` for `L <= 43` and direct `&[Node]` prover for
 //!   `L >= 44`), `Engine::symbolic_tree`, `Engine::normalize_compact_tree`, and `RouteArena`.
 
+use crate::census_fast::{
+    inline_tier1_check, lift_blc_cert_by_lams, lift_extra_line, lift_synth_cert_by_lams,
+    CompactBlcCert,
+};
 pub use crate::certs::{format_blc_certs, prove_blc_divergence, BlcCert};
 use crate::certs::{format_blc_pool, format_unitary_blc};
 use crate::enum_blc::{
@@ -20,16 +24,20 @@ use limb_eval::Engine;
 use limb_prove::extended_tables::{extended_plan, extended_tables};
 use limb_prove::fast::{Plan, Scratch, TableProof};
 use limb_prove::patterns::find_pattern_nodes;
+use limb_prove::peel::{dead_outer_lams, peel_dead_lams};
 use limb_prove::rates::find_rate_nodes;
 use limb_prove::routes::{RouteArena, RouteMode, RouteOutcome};
 use limb_prove::tables::{self, Table};
 use limb_prove::trap::ProofKind;
-use limb_prove::tree::{prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts};
+use limb_prove::tree::{
+    prove_tree, TableCatalog, TreeCert, TreeProof, TreeProveOpts, ARENA_RESET_CALLS,
+};
 use limb_prove::unitaries::find_unitary_nodes;
 use num_bigint::BigUint;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use smallvec::SmallVec;
+use std::ops::Range;
 
 /// Configuration for [`census_range`].
 #[derive(Clone, Copy, Debug)]
@@ -169,9 +177,12 @@ struct PhaseAChunk {
     closed: u64,
     normal: u64,
     normal_bypass: u64,
+    divergent_table: u64,
+    divergent_periodic: u64,
     beta_steps: u64,
     max_nf_bits: u64,
     max_witness: SmallVec<[Node; 16]>,
+    tier1_certs: Vec<CompactBlcCert>,
     survivors: Vec<SmallVec<[Node; 16]>>,
 }
 
@@ -181,9 +192,12 @@ impl Default for PhaseAChunk {
             closed: 0,
             normal: 0,
             normal_bypass: 0,
+            divergent_table: 0,
+            divergent_periodic: 0,
             beta_steps: 0,
             max_nf_bits: 0,
             max_witness: SmallVec::new(),
+            tier1_certs: Vec::new(),
             survivors: Vec::new(),
         }
     }
@@ -192,7 +206,6 @@ impl Default for PhaseAChunk {
 enum PhaseBOutcome {
     Normal {
         rank: SizeRank,
-        witness_blc: String,
         symbol: Option<String>,
         steps: u64,
     },
@@ -219,6 +232,8 @@ struct PhaseBWorker {
     engine: Engine,
     machine: Machine,
     scratch: Scratch,
+    arena: RouteArena,
+    arena_calls: u64,
 }
 
 fn make_extra_div(
@@ -236,10 +251,14 @@ fn make_extra_div(
     }
 }
 
-fn make_normal(tree: &[Node], rank: SizeRank, symbol: Option<String>, steps: u64) -> PhaseBOutcome {
+fn make_normal(
+    _tree: &[Node],
+    rank: SizeRank,
+    symbol: Option<String>,
+    steps: u64,
+) -> PhaseBOutcome {
     PhaseBOutcome::Normal {
         rank,
-        witness_blc: blc::format_blc(tree).unwrap_or_default(),
         symbol,
         steps,
     }
@@ -263,6 +282,74 @@ fn make_route_outcome(tree: &[Node], outcome: RouteOutcome, emit_certs: bool) ->
 }
 
 fn resolve_survivor(
+    tree: &[Node],
+    cfg: &CensusConfig,
+    plan: &Plan<'_>,
+    ext_plan: &Plan<'_>,
+    w: &mut PhaseBWorker,
+) -> PhaseBOutcome {
+    let dead = dead_outer_lams(tree);
+    if dead > 0 && dead <= 1024 {
+        let peeled = peel_dead_lams(tree, dead);
+        let outcome = resolve_survivor_core(&peeled, cfg, plan, ext_plan, w);
+        return match outcome {
+            PhaseBOutcome::Normal {
+                mut rank,
+                symbol,
+                steps,
+            } => {
+                for _ in 0..dead {
+                    rank = rank.add_dead_lam();
+                }
+                PhaseBOutcome::Normal {
+                    rank,
+                    symbol: symbol.map(|s| format!("L({dead},{s})")),
+                    steps,
+                }
+            }
+            PhaseBOutcome::Divergent {
+                kind,
+                cert,
+                extra_cert,
+                synth_cert,
+            } => {
+                if !cfg.emit_certs {
+                    return PhaseBOutcome::Divergent {
+                        kind,
+                        cert: None,
+                        extra_cert: None,
+                        synth_cert: None,
+                    };
+                }
+                let target_bits = blc_width(tree) as usize;
+                let mut new_certs = Vec::new();
+                let mut new_synth = Vec::new();
+                let mut new_extra = Vec::new();
+                if let Some(c) = cert {
+                    lift_blc_cert_by_lams(&c, dead, &mut new_certs, &mut new_extra);
+                }
+                if let Some((b, paths, tbl)) = synth_cert {
+                    lift_synth_cert_by_lams(&b, &paths, &tbl, dead, &mut new_synth, &mut new_extra);
+                }
+                if let Some(ec) = extra_cert {
+                    new_extra.push(lift_extra_line(&ec, target_bits));
+                }
+                PhaseBOutcome::Divergent {
+                    kind,
+                    cert: new_certs.pop(),
+                    extra_cert: new_extra.pop(),
+                    synth_cert: new_synth.pop(),
+                }
+            }
+            PhaseBOutcome::Open { .. } => PhaseBOutcome::Open {
+                blc: blc::format_blc(tree).unwrap_or_default(),
+            },
+        };
+    }
+    resolve_survivor_core(tree, cfg, plan, ext_plan, w)
+}
+
+fn resolve_survivor_core(
     tree: &[Node],
     cfg: &CensusConfig,
     plan: &Plan<'_>,
@@ -314,16 +401,23 @@ fn resolve_survivor(
 
     // 5. Head-descent / structural-recurrence route search and table-after-beta search.
     let catalog = tables::catalog();
-    let mut arena = RouteArena::default();
-    if let Some(root) = arena.load_nodes(tree) {
-        if let Some(outcome) = arena.find(0, root, RouteMode::BestFirst, 128, 256, catalog) {
+    w.arena_calls += 1;
+    if w.arena_calls > ARENA_RESET_CALLS {
+        w.arena = RouteArena::default();
+        w.arena_calls = 0;
+    }
+    if let Some(root) = w.arena.load_nodes(tree) {
+        if let Some(outcome) = w
+            .arena
+            .find(0, root, RouteMode::BestFirst, 128, 256, catalog)
+        {
             return make_route_outcome(tree, outcome, cfg.emit_certs);
         }
         for (mode, limit, cap) in [
             (RouteMode::HeadLinear, 256, 512),
             (RouteMode::LightLinear, 256, 512),
         ] {
-            if let Some(RouteOutcome::Route(rc)) = arena.find(0, root, mode, limit, cap, &[]) {
+            if let Some(RouteOutcome::Route(rc)) = w.arena.find(0, root, mode, limit, cap, &[]) {
                 return make_extra_div(tree, cfg.emit_certs, |b| TreeCert::Route(rc).format_blc(b));
             }
         }
@@ -338,8 +432,11 @@ fn resolve_survivor(
     }
 
     // 7. FullStrategies + affine rates + DAG patterns + unitaries/nested-rates fallback.
-    if let Some(root) = arena.load_nodes(tree) {
-        if let Some(outcome) = arena.find(0, root, RouteMode::FullStrategies, 128, 1024, catalog) {
+    if let Some(root) = w.arena.load_nodes(tree) {
+        if let Some(outcome) = w
+            .arena
+            .find(0, root, RouteMode::FullStrategies, 128, 1024, catalog)
+        {
             return make_route_outcome(tree, outcome, cfg.emit_certs);
         }
     }
@@ -390,7 +487,9 @@ fn resolve_survivor(
                 .as_ref()
                 .and_then(|k| u64::try_from(k).ok())
                 .unwrap_or(0);
-            let rank = if method == "demand" {
+            let rank = if method == "simple_type" || method == "iterate_classes" {
+                SizeRank::Unknown
+            } else if method == "demand" {
                 if nodes > BigUint::ZERO {
                     SizeRank::from_exact(nodes)
                 } else {
@@ -499,6 +598,14 @@ fn update_max_nf(
     }
 }
 
+struct PrevBits<'a> {
+    row: &'a CensusRow,
+    open: &'a [String],
+    certs: &'a [BlcCert],
+    synth_certs: &'a [(String, Vec<String>, Table)],
+    extra_certs: &'a [String],
+}
+
 struct BitsResult {
     row: CensusRow,
     certs: Vec<BlcCert>,
@@ -517,13 +624,27 @@ pub fn census_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Cens
     let ext_plan = extended_plan(4, extended_tables().len());
     let (nf_tbl, _) = nf_count_tables_u128(max_bits);
     let mut open_by_bits: Vec<Vec<String>> = vec![Vec::new(); max_bits + 1];
+    let mut cert_ranges: Vec<(Range<usize>, Range<usize>, Range<usize>)> = Vec::new();
 
     for bits in min_bits..=max_bits {
-        let prev = if !cfg.emit_certs && bits >= 13 && min_bits <= bits - 2 {
-            Some((
-                &report.rows[bits - 2 - min_bits],
-                open_by_bits[bits - 2].as_slice(),
-            ))
+        let prev = if bits >= 13 && min_bits <= bits - 2 {
+            let idx = bits - 2 - min_bits;
+            let (cr, sr, er) = if cfg.emit_certs {
+                (
+                    cert_ranges[idx].0.clone(),
+                    cert_ranges[idx].1.clone(),
+                    cert_ranges[idx].2.clone(),
+                )
+            } else {
+                (0..0, 0..0, 0..0)
+            };
+            Some(PrevBits {
+                row: &report.rows[idx],
+                open: open_by_bits[bits - 2].as_slice(),
+                certs: &report.certs[cr],
+                synth_certs: &report.synth_certs[sr],
+                extra_certs: &report.extra_certs[er],
+            })
         } else {
             None
         };
@@ -532,9 +653,19 @@ pub fn census_range(min_bits: usize, max_bits: usize, cfg: CensusConfig) -> Cens
         report.open_blc.extend(res.open_blc);
         report.rows.push(res.row);
         if cfg.emit_certs {
+            let c0 = report.certs.len();
+            let s0 = report.synth_certs.len();
+            let e0 = report.extra_certs.len();
             report.certs.extend(res.certs);
-            report.extra_certs.extend(res.extra_certs);
             report.synth_certs.extend(res.synth_certs);
+            report.extra_certs.extend(res.extra_certs);
+            cert_ranges.push((
+                c0..report.certs.len(),
+                s0..report.synth_certs.len(),
+                e0..report.extra_certs.len(),
+            ));
+        } else {
+            cert_ranges.push((0..0, 0..0, 0..0));
         }
     }
     report
@@ -560,7 +691,7 @@ fn census_bits(
     plan: &Plan<'_>,
     ext_plan: &Plan<'_>,
     nf_tbl: &[Vec<u128>],
-    prev: Option<(&CensusRow, &[String])>,
+    prev: Option<PrevBits<'_>>,
 ) -> BitsResult {
     let empty_res = |row| BitsResult {
         row,
@@ -575,11 +706,15 @@ fn census_bits(
 
     let mut row = CensusRow::empty(bits);
     let mut open_blc = Vec::new();
+    let mut certs = Vec::new();
+    let mut extra_certs = Vec::new();
+    let mut synth_certs = Vec::new();
     let mut inherited_winner = false;
     let skip_normal = bits >= 13;
     let skip_dead_outer = prev.is_some();
 
-    if let Some((p, prev_open)) = prev {
+    if let Some(ref pb) = prev {
+        let p = pb.row;
         // Exact dead-outer-lambda bijection: M (bits-2) <-> \x. M (bits).
         row.closed = p.closed;
         row.normal = p.normal;
@@ -591,8 +726,20 @@ fn census_bits(
         row.divergent_route = p.divergent_route;
         row.open = p.open;
         row.beta_steps = p.beta_steps;
-        for s in prev_open {
+        for s in pb.open {
             open_blc.push(format!("00{s}"));
+        }
+        if cfg.emit_certs {
+            certs.reserve(pb.certs.len());
+            for c in pb.certs {
+                lift_blc_cert_by_lams(c, 1, &mut certs, &mut extra_certs);
+            }
+            for (b, paths, tbl) in pb.synth_certs {
+                lift_synth_cert_by_lams(b, paths, tbl, 1, &mut synth_certs, &mut extra_certs);
+            }
+            for ec in pb.extra_certs {
+                extra_certs.push(lift_extra_line(ec, bits));
+            }
         }
         if p.max_nf_rank > SizeRank::Exact(BigUint::ZERO) {
             let lifted = p.max_nf_rank.add_dead_lam();
@@ -637,6 +784,7 @@ fn census_bits(
 
     let run_chunk = |state: &crate::enum_blc::PrefixState| -> PhaseAChunk {
         let mut machine = Machine::default();
+        let mut scratch = Scratch::default();
         let mut chunk = PhaseAChunk::default();
         let bits_u64 = bits as u64;
         enumerate_prefix_filtered(
@@ -666,7 +814,18 @@ fn census_bits(
                         }
                     }
                     _ => {
-                        chunk.survivors.push(SmallVec::from_slice(tree));
+                        if let Some(compact) = inline_tier1_check(tree, bits, plan, &mut scratch) {
+                            if compact.is_table() {
+                                chunk.divergent_table += 1;
+                            } else {
+                                chunk.divergent_periodic += 1;
+                            }
+                            if cfg.emit_certs {
+                                chunk.tier1_certs.push(compact);
+                            }
+                        } else {
+                            chunk.survivors.push(SmallVec::from_slice(tree));
+                        }
                     }
                 }
             },
@@ -690,10 +849,16 @@ fn census_bits(
         row.closed += ch.closed;
         row.normal += ch.normal;
         row.normal_bypass += ch.normal_bypass;
+        row.divergent += ch.divergent_table + ch.divergent_periodic;
+        row.divergent_table += ch.divergent_table;
+        row.divergent_periodic += ch.divergent_periodic;
         row.beta_steps += ch.beta_steps;
         if ch.max_nf_bits > best_u64 {
             best_u64 = ch.max_nf_bits;
             best_nodes = ch.max_witness;
+        }
+        if cfg.emit_certs {
+            certs.extend(ch.tier1_certs.into_iter().map(CompactBlcCert::to_blc_cert));
         }
         survivors.extend(ch.survivors);
     }
@@ -707,10 +872,6 @@ fn census_bits(
     {
         inherited_winner = false;
     }
-
-    let mut certs = Vec::new();
-    let mut extra_certs = Vec::new();
-    let mut synth_certs = Vec::new();
 
     if !survivors.is_empty() {
         #[cfg(not(target_arch = "wasm32"))]
@@ -737,19 +898,21 @@ fn census_bits(
                 .collect()
         };
 
-        for outcome in outcomes {
+        for (tree, outcome) in survivors.iter().zip(outcomes) {
             match outcome {
                 PhaseBOutcome::Normal {
                     rank,
-                    witness_blc,
                     symbol,
                     steps,
                 } => {
                     row.normal += 1;
                     row.normal_phase_b += 1;
                     row.beta_steps = row.beta_steps.saturating_add(steps);
-                    if update_max_nf(&mut row, rank, witness_blc, symbol) {
-                        inherited_winner = false;
+                    if rank > row.max_nf_rank {
+                        let witness_blc = blc::format_blc(tree).unwrap_or_default();
+                        if update_max_nf(&mut row, rank, witness_blc, symbol) {
+                            inherited_winner = false;
+                        }
                     }
                 }
                 PhaseBOutcome::Divergent {
@@ -783,8 +946,8 @@ fn census_bits(
     }
 
     if inherited_winner {
-        if let Some((p, _)) = prev {
-            if p.max_nf_symbol.is_some() {
+        if let Some(pb) = prev {
+            if pb.row.max_nf_symbol.is_some() {
                 if let Some(t) = blc::parse_blc(&row.max_nf_witness) {
                     let mut eng = Engine::default();
                     row.max_nf_symbol = eng

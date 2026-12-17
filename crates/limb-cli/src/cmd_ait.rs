@@ -5,16 +5,19 @@ use crate::cmd_rpc::{
     write_ait_bb_json, write_ait_census_json, write_ait_omega_json, write_ait_solomonoff_json,
 };
 use crate::json::JsonBuf;
+use limb_ait::certs::write_blc_pool;
 use limb_ait::{
     bb_range, census_range, certify_omega, format_q128_binary, format_q128_decimal,
     solomonoff_distribution, CensusConfig, MAX_BLC_BITS,
 };
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::time::Instant;
 
 fn ait_usage() -> &'static str {
     "USAGE:\n  \
        limb ait census <min_bits> <max_bits> [--certs <file>] [--open-out <file>] [--steps N] [--nodes N] [--json]\n  \
+       limb ait extract-certs <all.certs> --filter <blc.txt> --out <subset.certs> [--json]\n  \
        limb ait bb <min_bits> <max_bits> [--json]\n  \
        limb ait omega [--max-bits N] [--json]\n  \
        limb ait solomonoff <max_bits> [--top K] [--json]\n"
@@ -32,6 +35,7 @@ fn parse_u64(s: &str, name: &str) -> Result<u64, String> {
 pub fn cmd_ait(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("census") => cmd_ait_census(&args[1..]),
+        Some("extract-certs") => crate::cmd_extract_certs::run_extract_certs(&args[1..]),
         Some("bb") => cmd_ait_bb(&args[1..]),
         Some("omega") => cmd_ait_omega(&args[1..]),
         Some("solomonoff") => cmd_ait_solomonoff(&args[1..]),
@@ -95,8 +99,17 @@ fn cmd_ait_census(args: &[String]) -> Result<(), String> {
     let elapsed_ms = t0.elapsed().as_millis();
 
     if let Some(path) = certs_path {
-        let text = report.format_lean_certs();
-        fs::write(path, text).map_err(|e| format!("failed to write certs to {path}: {e}"))?;
+        let f = File::create(path).map_err(|e| format!("failed to create certs {path}: {e}"))?;
+        let mut w = BufWriter::new(f);
+        write_blc_pool(
+            &mut w,
+            &report.certs,
+            &report.synth_certs,
+            &report.extra_certs,
+        )
+        .map_err(|e| format!("failed to write certs to {path}: {e}"))?;
+        w.flush()
+            .map_err(|e| format!("failed to flush certs to {path}: {e}"))?;
     }
     if let Some(path) = open_out_path {
         let mut text = String::new();

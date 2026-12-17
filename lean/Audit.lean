@@ -2,6 +2,7 @@ import Verify
 import Links
 import Routes
 import BlcVerify
+import BlcParallel
 import Theory.Schemes
 import Theory.Memory
 import Theory.Patterns
@@ -12,13 +13,16 @@ import Theory.IndSchemes
 import Theory.CounterMarks
 import Theory.IndexedMarks
 import Theory.Towers2
+import Theory.NonErasing
+import Theory.Ctl
+import Theory.Relay
 
 def main (args : List String) : IO Unit :=
   match args with
   | "links" :: rest => Limb.Links.linksMain rest
   | "routes" :: rest => Limb.Routes.routesMain rest
   | "certs" :: rest => verifyMain rest
-  | "blc" :: rest => blcMain rest
+  | "blc" :: rest => Limb.BlcParallel.blcParallelMain rest
   | "schemes" :: [path, total] => do
     let some expected := total.toNat?
       | throw (IO.userError s!"Invalid expected count: {total}")
@@ -77,4 +81,22 @@ def main (args : List String) : IO Unit :=
     Limb.Theory.Towers2.audit (← Limb.Verify.openStream path) expected
   | "towers2" :: _ =>
     throw (IO.userError "Usage: limb_verify towers2 <file|-> <expected>")
+  | "lambdai" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.NonErasing.audit (← Limb.Verify.openStream path) expected
+  | "lambdai" :: _ =>
+    throw (IO.userError "Usage: limb_verify lambdai <file|-> <expected>")
+  | "ctl" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.Ctl.audit (← Limb.Verify.openStream path) expected
+  | "ctl" :: _ =>
+    throw (IO.userError "Usage: limb_verify ctl <file|-> <expected>")
+  | "relay" :: [path, total] => do
+    let some expected := total.toNat?
+      | throw (IO.userError s!"Invalid expected count: {total}")
+    Limb.Theory.Relay.audit (← Limb.Verify.openStream path) expected
+  | "relay" :: _ =>
+    throw (IO.userError "Usage: limb_verify relay <file|-> <expected>")
   | _ => verifyMain args

@@ -535,7 +535,7 @@ theorem apply_Jpost_D : Steps (app Jpost (num 2)) P4 := by
     intro x hx a; simp at hx; subst hx; exact subst_num _ _ a
   exact (iter_pusher [num 2] hcl 4 (var 0)).context lam Beta.body
 def Rpost (x : Nat) : Nat := H (4 * x + 4)
-def Ypost : Nat := iterFn Rpost (H 5 / 2) 2
+noncomputable def Ypost : Nat := iterFn Rpost (H 5 / 2) 2
 theorem P4_pair (x : Nat) (hx : 1 ≤ x) : Steps (app (app (num x) P4) P4) (num (Rpost x)) := by
   refine (apply_both x P4 P4).trans ?_
   have hcl : ∀ t ∈ List.replicate 4 (num 2), ∀ a, subst 0 a t = t := by
@@ -602,7 +602,7 @@ theorem Jpost_self_normal : Steps (app Jpost Jpost) (num (2 ^ Ypost)) := by
 theorem delta_Jpost_normal : Steps (app delta Jpost) (num (2 ^ Ypost)) :=
   (Steps.next Beta.root .refl).trans (by simpa [delta, subst] using Jpost_self_normal)
 -- ---- Strict Size Separation: `BB_λ(43)` Winner > Runner-Up AND > `2^^^^4` ----
-def M43 : Nat := Mpre 2
+noncomputable def M43 : Nat := Mpre 2
 theorem Spre2_ge_H {n : Nat} (hn : 2 ≤ n) : H (10 * n - 1) ≤ Spre 2 n := by
   have hiter : ∀ r x, iterFn (fun y => 2 ^ y) (2 * r) x ≤ iterFn (Bpre 2 n) r x := fun r x => by
     induction r with

@@ -3,26 +3,35 @@
 //! Operates directly on closed preorder `limb_codec::Node` slices with zero `u64` LID
 //! ceiling (supporting `> 43`-bit and `> 200`-bit BLC / `.lam` terms), and formats
 //! self-contained `lean/BlcVerify.lean` certificate payloads (`T`+`B`, `BN`, `BH`/`BR`,
-//! `BP`, `BA`, `BU`/`BNR`, `BS`, `BI`). Pure core; compiles cleanly on `wasm32-unknown-unknown`.
+//! `BP`, `BA`, `BU`/`BNR`, `BS`, `BI`, `BInd`, `BC`, `BIx`, `BT2`, `BLI`, `BCTL`, `BRy`,
+//! `BW`). Pure core; compiles cleanly on `wasm32-unknown-unknown`.
 
 use crate::cert::unitary_path;
-use crate::counter_marks::{self, CounterMarkCert};
+use crate::counter_marks;
 use crate::counter_marks_synth;
+use crate::ctl;
 use crate::demand_pos::{self, DemandStatus};
 use crate::extended_tables::{extended_fast_catalog, extended_plan, extended_tables};
 use crate::fast::{self, fast_catalog, FastTable, Plan, Scratch, TermOp};
-use crate::ind_schemes::{self, IndMode, IndSchemeCert};
-use crate::indexed_marks::{self, IndexedMarkCert};
-use crate::patterns::{self, PatternCert, PatternKind};
-use crate::rates::{self, RateCert};
-use crate::routes::{RouteArena, RouteCert, RouteKind, RouteMode, RouteOutcome};
-use crate::schemes::{self, SchemeCert, SchemeMode};
-use crate::synth_safe::{self, InterCert, SynthCert};
-use crate::tables::{self, format_lean_table, Table, DEFAULT_TABLE_ORDER};
-use crate::towers2::{self, Towers2Cert};
+use crate::ind_schemes;
+use crate::indexed_marks;
+use crate::iterate_classes;
+use crate::lambda_i;
+use crate::patterns;
+use crate::peel;
+use crate::rates;
+use crate::relay;
+use crate::routes::{RouteArena, RouteMode, RouteOutcome};
+use crate::schemes;
+use crate::synth_safe::{self, SynthCert};
+use crate::tables::{self, DEFAULT_TABLE_ORDER};
+use crate::towers2;
 use crate::trap::ProofKind;
-use crate::unitaries::{self, UnitaryCert, UnitaryKind};
-use limb_codec::{blc, edges, Limits, Node, Status};
+use crate::tree_cert::table_is_unit_from1;
+pub use crate::tree_cert::{TableCatalog, TreeCert};
+use crate::typed;
+use crate::unitaries;
+use limb_codec::{blc, edges, Limits, Node, Status, APP};
 use limb_eval::grammar::{Budget, Normal as CompactNormal, Symbol};
 use limb_eval::Engine;
 use num_bigint::BigUint;
@@ -77,6 +86,7 @@ impl TreeProver {
             Some(&mut self.arena_calls),
             input,
             opts,
+            0,
         )
     }
 }
@@ -101,239 +111,6 @@ impl Default for TreeProveOpts {
             grammar_work: 320_000,
             grammar_bits: 65_536,
             deep: false,
-        }
-    }
-}
-
-/// Safe marking table catalog referenced by a [`TreeCert::TableOrPeriodic`] witness.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TableCatalog {
-    Curated,
-    Extended,
-}
-
-/// Lean-verifiable certificate targeting `lean/BlcVerify.lean`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TreeCert {
-    Normal {
-        nf_blc: Option<String>,
-        paths: Vec<String>,
-    },
-    TableOrPeriodic {
-        catalog: TableCatalog,
-        rounds: usize,
-        kind: ProofKind,
-        paths: Vec<String>,
-    },
-    Route(RouteCert),
-    Pattern(PatternCert),
-    Rate(RateCert),
-    Unitary(UnitaryCert),
-    Scheme(SchemeCert),
-    SynthTable {
-        table: Table,
-        paths: Vec<String>,
-    },
-    Inter(InterCert),
-    CounterMark(CounterMarkCert),
-    IndexedMark(IndexedMarkCert),
-    IndScheme(IndSchemeCert),
-    Towers2(Towers2Cert),
-}
-
-fn append_paths(out: &mut String, paths: &[String]) {
-    for p in paths {
-        out.push(' ');
-        out.push_str(p);
-    }
-}
-
-fn join_or_dash(xs: &[String]) -> String {
-    if xs.is_empty() {
-        "-".to_owned()
-    } else {
-        xs.join(",")
-    }
-}
-
-fn fmt_codes(xs: &[usize]) -> String {
-    if xs.is_empty() {
-        "-".to_owned()
-    } else {
-        xs.iter()
-            .map(usize::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-}
-
-impl TreeCert {
-    /// Short human-readable tag identifying the certificate kind.
-    pub fn kind_name(&self) -> &'static str {
-        match self {
-            Self::Normal { .. } => "normal",
-            Self::TableOrPeriodic {
-                kind: ProofKind::Table(_),
-                catalog: TableCatalog::Curated,
-                ..
-            } => "table(curated)",
-            Self::TableOrPeriodic {
-                kind: ProofKind::Table(_),
-                catalog: TableCatalog::Extended,
-                ..
-            } => "table(extended)",
-            Self::TableOrPeriodic {
-                kind: ProofKind::Periodic(_),
-                ..
-            } => "periodic",
-            Self::Route(r) if r.kind == RouteKind::Head => "route(H)",
-            Self::Route(_) => "route(R)",
-            Self::Pattern(p) if p.kind == PatternKind::Head => "pattern(H)",
-            Self::Pattern(_) => "pattern(R)",
-            Self::Rate(_) => "rate",
-            Self::Unitary(u) if u.kind == UnitaryKind::Unitary => "unitary",
-            Self::Unitary(_) => "nested_rate",
-            Self::Scheme(s) if s.mode == SchemeMode::H => "scheme(H)",
-            Self::Scheme(_) => "scheme(R)",
-            Self::SynthTable { .. } => "table(synth)",
-            Self::Inter(_) => "intersection",
-            Self::CounterMark(_) => "counter_mark",
-            Self::IndexedMark(_) => "indexed_mark",
-            Self::IndScheme(s) if s.mode == IndMode::H => "ind_scheme(H)",
-            Self::IndScheme(_) => "ind_scheme(R)",
-            Self::Towers2(_) => "towers2",
-        }
-    }
-
-    /// Format a self-contained `lean/BlcVerify.lean` certificate payload for `blc_bits`.
-    pub fn format_blc(&self, blc_bits: &str) -> String {
-        match self {
-            Self::Normal { nf_blc, paths } => {
-                let mut out = format!("BN {blc_bits} {}", nf_blc.as_deref().unwrap_or("-"));
-                append_paths(&mut out, paths);
-                out
-            }
-            Self::TableOrPeriodic {
-                catalog,
-                rounds,
-                kind,
-                paths,
-            } => {
-                let mut out = match kind {
-                    ProofKind::Table(idx) => {
-                        let table = match catalog {
-                            TableCatalog::Curated => &tables::catalog()[*idx],
-                            TableCatalog::Extended => &extended_tables()[*idx],
-                        };
-                        format!("{}\nB {blc_bits} {rounds} 0", format_lean_table(table))
-                    }
-                    ProofKind::Periodic(period) => format!("B {blc_bits} {rounds} -{period}"),
-                };
-                append_paths(&mut out, paths);
-                out
-            }
-            Self::Route(route) => {
-                let tag = if route.kind == RouteKind::Head {
-                    "BH"
-                } else {
-                    "BR"
-                };
-                let mut out = format!("{tag} {blc_bits} {}", route.prefix_paths.len());
-                append_paths(&mut out, &route.prefix_paths);
-                if route.left_depth > 0 || !route.select_path.is_empty() {
-                    out.push_str(" p");
-                    out.push_str(&route.select_path);
-                    out.push_str(" q");
-                    out.extend(std::iter::repeat_n('0', route.left_depth));
-                }
-                append_paths(&mut out, &route.cycle_paths);
-                out
-            }
-            Self::Pattern(pat) => {
-                let tag = if pat.kind == PatternKind::Head {
-                    "H"
-                } else {
-                    "R"
-                };
-                let mut out = format!(
-                    "BP {blc_bits} {tag} {} {} {}",
-                    fmt_codes(&pat.before),
-                    fmt_codes(&pat.stem),
-                    fmt_codes(&pat.cycle),
-                );
-                for &(op, i, j) in &pat.rules {
-                    out.push_str(&format!(" {op},{i},{j}"));
-                }
-                out
-            }
-            Self::Rate(rate) => format!(
-                "BA {blc_bits} {} {} {} {} {} {}",
-                join_or_dash(&rate.pre),
-                rate.lams,
-                rate.extra,
-                rate.p,
-                rate.a,
-                rate.b
-            ),
-            Self::Unitary(u) => match u.kind {
-                UnitaryKind::Unitary => format!(
-                    "BU {blc_bits} {} {} {}",
-                    join_or_dash(&u.pre),
-                    u.lams,
-                    u.extra
-                ),
-                UnitaryKind::NestedRate { p, a, b } => format!(
-                    "BNR {blc_bits} {} {} {} {p} {a} {b}",
-                    join_or_dash(&u.pre),
-                    u.lams,
-                    u.extra
-                ),
-            },
-            Self::Scheme(sc) => {
-                let tag = if sc.mode == SchemeMode::H { "H" } else { "R" };
-                let mut out = format!(
-                    "BS {tag} {blc_bits} {} {} {} {} {} {} {} {}",
-                    join_or_dash(&sc.prefix),
-                    sc.required,
-                    sc.spine,
-                    sc.pattern,
-                    sc.initial,
-                    join_or_dash(&sc.steps),
-                    sc.ret,
-                    sc.next
-                );
-                for ph in &sc.rest {
-                    out.push_str(&format!(
-                        " {} {} {} {}",
-                        ph.pattern,
-                        join_or_dash(&ph.steps),
-                        ph.ret,
-                        ph.next
-                    ));
-                }
-                out
-            }
-            Self::SynthTable { table, paths } => {
-                let mut out = format!("{}\nB {blc_bits} 0 0", format_lean_table(table));
-                append_paths(&mut out, paths);
-                out
-            }
-            Self::Inter(ic) => {
-                let mut out = format!("BI {blc_bits} {}", join_or_dash(&ic.paths));
-                for (f, a, b) in &ic.rows {
-                    let args = if a.is_empty() {
-                        "-".to_owned()
-                    } else {
-                        a.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
-                    };
-                    out.push_str(&format!(" {f}:{args}:{b}"));
-                }
-                out
-            }
-            Self::CounterMark(cm) => cm.format_blc(blc_bits),
-            Self::IndexedMark(im) => im.format_blc(blc_bits),
-            Self::IndScheme(ind) => ind.format_blc(blc_bits),
-            Self::Towers2(t2) => t2.format_blc(blc_bits),
         }
     }
 }
@@ -482,18 +259,132 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         None,
         tree,
         opts,
+        0,
     )
 }
 
+fn lift_dead_lams_proof(peeled: &[Node], dead: usize, proof: TreeProof) -> TreeProof {
+    match proof {
+        TreeProof::Normal {
+            steps,
+            mut nf_tree,
+            cert,
+        } => {
+            if !nf_tree.is_empty() {
+                nf_tree[0].k += dead as u64;
+                for node in &mut nf_tree {
+                    if node.v != APP {
+                        node.v += dead as u64;
+                    }
+                }
+            }
+            let lifted_cert = cert.map(|c| match c {
+                TreeCert::Normal { nf_blc, paths } => {
+                    let zeros = "0".repeat(dead);
+                    let lifted_nf = nf_blc.map(|b| format!("{}{b}", "00".repeat(dead)));
+                    let lifted_paths = paths
+                        .into_iter()
+                        .map(|p| format!("r{zeros}{}", p.strip_prefix('r').unwrap_or(&p)))
+                        .collect();
+                    TreeCert::Normal {
+                        nf_blc: lifted_nf,
+                        paths: lifted_paths,
+                    }
+                }
+                other => other,
+            });
+            TreeProof::Normal {
+                steps,
+                nf_tree,
+                cert: lifted_cert,
+            }
+        }
+        TreeProof::NormalSymbolic { symbol, work } => match symbol.add_dead_lams(dead as u64) {
+            Some(lifted) => TreeProof::NormalSymbolic {
+                symbol: lifted,
+                work,
+            },
+            None => TreeProof::Unknown,
+        },
+        TreeProof::NormalCompact {
+            method,
+            rules,
+            mut nodes,
+            binders,
+            height,
+            steps,
+            work,
+        } => {
+            if method == "demand" && nodes > BigUint::ZERO {
+                nodes += BigUint::from(2u64 * dead as u64);
+            }
+            TreeProof::NormalCompact {
+                method,
+                rules,
+                nodes,
+                binders: binders + BigUint::from(dead as u64),
+                height: height + BigUint::from(dead as u64),
+                steps,
+                work,
+            }
+        }
+        TreeProof::Divergent { cert } => {
+            let direct = match &cert {
+                TreeCert::TableOrPeriodic {
+                    catalog,
+                    kind,
+                    paths,
+                    ..
+                } if paths.is_empty() => match kind {
+                    ProofKind::Periodic(_) => true,
+                    ProofKind::Table(idx) => table_is_unit_from1(*catalog, *idx),
+                },
+                _ => false,
+            };
+            if direct {
+                TreeProof::Divergent { cert }
+            } else if let Some(inner_blc) = blc::format_blc(peeled) {
+                let req_path = format!("r{}", "0".repeat(dead));
+                match TreeCert::try_req_wrap(Vec::new(), req_path, inner_blc, cert) {
+                    Some(wrapped) => TreeProof::Divergent { cert: wrapped },
+                    None => TreeProof::Unknown,
+                }
+            } else {
+                TreeProof::Unknown
+            }
+        }
+        TreeProof::Unknown => TreeProof::Unknown,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prove_tree_inner(
     engine: &mut Engine,
     scratch: &mut Scratch,
     curated_arena: &mut RouteArena,
     warm_plan: Option<&Plan<'static>>,
-    arena_calls: Option<&mut u64>,
+    mut arena_calls: Option<&mut u64>,
     tree: &[Node],
     opts: &TreeProveOpts,
+    depth: u8,
 ) -> TreeProof {
+    // Entry: peel dead outer lambdas and lift the inner proof back cleanly.
+    let dead = peel::dead_outer_lams(tree);
+    if dead > 0 && dead <= 1024 {
+        let peeled = peel::peel_dead_lams(tree, dead);
+        let inner = prove_tree_inner(
+            engine,
+            scratch,
+            curated_arena,
+            warm_plan,
+            arena_calls.as_deref_mut(),
+            &peeled,
+            opts,
+            depth,
+        );
+        return lift_dead_lams_proof(&peeled, dead, inner);
+    }
+
     // Stage 0: Fast strong normal-order evaluation.
     // Soundness rule: NEVER convert `Status::Cycle` into `Divergent` without a Lean `TreeCert`.
     let limits = Limits {
@@ -534,7 +425,7 @@ fn prove_tree_inner(
         return TreeProof::Divergent { cert };
     }
 
-    // Stage 2: Symbolic partial evaluator (Church numerals & neutral iteration towers).
+    // Stage 2: Symbolic partial evaluator (Church numerals, EvenBlocks, neutral iteration towers).
     let full_budget = Budget {
         work: opts.grammar_work,
         bits: opts.grammar_bits,
@@ -543,8 +434,23 @@ fn prove_tree_inner(
         return TreeProof::NormalSymbolic { symbol, work };
     }
 
+    // Stage 2.5: Pure-beta positive iterate-class normalization prover.
+    if opts.grammar_work > 0 {
+        if let Some(ic) = iterate_classes::prove_iterate_class_nodes(tree) {
+            return TreeProof::NormalCompact {
+                method: "iterate_classes",
+                rules: ic.invariants,
+                nodes: BigUint::ZERO,
+                binders: BigUint::ZERO,
+                height: BigUint::ZERO,
+                steps: None,
+                work: ic.judgments,
+            };
+        }
+    }
+
     // Stage 3: Curated RouteArena (`HeadLinear`, `LightLinear`, `BestFirst`).
-    if let Some(calls) = arena_calls {
+    if let Some(calls) = arena_calls.as_deref_mut() {
         *calls += 1;
         if *calls > ARENA_RESET_CALLS {
             *curated_arena = RouteArena::default();
@@ -576,7 +482,7 @@ fn prove_tree_inner(
         }
     }
 
-    // Stage 5: Affine-rate wrappers, unitaries/nested-λ rates, and DAG pattern recurrences.
+    // Stage 5: Affine rates, unitaries, counter/indexed marks, Towers2, Relay, LambdaI, CTL, patterns.
     if let Some(cert) = rates::find_rate_nodes(tree, if opts.deep { 12 } else { 6 }) {
         return TreeProof::Divergent {
             cert: TreeCert::Rate(cert),
@@ -600,6 +506,21 @@ fn prove_tree_inner(
     if let Some(cert) = towers2::find_towers2_nodes(tree) {
         return TreeProof::Divergent {
             cert: TreeCert::Towers2(cert),
+        };
+    }
+    if let Some(cert) = relay::find_relay_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::Relay(cert),
+        };
+    }
+    if let Some(cert) = lambda_i::find_lambda_i_nodes(tree, false) {
+        return TreeProof::Divergent {
+            cert: TreeCert::LambdaI(cert),
+        };
+    }
+    if let Some(cert) = ctl::find_ctl_nodes(tree, false) {
+        return TreeProof::Divergent {
+            cert: TreeCert::Ctl(cert),
         };
     }
     if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
@@ -638,7 +559,7 @@ fn prove_tree_inner(
         }
     }
 
-    // Stage 7: Parametric divergence schemes (single-/multi-phase) + deep CDCL SAT safe/inter tables.
+    // Stage 7: Parametric schemes, deep CDCL SAT, deep LambdaI/CTL, and required-subterm `BW` wrap.
     let (limit, cap) = if opts.deep { (128, 4096) } else { (64, 2048) };
     if let Some(cert) = schemes::find_scheme_nodes(tree, limit, cap, opts.deep) {
         return TreeProof::Divergent {
@@ -674,6 +595,16 @@ fn prove_tree_inner(
             }
             None => {}
         }
+        if let Some(cert) = lambda_i::find_lambda_i_nodes(tree, true) {
+            return TreeProof::Divergent {
+                cert: TreeCert::LambdaI(cert),
+            };
+        }
+        if let Some(cert) = ctl::find_ctl_nodes(tree, true) {
+            return TreeProof::Divergent {
+                cert: TreeCert::Ctl(cert),
+            };
+        }
         if let DemandStatus::HeadLoop(w) | DemandStatus::NfLoop(w) =
             demand_pos::demand_status_nodes(tree, 50_000)
         {
@@ -681,6 +612,31 @@ fn prove_tree_inner(
                 return TreeProof::Divergent {
                     cert: TreeCert::Pattern(cert),
                 };
+            }
+        }
+        if depth == 0 {
+            for (pre_paths, req_path, sub) in peel::find_required_closed_subterms(tree, 2)
+                .into_iter()
+                .take(16)
+            {
+                if let TreeProof::Divergent { cert } = prove_tree_inner(
+                    engine,
+                    scratch,
+                    curated_arena,
+                    warm_plan,
+                    arena_calls.as_deref_mut(),
+                    &sub,
+                    opts,
+                    depth + 1,
+                ) {
+                    if let Some(inner_blc) = blc::format_blc(&sub) {
+                        if let Some(wrapped) =
+                            TreeCert::try_req_wrap(pre_paths, req_path, inner_blc, cert)
+                        {
+                            return TreeProof::Divergent { cert: wrapped };
+                        }
+                    }
+                }
             }
         }
     } else {
@@ -709,7 +665,7 @@ fn prove_tree_inner(
         }
     }
 
-    // Stage 8: Full compact tree grammar normalization + deep closure-interned demand normalizer.
+    // Stage 8: Full compact tree grammar, deep demand normalizer, and strictly-last STLC typing.
     if opts.grammar_work > cheap_work {
         if let Some(form) = engine.normalize_compact_tree(tree, 0, full_budget) {
             return compact_proof(form);
@@ -726,6 +682,19 @@ fn prove_tree_inner(
                 height: BigUint::from(0u8),
                 steps: None,
                 work: DEEP_DEMAND_WORK,
+            };
+        }
+    }
+    if opts.grammar_work > 0 {
+        if let Some(stlc) = typed::prove_simple_type_nodes(tree, opts.dev_rounds.max(4)) {
+            return TreeProof::NormalCompact {
+                method: "simple_type",
+                rules: stlc.rounds(),
+                nodes: BigUint::ZERO,
+                binders: BigUint::ZERO,
+                height: BigUint::ZERO,
+                steps: None,
+                work: stlc.rounds(),
             };
         }
     }
@@ -747,6 +716,8 @@ fn table_div(catalog: TableCatalog, rounds: usize, kind: ProofKind) -> TreeProof
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::synth_safe::InterCert;
+    use crate::unitaries::{UnitaryCert, UnitaryKind};
     use limb_codec::lid;
 
     #[test]

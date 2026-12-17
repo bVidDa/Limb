@@ -1,0 +1,262 @@
+//! Stage-5 v1.1.0 closure cascade for `limb close`: applies Relay, LambdaI, CTL,
+//! dead-outer-lambda / required-subterm `BW` peeling, IterateClasses, and SimpleTypes (`BT`)
+//! to remaining open LIDs, writing Lean-verifiable certificate batches.
+
+use limb_ait::certs::write_blc_pool;
+use limb_codec::{blc, lid};
+use limb_prove::ctl::{self, CtlCert};
+use limb_prove::iterate_classes;
+use limb_prove::lambda_i::{self, LambdaICert};
+use limb_prove::peel;
+use limb_prove::relay::{self, RelayCert};
+use limb_prove::tree::{TreeCert, TreeProof, TreeProveOpts, TreeProver};
+use limb_prove::typed::{self, SimpleTypeCert};
+use rayon::prelude::*;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+#[derive(Default)]
+pub(crate) struct V11CloseOut {
+    pub(crate) relay: usize,
+    pub(crate) lambdai: usize,
+    pub(crate) ctl: usize,
+    pub(crate) bw: usize,
+    pub(crate) iterate_classes: usize,
+    pub(crate) typed: usize,
+    pub(crate) remaining: Vec<u64>,
+}
+
+fn write_text(dir: &Path, name: &str, body: &str) -> Result<(), String> {
+    let path = dir.join(name);
+    fs::write(&path, body).map_err(|e| format!("write '{}' failed: {e}", path.display()))
+}
+
+fn write_blc_extra_file(dir: &Path, name: &str, lines: &[String]) -> Result<(), String> {
+    let path = dir.join(name);
+    if lines.is_empty() {
+        return fs::write(&path, "").map_err(|e| format!("write '{}' failed: {e}", path.display()));
+    }
+    let f = File::create(&path).map_err(|e| format!("create '{}' failed: {e}", path.display()))?;
+    let mut w = BufWriter::new(f);
+    write_blc_pool(&mut w, &[], &[], lines)
+        .map_err(|e| format!("write '{}' failed: {e}", path.display()))?;
+    w.flush()
+        .map_err(|e| format!("flush '{}' failed: {e}", path.display()))
+}
+
+enum PeelHit {
+    Bw(String),
+    Typed(String),
+    IterateClass,
+}
+
+fn try_peel_lid(lid: u64, deep: bool, prover: &mut TreeProver) -> Option<PeelHit> {
+    let mut tree = Vec::new();
+    lid::decode(lid, 0, &mut tree)?;
+    let orig_blc = blc::format_blc(&tree)?;
+    let opts = TreeProveOpts {
+        max_steps: 4_096,
+        max_nodes: 100_000,
+        dev_rounds: 4,
+        grammar_work: 320_000,
+        grammar_bits: 65_536,
+        deep,
+    };
+
+    let dead = peel::dead_outer_lams(&tree);
+    if dead > 0 && dead <= 1024 {
+        let peeled = peel::peel_dead_lams(&tree, dead);
+        if let Some(stlc) = typed::prove_simple_type_nodes(&tree, 4) {
+            return Some(PeelHit::Typed(stlc.format_blc(&orig_blc)));
+        }
+        if iterate_classes::prove_iterate_class_nodes(&peeled).is_some() {
+            return Some(PeelHit::IterateClass);
+        }
+        if let TreeProof::Divergent { cert } = prover.prove(&peeled, &opts) {
+            let peeled_blc = blc::format_blc(&peeled)?;
+            let req = format!("r{}", "0".repeat(dead));
+            if let Some(wrapped) = TreeCert::try_req_wrap(Vec::new(), req, peeled_blc, cert) {
+                return Some(PeelHit::Bw(wrapped.format_blc(&orig_blc)));
+            }
+        }
+    }
+
+    for (pre_paths, req_path, sub) in peel::find_required_closed_subterms(&tree, 2)
+        .into_iter()
+        .take(16)
+    {
+        if let TreeProof::Divergent { cert } = prover.prove(&sub, &opts) {
+            let sub_blc = blc::format_blc(&sub)?;
+            if let Some(wrapped) = TreeCert::try_req_wrap(pre_paths, req_path, sub_blc, cert) {
+                return Some(PeelHit::Bw(wrapped.format_blc(&orig_blc)));
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn run_v11_closure(
+    remaining: &[u64],
+    out_dir: &Path,
+    deep: bool,
+) -> Result<V11CloseOut, String> {
+    if remaining.is_empty() {
+        for name in [
+            "certs_relay.txt",
+            "certs_lambdai.txt",
+            "certs_ctl.txt",
+            "certs_bw.txt",
+            "certs_typed.txt",
+        ] {
+            write_text(out_dir, name, "")?;
+        }
+        return Ok(V11CloseOut::default());
+    }
+
+    // 1. Relay (`L` / `D` -> `limb_verify relay`).
+    let relay_hits: Vec<(u64, Option<RelayCert>)> = remaining
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| relay::find_relay_nodes(&tree));
+            (id, hit)
+        })
+        .collect();
+    let (mut relay_certs, mut rem) = (Vec::new(), Vec::new());
+    for (id, hit) in relay_hits {
+        match hit {
+            Some(c) => relay_certs.push((id, c)),
+            None => rem.push(id),
+        }
+    }
+    relay_certs.sort_by_key(|(id, _)| *id);
+
+    // 2. Non-erasing Lambda-I (`R` / `W` / `C` / `T` -> `limb_verify lambdai`).
+    let li_hits: Vec<(u64, Option<LambdaICert>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree)
+                .and_then(|()| lambda_i::find_lambda_i_nodes(&tree, deep));
+            (id, hit)
+        })
+        .collect();
+    let (mut li_certs, mut rem) = (Vec::new(), Vec::new());
+    for (id, hit) in li_hits {
+        match hit {
+            Some(c) => li_certs.push((id, c)),
+            None => rem.push(id),
+        }
+    }
+    li_certs.sort_by_key(|(id, _)| *id);
+
+    // 3. CPS Krivine-Full CTL (`K` -> `limb_verify ctl`).
+    let ctl_hits: Vec<(u64, Option<CtlCert>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| ctl::find_ctl_nodes(&tree, deep));
+            (id, hit)
+        })
+        .collect();
+    let (mut ctl_certs, mut rem) = (Vec::new(), Vec::new());
+    for (id, hit) in ctl_hits {
+        match hit {
+            Some(c) => ctl_certs.push((id, c)),
+            None => rem.push(id),
+        }
+    }
+    ctl_certs.sort_by_key(|(id, _)| *id);
+
+    // 4. Dead-outer-lambda / required-subterm `BW` wrapper (`limb_verify blc`).
+    let peel_hits: Vec<(u64, Option<PeelHit>)> = rem
+        .par_iter()
+        .map_init(TreeProver::new, |prover, &id| {
+            (id, try_peel_lid(id, deep, prover))
+        })
+        .collect();
+    let (mut bw_lines, mut typed_lines, mut ic_lids, mut rem) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (id, hit) in peel_hits {
+        match hit {
+            Some(PeelHit::Bw(line)) => bw_lines.push(line),
+            Some(PeelHit::Typed(line)) => typed_lines.push(line),
+            Some(PeelHit::IterateClass) => ic_lids.push(id),
+            None => rem.push(id),
+        }
+    }
+
+    // 5. Pure-beta positive IterateClasses normalization.
+    let ic_hits: Vec<(u64, bool)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let ok = lid::decode(id, 0, &mut tree)
+                .is_some_and(|()| iterate_classes::prove_iterate_class_nodes(&tree).is_some());
+            (id, ok)
+        })
+        .collect();
+    let mut rem_after_ic = Vec::new();
+    for (id, ok) in ic_hits {
+        if ok {
+            ic_lids.push(id);
+        } else {
+            rem_after_ic.push(id);
+        }
+    }
+
+    // 6. Strictly-last STLC simple typing (`BT H` / `BT G` -> `limb_verify blc`).
+    let stlc_hits: Vec<(u64, Option<(String, SimpleTypeCert)>)> = rem_after_ic
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                let cert = typed::prove_simple_type_nodes(&tree, 4)?;
+                let bits = blc::format_blc(&tree)?;
+                Some((bits, cert))
+            });
+            (id, hit)
+        })
+        .collect();
+    let mut still_open = Vec::new();
+    for (id, hit) in stlc_hits {
+        match hit {
+            Some((bits, cert)) => typed_lines.push(cert.format_blc(&bits)),
+            None => still_open.push(id),
+        }
+    }
+    still_open.sort_unstable();
+
+    let relay_txt: String = relay_certs
+        .iter()
+        .map(|(id, c)| format!("{}\n", c.format_lean(*id)))
+        .collect();
+    let li_txt: String = li_certs
+        .iter()
+        .map(|(id, c)| format!("{}\n", c.format_lean(*id)))
+        .collect();
+    let ctl_txt: String = ctl_certs
+        .iter()
+        .map(|(id, c)| format!("{}\n", c.format_lean(*id)))
+        .collect();
+    typed_lines.sort();
+    typed_lines.dedup();
+    let typed_txt: String = typed_lines.iter().map(|l| format!("{l}\n")).collect();
+
+    write_text(out_dir, "certs_relay.txt", &relay_txt)?;
+    write_text(out_dir, "certs_lambdai.txt", &li_txt)?;
+    write_text(out_dir, "certs_ctl.txt", &ctl_txt)?;
+    write_text(out_dir, "certs_typed.txt", &typed_txt)?;
+    write_blc_extra_file(out_dir, "certs_bw.txt", &bw_lines)?;
+
+    Ok(V11CloseOut {
+        relay: relay_certs.len(),
+        lambdai: li_certs.len(),
+        ctl: ctl_certs.len(),
+        bw: bw_lines.len(),
+        iterate_classes: ic_lids.len(),
+        typed: typed_lines.len(),
+        remaining: still_open,
+    })
+}

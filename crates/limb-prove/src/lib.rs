@@ -26,6 +26,7 @@ pub mod synth_safe;
 pub mod tables;
 pub mod trap;
 pub mod tree;
+pub mod tree_cert;
 pub mod unitaries;
 
 pub use cert::{

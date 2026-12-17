@@ -947,7 +947,6 @@ def verifyD (t : Term) (pre : List Path) (lams extra : Nat) : Option (PLift (¬ 
         have hw1 : DM initial w 1 := by simpa [RLin.const, RLin.eval, C] using evalDelayR_sound 24 0 [] w (RLin.const 0, 0) hg (fun _ _ _ h => by simp at h) (fun _ => 0) initial (fun _ _ _ h => by simp at h)
         return ⟨backwards hw (stripLams_bad hl (noNormalFormB safeB_D preSafeB_D rfl (dmStripExtra he hw1)))⟩
       else none
--- Part 3: Unified `verifyRelayTerm`, `verifyBlcRelayLine`, Strict `audit`, `#guard`
 def verifyRelayTerm (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) := match args with
   | ["L", pre, ls, es] => do verifyL t (← parseSteps pre) (← ls.toNat?) (← es.toNat?)
   | ["D", pre, ls, es] => do verifyD t (← parseSteps pre) (← ls.toNat?) (← es.toNat?) | _ => none
@@ -964,27 +963,17 @@ theorem verifyBlcRelayLine_sound {dec : String → Option Term} {line : String} 
   | cons kw tl =>
     rw [hsp] at h; by_cases hkw : kw = "BRy"
     · subst hkw; cases tl with | nil => cases h | cons tag tl2 => cases tl2 with | nil => cases h | cons bits rest =>
-        cases hd : dec bits with
-        | none => simp [hd] at h
-        | some t' => cases hv : verifyRelayTerm t' (tag :: rest) with | none => simp [hd, hv] at h | some pf => simp [hd, hv] at h; subst h; exact pf.down
+        cases hd : dec bits with | none => simp [hd] at h | some t' => cases hv : verifyRelayTerm t' (tag :: rest) with | none => simp [hd, hv] at h | some pf => simp [hd, hv] at h; subst h; exact pf.down
     · cases tl with | nil => simp at h | cons tag tl2 => cases tl2 with | nil => simp at h | cons bits rest => simp [hkw] at h
 private def localCountOnes : List Char → Nat → Option (Nat × List Char)
   | '1' :: cs, acc => localCountOnes cs (acc + 1) | '0' :: cs, acc => some (acc, cs) | _, _ => none
 private def localParseBlcAux : Nat → List Char → Nat → Option (Term × List Char)
-  | 0, _, _ => none
-  | fuel + 1, '0' :: '0' :: cs, depth => do let (b, r) ← localParseBlcAux fuel cs (depth + 1); return (.lam b, r)
+  | 0, _, _ => none | fuel + 1, '0' :: '0' :: cs, depth => do let (b, r) ← localParseBlcAux fuel cs (depth + 1); return (.lam b, r)
   | fuel + 1, '0' :: '1' :: cs, depth => do let (f, m) ← localParseBlcAux fuel cs depth; let (a, r) ← localParseBlcAux fuel m depth; return (.app f a, r)
   | _ + 1, '1' :: cs, depth => do let (idx, r) ← localCountOnes cs 0; guard (idx < depth); return (.var idx, r) | _, _, _ => none
 private def localParseBlc (bits : String) : Option Term := do let cs := bits.toList; let (t, r) ← localParseBlcAux (cs.length + 1) cs 0; guard r.isEmpty; return t
 -- All 4 43b Relays + 44b delay_rates + 6 negative normalizer guards
-#guard (verifyBlcRelayLine localParseBlc "BRy L 0100011010000101100001011100011001110100010 r 0 0").isSome
-#guard (verifyBlcRelayLine localParseBlc "BRy L 0100011010000101100001110010111000110100010 r 0 0").isSome
-#guard (verifyBlcRelayLine localParseBlc "BRy L 0100011010000110000101011100011001110100010 r,r 0 0").isSome
-#guard (verifyBlcRelayLine localParseBlc "BRy L 0100011010000110000101110010111000110100010 r,r 0 0").isSome
-#guard (verifyBlcRelayLine localParseBlc "BRy D 01000110100001100001110011100110000111000110 r 0 0").isSome
-#guard (verifyBlcRelayLine localParseBlc "BRy L 0010 - 0 0").isNone && (verifyBlcRelayLine localParseBlc "BRy L 0100100010 r 0 0").isNone
-#guard (verifyBlcRelayLine localParseBlc "BRy D 0010 - 0 0").isNone && (verifyBlcRelayLine localParseBlc "BRy D 0100100010 r 0 0").isNone
-#guard (checkLine "L 0 - 0 0").isNone && (checkLine "D 21185 r 0 0").isNone
+#guard (verifyBlcRelayLine localParseBlc "BRy L 0100011010000101100001011100011001110100010 r 0 0").isSome && (verifyBlcRelayLine localParseBlc "BRy L 0100011010000101100001110010111000110100010 r 0 0").isSome && (verifyBlcRelayLine localParseBlc "BRy L 0100011010000110000101011100011001110100010 r,r 0 0").isSome && (verifyBlcRelayLine localParseBlc "BRy L 0100011010000110000101110010111000110100010 r,r 0 0").isSome && (verifyBlcRelayLine localParseBlc "BRy D 01000110100001100001110011100110000111000110 r 0 0").isSome && (verifyBlcRelayLine localParseBlc "BRy L 0010 - 0 0").isNone && (verifyBlcRelayLine localParseBlc "BRy L 0100100010 r 0 0").isNone && (verifyBlcRelayLine localParseBlc "BRy D 0010 - 0 0").isNone && (verifyBlcRelayLine localParseBlc "BRy D 0100100010 r 0 0").isNone && (checkLine "L 0 - 0 0").isNone && (checkLine "D 21185 r 0 0").isNone
 def audit (stream : IO.FS.Stream) (expected : Nat) : IO Unit := do
   if expected == 0 then throw (IO.userError "Relay audit requires expected > 0")
   let mut prev : Option Nat := none; let mut count := 0

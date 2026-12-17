@@ -9,13 +9,18 @@ import Theory.IndSchemes
 import Theory.CounterMarks
 import Theory.IndexedMarks
 import Theory.Towers2
+import Theory.SimpleTypes
+import Theory.DecoratedChurch
+import Theory.NonErasing
+import Theory.Ctl
+import Theory.Relay
 
 /-!
 Independent Lean 4 Binary Lambda Calculus (BLC) parser and certificate verifier.
 Parses Tromp's prefix-free BLC bitstrings (`0`/`1` ASCII) directly into `Limb.Trap.Term`
 (0-based De Bruijn indices, matching `limb-codec::blc` bit-for-bit) and proves soundness
-of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, `BI`, `BInd`, and `BC` certificates
-with zero LID ceiling.
+of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, `BI`, `BInd`, `BC`, `BIx`,
+`BT2`, `BT`, `BE`, `BLI`, `BCTL`, `BRy`, and `BW` certificates with zero LID ceiling.
 -/
 open Limb.Trap Limb.Trap.Term Limb.Verify
 namespace Limb.BlcVerify
@@ -444,16 +449,311 @@ theorem blcTowers2Verified {bits args}
   | none => rw [e] at h; contradiction
   | some res => exact res.down
 
--- Golden compile-time kernel checks across all BLC tags (including > 43-bit terms).
+/-- `SN → HasNormalForm` for `BLI L` subterm-wrapper soundness. -/
+theorem sn_hasNormalForm {t : Term} (h : Limb.Theory.LambdaI.SN t) : HasNormalForm t := by
+  induction h with
+  | intro x _ ih =>
+    by_cases hred : ∃ y, Beta x y
+    · obtain ⟨y, hy⟩ := hred
+      obtain ⟨nf, s, hnf⟩ := ih y hy
+      exact ⟨nf, .next hy s, hnf⟩
+    · exact ⟨x, .refl, hred⟩
+
+/-- Verify a BLC STLC simple-type normalization certificate (`BT H` / `BT G`). -/
+def verifyBlcSimpleType (args : List String) : Bool :=
+  Limb.Theory.SimpleTypes.verifyBlcSimpleTypeLine args
+
+theorem blcSimpleTypeVerified {args} (h : verifyBlcSimpleType args = true) :
+    ∃ bits spec t, Limb.Theory.SimpleTypes.splitBlcSimpleTypeArgs args = some (bits, spec) ∧
+      Limb.Theory.SimpleTypes.parseBlc bits = some t ∧ HasNormalForm t :=
+  Limb.Theory.SimpleTypes.verifyBlcSimpleTypeLine_sound h
+
+/-- Verify a BLC EvenBlock normalization certificate (`BE pre` / `BE post`). -/
+def verifyBlcEvenBlock (args : List String) : Bool :=
+  Limb.Theory.DecoratedChurch.verifyBlcEvenBlockLine args
+
+theorem blcEvenBlockVerified {args} (h : verifyBlcEvenBlock args = true) :
+    ∃ bits spec t, Limb.Theory.DecoratedChurch.splitBlcEvenBlockArgs args = some (bits, spec) ∧
+      Limb.Theory.DecoratedChurch.parseBlc bits = some t ∧ HasNormalForm t :=
+  Limb.Theory.DecoratedChurch.verifyBlcEvenBlockLine_sound h
+
+/-- Verify a BLC non-erasing lambda-I divergence certificate (`BLI <R|S|W|C|T>`). -/
+def verifyBlcLambdaI (bits : String) (args : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨h⟩ ← Limb.Theory.NonErasing.verifyLambdaITerm t args
+    return ⟨t, e, h⟩
+
+theorem blcLambdaIVerified {bits args} (h : (verifyBlcLambdaI bits args).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcLambdaI bits args with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Verify a BLC CPS Krivine-Full CTL divergence certificate (`BCTL`). -/
+def verifyBlcCtl (bits : String) (args : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨h⟩ ← Limb.Theory.Ctl.verifyCtlTerm t args
+    return ⟨t, e, h⟩
+
+theorem blcCtlVerified {bits args} (h : (verifyBlcCtl bits args).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcCtl bits args with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Verify a BLC Relay / DelayRates divergence certificate (`BRy <L|D>`). -/
+def verifyBlcRelay (bits : String) (args : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨h⟩ ← Limb.Theory.Relay.verifyRelayTerm t args
+    return ⟨t, e, h⟩
+
+theorem blcRelayVerified {bits args} (h : (verifyBlcRelay bits args).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcRelay bits args with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Parse a required/site path accepting `"-"`, `"r..."`, or raw `"0"/"1"` bitstrings. -/
+def parseFlexPath (s : String) : Option Path :=
+  if s == "-" then some []
+  else
+    let cs := match s.toList with | 'r' :: rest => rest | rest => rest
+    cs.mapM fun c => match c with
+      | '0' => some false
+      | '1' => some true
+      | _ => none
+
+/-- Parse a `"-"` or comma-separated list of flexible paths for `BW` / `BLI L`. -/
+def parseFlexSteps (s : String) : Option (List Path) :=
+  if s == "-" then some []
+  else (s.splitOn ",").mapM parseFlexPath
+
+private def liftDiv (bits : String)
+    (pf : Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t))) :
+    Option (Σ b : String, { t : Term // parseBlc b = some t ∧ ¬ HasNormalForm t }) := do
+  let ⟨h⟩ ← pf
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    return ⟨bits, ⟨t, e, by
+      rcases h with ⟨t', ht', hd⟩
+      exact (Option.some.inj (ht'.symm.trans e)) ▸ hd⟩⟩
+
+private def buildPatternDb : List String → Array Limb.Theory.Patterns.Rule →
+    Option (Array Limb.Theory.Patterns.Rule)
+  | [], db => some db
+  | r :: rs, db => do
+    let [x, i, j] ← Limb.Theory.Patterns.codes r | none
+    let d ← Limb.Theory.Patterns.rule db x i j
+    buildPatternDb rs (db.push d)
+
+/-- Constructively verify any non-wrapped atomic divergence certificate token list.
+Explicitly excludes `BW` and `BLI L` so wrapper layers stay strictly 1-deep and total. -/
+def verifyAtomDiv (tables : Array Batch.Table) (tokens : List String) :
+    Option (Σ bits : String, { t : Term // parseBlc bits = some t ∧ ¬ HasNormalForm t }) :=
+  match tokens with
+  | "B" :: bits :: rounds :: spec :: rest => do
+    let k ← rounds.toNat?
+    guard (k ≤ 64)
+    let paths ← rest.mapM parsePath
+    match e : parseBlc bits with
+    | none => none
+    | some t =>
+      match walk (iterDev k t) paths with
+      | none => none
+      | some ⟨u, s⟩ =>
+        if spec.startsWith "-" then do
+          let p ← (spec.drop 1).toString.toNat?
+          guard (p > 0 && p ≤ 64)
+          if hp : (decide (0 < p) && reducible u && decide (iterDev p u = u)) = true then
+            let h1 := Bool.and_eq_true_iff.mp hp
+            let h0 := Bool.and_eq_true_iff.mp h1.1
+            return ⟨bits, ⟨t, e, backwards ((iterDevSteps k t).trans s)
+              (periodic (of_decide_eq_true h0.1) (of_decide_eq_true h1.2) (hasBeta h0.2))⟩⟩
+          else none
+        else do
+          let idx ← spec.toNat?
+          let tbl ← tables[idx]?
+          if ha : Batch.accepts tbl u = true then
+            return ⟨bits, ⟨t, e, backwards ((iterDevSteps k t).trans s)
+              (sound (by rwa [← Batch.accepts_eq]))⟩⟩
+          else none
+  | "BH" :: bits :: start :: rest => do
+    let k ← start.toNat?
+    let (paths, sel, left) ← Limb.Routes.parseProof k rest
+    guard (k < paths.length)
+    liftDiv bits (verifyBlcRoute bits true k paths sel left)
+  | "BR" :: bits :: start :: rest => do
+    let k ← start.toNat?
+    let (paths, sel, left) ← Limb.Routes.parseProof k rest
+    guard (k < paths.length)
+    liftDiv bits (verifyBlcRoute bits false k paths sel left)
+  | "BP" :: bits :: mode :: a :: b :: c :: rules => do
+    guard (mode == "H" || mode == "R")
+    let db ← buildPatternDb rules #[]
+    let before ← Limb.Theory.Patterns.codes a
+    let stem ← Limb.Theory.Patterns.codes b
+    let cycle ← Limb.Theory.Patterns.codes c
+    liftDiv bits (verifyBlcPattern bits db (mode == "H") before stem cycle)
+  | "BA" :: bits :: start :: [ls, es, ps, as, bs] => do
+    let pre ← Limb.Theory.Schemes.parseSteps start
+    liftDiv bits (verifyBlcRate bits pre (← ls.toNat?) (← es.toNat?) (← ps.toNat?) (← as.toNat?) (← bs.toNat?))
+  | "BS" :: kind :: blcBits :: pre :: required :: left :: pat :: arg :: paths :: pos :: b :: xs => do
+    guard (kind == "H" || kind == "R")
+    let preSteps ← Limb.Theory.Schemes.parseSteps pre
+    let reqPath ← parsePath required
+    let leftPath ← parsePath left
+    let w ← parseSchemeTerm arg
+    let ph ← parseSchemePhase pat paths pos b
+    let more ← parseSchemeRest xs
+    let ⟨h⟩ ← verifyBlcScheme blcBits (kind == "H") preSteps reqPath leftPath w ph more
+    liftDiv blcBits (some ⟨h.1⟩)
+  | "BU" :: bits :: start :: [ls, es] => do
+    let pre ← Limb.Theory.Schemes.parseSteps start
+    liftDiv bits (verifyBlcUnitary bits pre (← ls.toNat?) (← es.toNat?))
+  | "BNR" :: bits :: start :: [ls, es, ps, as, bs] => do
+    let pre ← Limb.Theory.Schemes.parseSteps start
+    liftDiv bits (verifyBlcNestedRate bits pre (← ls.toNat?) (← es.toNat?) (← ps.toNat?) (← as.toNat?) (← bs.toNat?))
+  | "BI" :: bits :: start :: rest => do
+    guard (!rest.isEmpty)
+    let pre ← Limb.Theory.Intersections.parseSteps start
+    let rs ← rest.mapM Limb.Theory.Intersections.parseRow
+    if hi : verifyBlcInter bits rs pre = true then
+      liftDiv bits (some ⟨blcInterVerified hi⟩)
+    else none
+  | "BInd" :: kind :: blcBits :: rest => liftDiv blcBits (verifyBlcInd blcBits (kind :: rest))
+  | "BC" :: kind :: blcBits :: rest => liftDiv blcBits (verifyBlcCounter blcBits (kind :: rest))
+  | "BIx" :: kind :: blcBits :: rest => liftDiv blcBits (verifyBlcIndexed blcBits (kind :: rest))
+  | "BT2" :: kind :: blcBits :: rest => liftDiv blcBits (verifyBlcTowers2 blcBits (kind :: rest))
+  | "BLI" :: kind :: blcBits :: rest =>
+    if kind == "L" then none else liftDiv blcBits (verifyBlcLambdaI blcBits (kind :: rest))
+  | "BCTL" :: bits :: rest => liftDiv bits (verifyBlcCtl bits rest)
+  | "BRy" :: kind :: blcBits :: rest => liftDiv blcBits (verifyBlcRelay blcBits (kind :: rest))
+  | _ => none
+
+/-- Verify a 1-layer required-position wrapper (`BW <bits> <pre|-> <req_path> <inner_cert...>`). -/
+def verifyBlcWrap (tables : Array Batch.Table) (bits pre req : String) (inner : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  let inner := match inner with | "|" :: xs => xs | xs => xs
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let prePaths ← parseFlexSteps pre
+    let reqPath ← parseFlexPath req
+    let ⟨u, hw⟩ ← walk t prePaths
+    let b ← Limb.Routes.selectTerm u reqPath
+    let ⟨_, hneed⟩ ← Limb.Routes.needs b u
+    let ⟨_, ⟨s, _, hdiv⟩⟩ ← verifyAtomDiv tables inner
+    if hs : s = b then
+      return ⟨t, e, backwards hw (Limb.Routes.required hneed (hs ▸ hdiv))⟩
+    else none
+
+theorem blcWrapVerified {tables bits pre req inner}
+    (h : (verifyBlcWrap tables bits pre req inner).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcWrap tables bits pre req inner with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Verify a 1-layer non-erasing lambda-I subterm wrapper (`BLI L <bits> <pre|-> <site|-> <k> <inner_cert...>`). -/
+def verifyBlcLambdaIWrap (tables : Array Batch.Table) (bits pre site ks : String) (inner : List String) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  let inner := match inner with | "|" :: xs => xs | xs => xs
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    if hli : Limb.Theory.LambdaI.isLambdaI t = true then
+      let prePaths ← parseFlexSteps pre
+      let sitePath ← parseFlexPath site
+      let k ← ks.toNat?
+      guard (k ≤ 64)
+      let ⟨u, hw⟩ ← walk t prePaths
+      let ⟨s, hsub⟩ ← Limb.Theory.LambdaI.selectSub u sitePath
+      let ⟨_, ⟨s', _, hdiv⟩⟩ ← verifyAtomDiv tables inner
+      if hs : s' = iterDev k s then
+        have hdiv_s : ¬ HasNormalForm s := backwards (iterDevSteps k s) (hs ▸ hdiv)
+        return ⟨t, e, Limb.Theory.LambdaI.lambdaI_subterm_wrap_div hli hw hsub
+          (fun hsn => hdiv_s (sn_hasNormalForm hsn))⟩
+      else none
+    else none
+
+theorem blcLambdaIWrapVerified {tables bits pre site ks inner}
+    (h : (verifyBlcLambdaIWrap tables bits pre site ks inner).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcLambdaIWrap tables bits pre site ks inner with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
+
+/-- Outcome of verifying a single non-`T` BLC certificate line. -/
+inductive LineVerdict where
+  | normal (bits : String)
+  | divergent (bits : String)
+  deriving DecidableEq
+
+/-- Single-line BLC certificate verifier exported for both `auditBlc` and `BlcParallel`. -/
+def verifyBlcLine (tables : Array Batch.Table) (tokens : List String) : Option LineVerdict :=
+  match tokens with
+  | "BN" :: bits :: target :: rest => do
+    let paths ← rest.mapM parsePath
+    let tgt := if target == "-" then none else some target
+    if verifyBlcNormal bits tgt paths then some (.normal bits) else none
+  | "BT" :: mode :: bits :: rest =>
+    if verifyBlcSimpleType ("BT" :: mode :: bits :: rest) then some (.normal bits) else none
+  | "BE" :: kind :: bits :: rest =>
+    if verifyBlcEvenBlock ("BE" :: kind :: bits :: rest) then some (.normal bits) else none
+  | "BW" :: bits :: pre :: req :: rest =>
+    if (verifyBlcWrap tables bits pre req rest).isSome then some (.divergent bits) else none
+  | "BLI" :: "L" :: bits :: pre :: site :: ks :: rest =>
+    if (verifyBlcLambdaIWrap tables bits pre site ks rest).isSome then some (.divergent bits) else none
+  | _ =>
+    match verifyAtomDiv tables tokens with
+    | some ⟨bits, _⟩ => some (.divergent bits)
+    | none => none
+
+theorem blcLineDivergentVerified {tables tokens bits}
+    (h : verifyBlcLine tables tokens = some (.divergent bits)) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  unfold verifyBlcLine at h
+  split at h
+  · rename_i bits' target rest
+    cases hp : rest.mapM parsePath with
+    | none => simp [hp] at h
+    | some ps =>
+      simp only [hp, Option.bind_eq_bind, Option.bind_some] at h
+      cases verifyBlcNormal bits' (if target == "-" then none else some target) ps <;> simp at h
+  · split at h <;> cases h
+  · split at h <;> cases h
+  · split at h
+    · cases h; exact blcWrapVerified ‹_›
+    · cases h
+  · split at h
+    · cases h; exact blcLambdaIWrapVerified ‹_›
+    · cases h
+  · cases hv : verifyAtomDiv tables tokens with
+    | none => simp [hv] at h
+    | some res =>
+      simp only [hv] at h
+      cases h
+      exact ⟨res.2.val, res.2.property.1, res.2.property.2⟩
+
+-- Golden compile-time kernel checks across all 20 BLC tags (including > 43-bit terms).
 #guard parseBlc "0010" == some (lam (var 0))
 #guard parseBlc "0000110" == some (lam (lam (var 1)))
-#guard parseBlc "" == none
-#guard parseBlc "10" == none
-#guard parseBlc "00101" == none
+#guard parseBlc "" == none && parseBlc "10" == none && parseBlc "00101" == none
 #guard
   let omegaRows : List Row :=
     [(1, some 0, 1), (0, none, 0), (0, some 1, 1), (0, some 1, 2), (2, some 2, 1)]
   let tbl := Batch.prepareTable omegaRows
+  let tables : Array Batch.Table := #[tbl]
   let omegaBlc := "010001101000011010"
   let wideBlc := "0000000000000000000000000000010001101000011010" -- 46-bit: λ^{14}. Ω
   let p18 := "000000000000000000000000000000000000" -- 18 outer lambdas (36 bits)
@@ -474,49 +774,56 @@ theorem blcTowers2Verified {bits args}
       (verifyBlcScheme scheme48 true [] [] [] w ph []).isSome &&
       (verifyBlcScheme norm46 true [] [] [] w ph []).isNone
     | _, _ => false
-  -- B (table & periodic)
-  verifyBlcTable omegaBlc 0 tbl [] &&
-  verifyBlcTable wideBlc 0 tbl [] &&
-  verifyBlc omegaBlc 0 none 1 [] &&
-  !verifyBlcTable "0010" 0 tbl [] &&
-  !verifyBlcTable "01000010010001101000011010" 0 tbl [] &&
-  !verifyBlc "0010" 0 none 1 [] &&
-  -- BN (normal)
+  let lamXOmega := "000110" ++ omegaBlc -- λx. x Ω (required right child `r01` = Ω)
+  let lamIOmega := "010010" ++ omegaBlc -- (λx. x) Ω (lambda-I, subterm at `r1` = Ω)
+  -- B / BN / BH / BR / BP / BA / BS / BU / BNR / BI
+  verifyBlcTable omegaBlc 0 tbl [] && verifyBlcTable wideBlc 0 tbl [] &&
+  verifyBlc omegaBlc 0 none 1 [] && !verifyBlcTable "0010" 0 tbl [] &&
+  !verifyBlcTable "01000010010001101000011010" 0 tbl [] && !verifyBlc "0010" 0 none 1 [] &&
   verifyBlcNormal norm46 (some nf40) [List.replicate 18 false] &&
   verifyBlcNormal norm46 none [List.replicate 18 false] &&
   !verifyBlcNormal norm46 (some norm46) [List.replicate 18 false] &&
   !verifyBlcNormal omegaBlc none [[]] &&
-  -- BH (head route)
   (verifyBlcRoute wideBlc true 0 [[]] (List.replicate 14 false) []).isSome &&
   (verifyBlcRoute norm46 true 0 [[]] (List.replicate 18 false) []).isNone &&
-  -- BR (recurrence route)
   (verifyBlcRoute rec46 false 0 [[]] (List.replicate 10 false) []).isSome &&
   (verifyBlcRoute norm46 false 0 [[]] (List.replicate 18 false) []).isNone &&
-  -- BP (pattern recurrence)
   (verifyBlcPattern wideBlc #[] true (List.replicate 14 1) [] [0]).isSome &&
   (verifyBlcPattern norm46 #[] true (List.replicate 18 1) [] [0]).isNone &&
-  -- BA (affine rate)
-  (verifyBlcRate rate44 [] 6 0 0 1 0).isSome &&
-  (verifyBlcRate norm46 [] 18 0 0 1 0).isNone &&
-  -- BS (parametric scheme)
+  (verifyBlcRate rate44 [] 6 0 0 1 0).isSome && (verifyBlcRate norm46 [] 18 0 0 1 0).isNone &&
   schemeOk &&
-  -- BU (unitary-rate infinite table)
-  (verifyBlcUnitary unitary41 [[]] 0 0).isSome &&
-  (verifyBlcUnitary norm46 [[]] 0 0).isNone &&
-  -- BNR (nested-λ affine rate)
-  (verifyBlcNestedRate nested40 [[]] 0 0 0 1 0).isSome &&
-  (verifyBlcNestedRate norm46 [[]] 0 0 0 1 0).isNone &&
-  -- BI (mark intersection table)
-  verifyBlcInter omegaBlc interRows [] &&
-  verifyBlcInter wideBlc interRows [] &&
-  !verifyBlcInter "0010" interRows [] &&
-  !verifyBlcInter omegaBlc badInterRows []
+  (verifyBlcUnitary unitary41 [[]] 0 0).isSome && (verifyBlcUnitary norm46 [[]] 0 0).isNone &&
+  (verifyBlcNestedRate nested40 [[]] 0 0 0 1 0).isSome && (verifyBlcNestedRate norm46 [[]] 0 0 0 1 0).isNone &&
+  verifyBlcInter omegaBlc interRows [] && verifyBlcInter wideBlc interRows [] &&
+  !verifyBlcInter "0010" interRows [] && !verifyBlcInter omegaBlc badInterRows [] &&
+  -- v1.1.0 tags: BT, BE, BLI (C + L), BCTL, BRy, BW (including nested BW rejection)
+  verifyBlcLine tables ("BT H 0100010110101000000111001110000101111011010 1".splitOn " ") ==
+    some (.normal "0100010110101000000111001110000101111011010") &&
+  verifyBlcLine tables ("BT H 010001101000011010 0".splitOn " ") == none &&
+  verifyBlcLine tables ("BE pre 0100011010000110000101100000011100111010110 1".splitOn " ") ==
+    some (.normal "0100011010000110000101100000011100111010110") &&
+  verifyBlcLine tables ("BE pre 010001101000011010 1".splitOn " ") == none &&
+  verifyBlcLine tables ("BLI C 0100011010000110010110000000011110011101010 r r lllav2av1v0 r00,r0,r lllav2av1v0 r r r".splitOn " ") ==
+    some (.divergent "0100011010000110010110000000011110011101010") &&
+  verifyBlcLine tables ("BCTL 0100011010000110000110000101100000111110110 - - 1 1 3 1 6000".splitOn " ") ==
+    some (.divergent "0100011010000110000110000101100000111110110") &&
+  verifyBlcLine tables ("BRy L 0100011010000101100001011100011001110100010 r 0 0".splitOn " ") ==
+    some (.divergent "0100011010000101100001011100011001110100010") &&
+  verifyBlcLine tables (s!"BW {lamXOmega} - r01 B {omegaBlc} 0 0".splitOn " ") ==
+    some (.divergent lamXOmega) &&
+  verifyBlcLine tables (s!"BW 00{omegaBlc} - 0 B {omegaBlc} 0 -1".splitOn " ") ==
+    some (.divergent ("00" ++ omegaBlc)) &&
+  verifyBlcLine tables (s!"BW 0000{omegaBlc} - 0 BW 00{omegaBlc} - 0 B {omegaBlc} 0 -1".splitOn " ") == none &&
+  verifyBlcLine tables (s!"BLI L {lamIOmega} - r1 0 B {omegaBlc} 0 0".splitOn " ") ==
+    some (.divergent lamIOmega) &&
+  verifyBlcLine tables (s!"BLI L 01000010010001101000011010 - r1 0 B {omegaBlc} 0 0".splitOn " ") == none
 
-/-- Streaming auditor for `T`, `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, and `BI`
-certificate files. Enforces distinct BLC bitstrings across all verified term lines. -/
-def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
+/-- Streaming auditor for all 20 BLC certificate tags. Enforces distinct BLC bitstrings
+(using O(1)-RAM strict `prev < bits` when `sorted = true`, or a HashMap otherwise). -/
+def auditBlc (stream : IO.FS.Stream) (expected := 0) (sorted := false) : IO Unit := do
   let mut tables : Array Batch.Table := #[]
   let mut seen : Std.HashMap String Unit := {}
+  let mut prev : Option String := none
   let mut count := 0
   let mut normals := 0
   repeat
@@ -528,173 +835,23 @@ def auditBlc (stream : IO.FS.Stream) (expected := 0) : IO Unit := do
     | "T" :: data =>
       let some rs := parseRows data | throw (IO.userError s!"Invalid table line: {line}")
       tables := tables.push (Batch.prepareTable rs)
-    | "B" :: bits :: rounds :: spec :: rest =>
-      let some k := rounds.toNat? | throw (IO.userError s!"Invalid rounds: {line}")
-      let some paths := rest.mapM parsePath | throw (IO.userError s!"Invalid paths: {line}")
-      unless k ≤ 64 do throw (IO.userError s!"Rounds out of bounds: {line}")
-      if seen.contains bits then
-        throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-      let ok ← if spec.startsWith "-" then do
-        let some p := (spec.drop 1).toString.toNat? | throw (IO.userError line)
-        unless p > 0 && p ≤ 64 do throw (IO.userError line)
-        pure (verifyBlc bits k none p paths)
-      else do
-        let some idx := spec.toNat? | throw (IO.userError line)
-        let some tbl := tables[idx]? | throw (IO.userError line)
-        pure (verifyBlcTable bits k tbl paths)
-      unless ok do throw (IO.userError s!"BLC certificate rejected: {line}")
-      seen := seen.insert bits ()
-      count := count + 1
-    | "BN" :: bits :: target :: rest =>
-      let some paths := rest.mapM parsePath | throw (IO.userError s!"Invalid paths: {line}")
-      if seen.contains bits then
-        throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-      let tgt := if target == "-" then none else some target
-      unless verifyBlcNormal bits tgt paths do
-        throw (IO.userError s!"BLC normal certificate rejected: {line}")
-      seen := seen.insert bits ()
-      count := count + 1
-      normals := normals + 1
-    | tag :: bits :: start :: rest =>
-      if tag == "BH" || tag == "BR" then
-        let head := tag == "BH"
-        let some k := start.toNat? | throw (IO.userError s!"Invalid route prefix: {line}")
-        let some (paths, sel, left) := Limb.Routes.parseProof k rest
-          | throw (IO.userError s!"Invalid route proof: {line}")
-        if seen.contains bits then
-          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-        unless k < paths.length && (verifyBlcRoute bits head k paths sel left).isSome do
-          throw (IO.userError s!"BLC route certificate rejected: {line}")
-        seen := seen.insert bits ()
-        count := count + 1
-      else if tag == "BP" then
-        let a :: b :: c :: rules := rest | throw (IO.userError s!"Malformed BP line: {line}")
-        let mode := start
-        unless mode == "H" || mode == "R" do
-          throw (IO.userError s!"Invalid BP mode: {line}")
-        if seen.contains bits then
-          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-        let mut db : Array Limb.Theory.Patterns.Rule := #[]
-        for r in rules do
-          let some [x, i, j] := Limb.Theory.Patterns.codes r
-            | throw (IO.userError s!"Invalid BP rule: {line}")
-          let some d := Limb.Theory.Patterns.rule db x i j
-            | throw (IO.userError s!"Rejected BP rule: {line}")
-          db := db.push d
-        let some before := Limb.Theory.Patterns.codes a | throw (IO.userError line)
-        let some stem := Limb.Theory.Patterns.codes b | throw (IO.userError line)
-        let some cycle := Limb.Theory.Patterns.codes c | throw (IO.userError line)
-        unless (verifyBlcPattern bits db (mode == "H") before stem cycle).isSome do
-          throw (IO.userError s!"BLC pattern certificate rejected: {line}")
-        seen := seen.insert bits ()
-        count := count + 1
-      else if tag == "BA" then
-        let [ls, es, ps, as, bs] := rest | throw (IO.userError s!"Malformed BA line: {line}")
-        if seen.contains bits then
-          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-        let some pre := Limb.Theory.Schemes.parseSteps start | throw (IO.userError line)
-        let some lams := ls.toNat? | throw (IO.userError line)
-        let some extra := es.toNat? | throw (IO.userError line)
-        let some p := ps.toNat? | throw (IO.userError line)
-        let some a := as.toNat? | throw (IO.userError line)
-        let some b := bs.toNat? | throw (IO.userError line)
-        unless (verifyBlcRate bits pre lams extra p a b).isSome do
-          throw (IO.userError s!"BLC rate certificate rejected: {line}")
-        seen := seen.insert bits ()
-        count := count + 1
-      else if tag == "BS" then
-        let kind := bits
-        let blcBits := start
-        let pre :: required :: left :: pat :: arg :: paths :: pos :: b :: xs := rest
-          | throw (IO.userError s!"Malformed BS line: {line}")
-        unless kind == "H" || kind == "R" do
-          throw (IO.userError s!"Invalid BS mode: {line}")
-        if seen.contains blcBits then
-          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
-        let some preSteps := Limb.Theory.Schemes.parseSteps pre | throw (IO.userError line)
-        let some reqPath := parsePath required | throw (IO.userError line)
-        let some leftPath := parsePath left | throw (IO.userError line)
-        let some w := parseSchemeTerm arg | throw (IO.userError line)
-        let some ph := parseSchemePhase pat paths pos b | throw (IO.userError line)
-        let some more := parseSchemeRest xs | throw (IO.userError line)
-        unless (verifyBlcScheme blcBits (kind == "H") preSteps reqPath leftPath w ph more).isSome do
-          throw (IO.userError s!"BLC scheme certificate rejected: {line}")
-        seen := seen.insert blcBits ()
-        count := count + 1
-      else if tag == "BU" then
-        let [ls, es] := rest | throw (IO.userError s!"Malformed BU line: {line}")
-        if seen.contains bits then
-          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-        let some pre := Limb.Theory.Schemes.parseSteps start | throw (IO.userError line)
-        let some lams := ls.toNat? | throw (IO.userError line)
-        let some extra := es.toNat? | throw (IO.userError line)
-        unless (verifyBlcUnitary bits pre lams extra).isSome do
-          throw (IO.userError s!"BLC unitary certificate rejected: {line}")
-        seen := seen.insert bits ()
-        count := count + 1
-      else if tag == "BNR" then
-        let [ls, es, ps, as, bs] := rest | throw (IO.userError s!"Malformed BNR line: {line}")
-        if seen.contains bits then
-          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-        let some pre := Limb.Theory.Schemes.parseSteps start | throw (IO.userError line)
-        let some lams := ls.toNat? | throw (IO.userError line)
-        let some extra := es.toNat? | throw (IO.userError line)
-        let some p := ps.toNat? | throw (IO.userError line)
-        let some a := as.toNat? | throw (IO.userError line)
-        let some b := bs.toNat? | throw (IO.userError line)
-        unless (verifyBlcNestedRate bits pre lams extra p a b).isSome do
-          throw (IO.userError s!"BLC nested-rate certificate rejected: {line}")
-        seen := seen.insert bits ()
-        count := count + 1
-      else if tag == "BI" then
-        if rest.isEmpty then throw (IO.userError s!"Malformed BI line: {line}")
-        if seen.contains bits then
-          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
-        let some pre := Limb.Theory.Intersections.parseSteps start | throw (IO.userError line)
-        let some rs := rest.mapM Limb.Theory.Intersections.parseRow | throw (IO.userError line)
-        unless verifyBlcInter bits rs pre do
-          throw (IO.userError s!"BLC intersection certificate rejected: {line}")
-        seen := seen.insert bits ()
-        count := count + 1
-      else if tag == "BInd" then
-        let kind := bits
-        let blcBits := start
-        if seen.contains blcBits then
-          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
-        unless (verifyBlcInd blcBits (kind :: rest)).isSome do
-          throw (IO.userError s!"BLC inductive-scheme certificate rejected: {line}")
-        seen := seen.insert blcBits ()
-        count := count + 1
-      else if tag == "BC" then
-        let kind := bits
-        let blcBits := start
-        if seen.contains blcBits then
-          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
-        unless (verifyBlcCounter blcBits (kind :: rest)).isSome do
-          throw (IO.userError s!"BLC counter-mark certificate rejected: {line}")
-        seen := seen.insert blcBits ()
-        count := count + 1
-      else if tag == "BIx" then
-        let kind := bits
-        let blcBits := start
-        if seen.contains blcBits then
-          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
-        unless (verifyBlcIndexed blcBits (kind :: rest)).isSome do
-          throw (IO.userError s!"BLC indexed-mark certificate rejected: {line}")
-        seen := seen.insert blcBits ()
-        count := count + 1
-      else if tag == "BT2" then
-        let kind := bits
-        let blcBits := start
-        if seen.contains blcBits then
-          throw (IO.userError s!"Duplicate BLC certificate: {blcBits}")
-        unless (verifyBlcTowers2 blcBits (kind :: rest)).isSome do
-          throw (IO.userError s!"BLC Towers2 certificate rejected: {line}")
-        seen := seen.insert blcBits ()
-        count := count + 1
+    | _ =>
+      let some verdict := verifyBlcLine tables tokens
+        | throw (IO.userError s!"BLC certificate rejected: {line}")
+      let (bits, isNorm) := match verdict with
+        | .normal b => (b, true)
+        | .divergent b => (b, false)
+      if sorted then
+        if let some p := prev then
+          unless p < bits do
+            throw (IO.userError s!"Unsorted or duplicate BLC certificate: {bits} after {p}")
+        prev := some bits
       else
-        throw (IO.userError s!"Malformed BLC certificate line: {line}")
-    | _ => throw (IO.userError s!"Malformed BLC certificate line: {line}")
+        if seen.contains bits then
+          throw (IO.userError s!"Duplicate BLC certificate: {bits}")
+        seen := seen.insert bits ()
+      count := count + 1
+      if isNorm then normals := normals + 1
   if expected > 0 then
     unless count == expected do
       throw (IO.userError s!"Unexpected BLC cert count {count} != {expected}")
@@ -707,9 +864,11 @@ end Limb.BlcVerify
 
 /-- Standalone entry point for streaming BLC certificate auditing. -/
 def blcMain (args : List String) : IO Unit := do
-  match args with
-  | [path] => Limb.BlcVerify.auditBlc (← Limb.Verify.openStream path)
+  let sorted := args.contains "--sorted"
+  let pos := args.filter (· != "--sorted")
+  match pos with
+  | [path] => Limb.BlcVerify.auditBlc (← Limb.Verify.openStream path) 0 sorted
   | [path, total] =>
     let some expected := total.toNat? | throw (IO.userError total)
-    Limb.BlcVerify.auditBlc (← Limb.Verify.openStream path) expected
-  | _ => throw (IO.userError "Usage: blc_verify <cert-file|-> [expected]")
+    Limb.BlcVerify.auditBlc (← Limb.Verify.openStream path) expected sorted
+  | _ => throw (IO.userError "Usage: blc_verify <cert-file|-> [expected] [--sorted]")

@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Full 100% Lean 4 audit across all 37 modules (14 root kernel + 23 Theory) and all theorems.
+Full 100% Lean 4 audit across all 44 modules (15 root kernel + 29 Theory) and all theorems.
 
 .DESCRIPTION
 1. Static scan rejecting sorry/axiom/unsafe/implemented_by/ofReduceBool/trustCompiler/native_decide/partial
-   outside `--` line comments and nested `/- ... -/` block comments across all 37 `.lean` files.
-2. Strict zero-warning compilation of all 37 `.lean` files in exact dependency order.
+   outside `--` line comments and nested `/- ... -/` block comments across all 44 `.lean` files.
+2. Strict zero-warning compilation of all 44 `.lean` files in exact dependency order.
 3. Single `lean --stdin -R lean` `#print axioms` session verifying all kernel and Theory theorems
    depend only on standard Lean axioms.
 #>
@@ -24,9 +24,10 @@ $TheoryModules = @(
     "Common", "Tape", "Church", "Towers", "Iterators", "SelfIter", "Inversion",
     "Families", "Closures", "Passive", "Traces", "Demand", "Separation",
     "Schemes", "Memory", "Patterns", "Rates", "Intersections", "Unitaries",
-    "IndSchemes", "CounterMarks", "IndexedMarks", "Towers2"
+    "IndSchemes", "CounterMarks", "IndexedMarks", "Towers2",
+    "SimpleTypes", "DecoratedChurch", "LambdaI", "NonErasing", "Ctl", "Relay"
 )
-$RootTailModules = @("BlcVerify", "Audit")
+$RootTailModules = @("BlcVerify", "BlcParallel", "Audit")
 
 $AllModules = @($RootBaseModules) + @($TheoryModules | ForEach-Object { "Theory/$_" }) + @($RootTailModules)
 
@@ -82,7 +83,7 @@ $RootTheorems = @(
     "Limb.OmegaVerify.omega_lower_gt_4119_32768", "Limb.OmegaVerify.omega_lower40_gt_2059_16384",
     "Limb.OmegaVerify.omega_lower41_gt_32959_262144", "Limb.OmegaVerify.omega_lower42_gt_515_4096",
     "Limb.OmegaVerify.omega_lower42_gt_65923_524288",
-    # BlcVerify (15)
+    # BlcVerify (24)
     "Limb.BlcVerify.blcVerified", "Limb.BlcVerify.verifyBlcTable_eq",
     "Limb.BlcVerify.blcTableVerified", "Limb.BlcVerify.blcNormalVerified",
     "Limb.BlcVerify.blcRouteVerified", "Limb.BlcVerify.blcPatternVerified",
@@ -90,7 +91,11 @@ $RootTheorems = @(
     "Limb.BlcVerify.blcUnitaryVerified", "Limb.BlcVerify.blcNestedRateVerified",
     "Limb.BlcVerify.blcInterVerified", "Limb.BlcVerify.blcIndVerified",
     "Limb.BlcVerify.blcCounterVerified", "Limb.BlcVerify.blcIndexedVerified",
-    "Limb.BlcVerify.blcTowers2Verified"
+    "Limb.BlcVerify.blcTowers2Verified", "Limb.BlcVerify.sn_hasNormalForm",
+    "Limb.BlcVerify.blcSimpleTypeVerified", "Limb.BlcVerify.blcEvenBlockVerified",
+    "Limb.BlcVerify.blcLambdaIVerified", "Limb.BlcVerify.blcCtlVerified",
+    "Limb.BlcVerify.blcRelayVerified", "Limb.BlcVerify.blcWrapVerified",
+    "Limb.BlcVerify.blcLambdaIWrapVerified", "Limb.BlcVerify.blcLineDivergentVerified"
 )
 
 $TheoryTheorems = @(
@@ -150,7 +155,35 @@ $TheoryTheorems = @(
     "Limb.Theory.Towers2.cfDrop_add", "Limb.Theory.Towers2.safeB_CF",
     "Limb.Theory.Towers2.preSafeB_CF", "Limb.Theory.Towers2.evalCF_sound",
     "Limb.Theory.Towers2.verifyC", "Limb.Theory.Towers2.verifyTowers2Term",
-    "Limb.Theory.Towers2.checkLine", "Limb.Theory.Towers2.verifyBlcTowers2Line"
+    "Limb.Theory.Towers2.checkLine", "Limb.Theory.Towers2.verifyBlcTowers2Line",
+    "Limb.Theory.SimpleTypes.fundamental", "Limb.Theory.SimpleTypes.HasType.of_iterDev",
+    "Limb.Theory.SimpleTypes.checkHomog_sound", "Limb.Theory.SimpleTypes.inferTy_sound",
+    "Limb.Theory.SimpleTypes.verifySimpleTypeTerm_sound", "Limb.Theory.SimpleTypes.verifyBlcSimpleTypeLine_sound",
+    "Limb.Theory.DecoratedChurch.DecNum.normal", "Limb.Theory.DecoratedChurch.DecNum.blcBits_le",
+    "Limb.Theory.DecoratedChurch.Fpre_self_normal", "Limb.Theory.DecoratedChurch.delta_Fpre_normal",
+    "Limb.Theory.DecoratedChurch.blcBits_lam_Upre2", "Limb.Theory.DecoratedChurch.delta_Jpost_normal",
+    "Limb.Theory.DecoratedChurch.bb43_winner_gt_hex2_4", "Limb.Theory.DecoratedChurch.bb43_winner_beats_runner_up",
+    "Limb.Theory.DecoratedChurch.cls_NN", "Limb.Theory.DecoratedChurch.cls_NA",
+    "Limb.Theory.DecoratedChurch.cls_NP", "Limb.Theory.DecoratedChurch.cls_Const",
+    "Limb.Theory.DecoratedChurch.cls_R", "Limb.Theory.DecoratedChurch.cls_P_ind",
+    "Limb.Theory.DecoratedChurch.cls_lam_sub_P", "Limb.Theory.DecoratedChurch.cls_norm_lam",
+    "Limb.Theory.DecoratedChurch.verifyEvenBlockTerm_sound", "Limb.Theory.DecoratedChurch.verifyBlcEvenBlockLine_sound",
+    "Limb.Theory.LambdaI.isLambdaI_lift", "Limb.Theory.LambdaI.isLambdaI_subst",
+    "Limb.Theory.LambdaI.uses_beta_pos", "Limb.Theory.LambdaI.isLambdaI_beta",
+    "Limb.Theory.LambdaI.isLambdaI_steps", "Limb.Theory.LambdaI.Plus.subst_arg",
+    "Limb.Theory.LambdaI.sn_head_expand", "Limb.Theory.LambdaI.lambdaI_sn",
+    "Limb.Theory.LambdaI.lambdaI_subterm_div", "Limb.Theory.LambdaI.lambdaI_subterm_wrap_div",
+    "Limb.Theory.LambdaI.SN.no_chain", "Limb.Theory.LambdaI.lambdaI_no_chain",
+    "Limb.Theory.NonErasing.verifySubRec", "Limb.Theory.NonErasing.verifySubScheme",
+    "Limb.Theory.NonErasing.verifyActionChain", "Limb.Theory.NonErasing.verifyCompGrammar",
+    "Limb.Theory.NonErasing.verifyTurnStack", "Limb.Theory.NonErasing.verifyLambdaITerm",
+    "Limb.Theory.NonErasing.checkLine", "Limb.Theory.NonErasing.verifyBlcLambdaILine_sound",
+    "Limb.Theory.Ctl.hasNormalForm_fullNorm", "Limb.Theory.Ctl.fullNorm_evalSpec",
+    "Limb.Theory.Ctl.checkCtlTable_sound", "Limb.Theory.Ctl.verifyBlcCtlLine_sound",
+    "Limb.Theory.Relay.safeB_Id", "Limb.Theory.Relay.preSafeB_Id",
+    "Limb.Theory.Relay.evalIdR_sound", "Limb.Theory.Relay.safeB_D",
+    "Limb.Theory.Relay.preSafeB_D", "Limb.Theory.Relay.evalDelayR_sound",
+    "Limb.Theory.Relay.verifyBlcRelayLine_sound"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)

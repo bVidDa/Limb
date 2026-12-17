@@ -71,6 +71,12 @@ struct StageCounts {
     memory_ext: usize,
     bridges_ext: usize,
     late_pos_ext: usize,
+    relay: usize,
+    lambdai: usize,
+    ctl: usize,
+    bw: usize,
+    iterate_classes: usize,
+    typed: usize,
     remaining: usize,
 }
 
@@ -784,10 +790,11 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {}\n  }}\n}}\n",
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {},\n    \"relay\": {},\n    \"lambdai\": {},\n    \"ctl\": {},\n    \"bw\": {},\n    \"iterate_classes\": {},\n    \"typed\": {}\n  }}\n}}\n",
         c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
         c.certs_ext, c.routes_ext, c.counter_marks, c.indexed_marks, c.towers2, c.certs_synth,
-        c.intersections, c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext, c.late_pos_ext
+        c.intersections, c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext,
+        c.late_pos_ext, c.relay, c.lambdai, c.ctl, c.bw, c.iterate_classes, c.typed
     )
 }
 
@@ -863,7 +870,15 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     counts.memory_ext = s4.memory_count;
     counts.bridges_ext = s4.bridges_count;
     counts.late_pos_ext = s4.late_pos.len();
-    counts.remaining = s4.remaining.len();
+
+    let s5 = crate::cmd_close_v11::run_v11_closure(&s4.remaining, out_dir, opts.deep_patterns)?;
+    counts.relay = s5.relay;
+    counts.lambdai = s5.lambdai;
+    counts.ctl = s5.ctl;
+    counts.bw = s5.bw;
+    counts.iterate_classes = s5.iterate_classes;
+    counts.typed = s5.typed;
+    counts.remaining = s5.remaining.len();
 
     write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
 
@@ -905,7 +920,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         write_text(out_dir, "bridges_ext.txt", &s4.bridges_text)?;
     }
     write_text(out_dir, "late_pos_ext.txt", &format_lids(&s4.late_pos))?;
-    write_text(out_dir, "remaining_open.txt", &format_lids(&s4.remaining))?;
+    write_text(out_dir, "remaining_open.txt", &format_lids(&s5.remaining))?;
 
     let elapsed = t0.elapsed().as_secs_f64();
     let summary = format_summary(&counts, elapsed);
@@ -918,12 +933,13 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} remaining={} time={elapsed:.2}s out={}",
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} relay={} lambdai={} ctl={} bw={} ic={} typed={} remaining={} time={elapsed:.2}s out={}",
         counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
         counts.patterns, counts.certs_ext, counts.routes_ext, counts.counter_marks,
         counts.indexed_marks, counts.towers2, counts.certs_synth, counts.intersections,
         counts.schemes_ext, counts.ind_schemes, counts.memory_ext, counts.bridges_ext,
-        counts.late_pos_ext, counts.remaining, opts.out_dir
+        counts.late_pos_ext, counts.relay, counts.lambdai, counts.ctl, counts.bw,
+        counts.iterate_classes, counts.typed, counts.remaining, opts.out_dir
     );
     Ok(())
 }

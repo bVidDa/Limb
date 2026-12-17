@@ -207,6 +207,15 @@ impl Symbol {
         &self.dead_lams
     }
 
+    /// Wrap `extra` dead outer λ-abstractions around this symbolic normal form.
+    pub fn add_dead_lams(self, extra: u64) -> Option<Self> {
+        if extra == 0 {
+            return Some(self);
+        }
+        let dl = self.dead_lams.add(&Nat::new(extra))?;
+        Self::wrapped(dl, self.core)
+    }
+
     pub fn even_block(&self) -> Option<EvenBlockKind> {
         match self.core {
             SymbolCore::EvenBlock(kind, _) => Some(kind),

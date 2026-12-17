@@ -41,8 +41,7 @@ pub fn write_blc_pool<W: Write>(
     let mut orig_cache: [Option<usize>; ORIG_TABLE_CACHE_LEN] = [None; ORIG_TABLE_CACHE_LEN];
     let mut pool_map: BTreeMap<String, usize> = BTreeMap::new();
     let mut pool_lines: Vec<String> = Vec::new();
-    let mut intern_table = |tbl: &Table| -> usize {
-        let line = format_lean_table(tbl);
+    let mut intern_table_line = |line: String| -> usize {
         if let Some(&idx) = pool_map.get(&line) {
             idx
         } else {
@@ -52,6 +51,7 @@ pub fn write_blc_pool<W: Write>(
             idx
         }
     };
+    let mut intern_table = |tbl: &Table| -> usize { intern_table_line(format_lean_table(tbl)) };
 
     struct BEntry<'a> {
         blc: &'a str,
@@ -110,6 +110,29 @@ pub fn write_blc_pool<W: Write>(
     b_entries.sort_by(|a, b| a.blc.len().cmp(&b.blc.len()).then_with(|| a.blc.cmp(b.blc)));
     b_entries.dedup_by(|a, b| a.blc == b.blc);
 
+    let mut normalized_extra: Vec<String> = Vec::with_capacity(extra_certs.len());
+    for raw in extra_certs {
+        if let Some((t_line, cert_line)) = raw.split_once('\n') {
+            if t_line.starts_with("T ") {
+                let idx = intern_table_line(t_line.to_owned());
+                let mut toks: Vec<&str> = cert_line.split_whitespace().collect();
+                let mut offset = 0usize;
+                while offset < toks.len() && toks[offset] == "BW" {
+                    offset += 4;
+                }
+                if toks.get(offset) == Some(&"B") && offset + 3 < toks.len() {
+                    let idx_s = idx.to_string();
+                    toks[offset + 3] = &idx_s;
+                    normalized_extra.push(toks.join(" "));
+                    continue;
+                }
+            }
+        }
+        normalized_extra.push(raw.clone());
+    }
+    normalized_extra.sort_unstable();
+    normalized_extra.dedup();
+
     for line in &pool_lines {
         out.write_all(line.as_bytes())?;
         out.write_all(b"\n")?;
@@ -126,14 +149,9 @@ pub fn write_blc_pool<W: Write>(
         }
         out.write_all(b"\n")?;
     }
-    if !extra_certs.is_empty() {
-        let mut extra: Vec<&str> = extra_certs.iter().map(String::as_str).collect();
-        extra.sort_unstable();
-        extra.dedup();
-        for line in extra {
-            out.write_all(line.as_bytes())?;
-            out.write_all(b"\n")?;
-        }
+    for line in &normalized_extra {
+        out.write_all(line.as_bytes())?;
+        out.write_all(b"\n")?;
     }
     Ok(())
 }
