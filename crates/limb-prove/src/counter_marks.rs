@@ -911,12 +911,12 @@ fn search_chain(
             break;
         }
         let (mut h, mut p) = (&cur, String::from("r"));
-        while let App(f, _) = h {
-            if matches!(f.as_ref(), Lam(_)) {
+        while let Lam(b) | App(b, _) = h {
+            if matches!(h, App(f, _) if matches!(f.as_ref(), Lam(_))) {
                 break;
             }
             p.push('0');
-            h = f;
+            h = b;
         }
         cur = contract(&cur, &p)?;
         pre.push(p);

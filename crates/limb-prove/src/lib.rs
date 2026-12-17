@@ -75,10 +75,12 @@ pub use unitaries::{
 
 pub mod counter_marks;
 pub mod counter_marks_synth;
+pub mod ctl;
 pub mod ind_schemes;
 pub mod indexed_marks;
 pub mod iterate_classes;
 pub mod lambda_i;
 pub mod peel;
+pub mod relay;
 pub mod towers2;
 pub mod typed;
