@@ -8,6 +8,9 @@ use limb_prove::tables::{self, format_lean_table, Table};
 use limb_prove::trap::ProofKind;
 use limb_prove::unitaries::{UnitaryCert, UnitaryKind};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
+
+const ORIG_TABLE_CACHE_LEN: usize = 2461;
 
 /// Divergence certificate directly verifiable by `lean/BlcVerify.lean`:
 /// `B <bitstring> <k> <idx|-p> [r<path> ...]`.
@@ -25,15 +28,17 @@ pub fn format_blc_certs(certs: &[BlcCert]) -> String {
     format_blc_pool(certs, &[], &[])
 }
 
-/// Format all certificates (`BlcCert`, synthesized safe tables, and extra cert lines)
-/// with a single unified deduplicated `T` table pool (`0..M`).
-pub(crate) fn format_blc_pool(
+/// Stream all certificates (`BlcCert`, synthesized safe tables, and extra cert lines)
+/// with a single unified deduplicated `T` table pool (`0..M`) directly into `out`.
+pub fn write_blc_pool<W: Write>(
+    out: &mut W,
     certs: &[BlcCert],
     synth_certs: &[(String, Vec<String>, Table)],
     extra_certs: &[String],
-) -> String {
+) -> io::Result<()> {
     let curated = tables::catalog();
     let ext = extended_tables();
+    let mut orig_cache: [Option<usize>; ORIG_TABLE_CACHE_LEN] = [None; ORIG_TABLE_CACHE_LEN];
     let mut pool_map: BTreeMap<String, usize> = BTreeMap::new();
     let mut pool_lines: Vec<String> = Vec::new();
     let mut intern_table = |tbl: &Table| -> usize {
@@ -59,12 +64,20 @@ pub(crate) fn format_blc_pool(
     for c in certs {
         match c.kind {
             ProofKind::Table(orig) => {
-                let tbl = if orig < curated.len() {
-                    &curated[orig]
+                let idx = if let Some(cached) = orig_cache.get(orig).copied().flatten() {
+                    cached
                 } else {
-                    &ext[orig - curated.len()]
+                    let tbl = if orig < curated.len() {
+                        &curated[orig]
+                    } else {
+                        &ext[orig - curated.len()]
+                    };
+                    let idx = intern_table(tbl);
+                    if let Some(slot) = orig_cache.get_mut(orig) {
+                        *slot = Some(idx);
+                    }
+                    idx
                 };
-                let idx = intern_table(tbl);
                 b_entries.push(BEntry {
                     blc: &c.blc,
                     rounds: c.rounds,
@@ -97,39 +110,45 @@ pub(crate) fn format_blc_pool(
     b_entries.sort_by(|a, b| a.blc.len().cmp(&b.blc.len()).then_with(|| a.blc.cmp(b.blc)));
     b_entries.dedup_by(|a, b| a.blc == b.blc);
 
-    let mut out = String::new();
     for line in &pool_lines {
-        out.push_str(line);
-        out.push('\n');
+        out.write_all(line.as_bytes())?;
+        out.write_all(b"\n")?;
     }
     for e in &b_entries {
-        out.push_str("B ");
-        out.push_str(e.blc);
-        out.push(' ');
-        out.push_str(&e.rounds.to_string());
-        out.push(' ');
         if let Some(idx) = e.tbl_idx {
-            out.push_str(&idx.to_string());
+            write!(out, "B {} {} {}", e.blc, e.rounds, idx)?;
         } else {
-            out.push('-');
-            out.push_str(&e.period.to_string());
+            write!(out, "B {} {} -{}", e.blc, e.rounds, e.period)?;
         }
         for p in e.paths {
-            out.push(' ');
-            out.push_str(p);
+            out.write_all(b" ")?;
+            out.write_all(p.as_bytes())?;
         }
-        out.push('\n');
+        out.write_all(b"\n")?;
     }
     if !extra_certs.is_empty() {
-        let mut extra = extra_certs.to_vec();
-        extra.sort();
+        let mut extra: Vec<&str> = extra_certs.iter().map(String::as_str).collect();
+        extra.sort_unstable();
         extra.dedup();
         for line in extra {
-            out.push_str(&line);
-            out.push('\n');
+            out.write_all(line.as_bytes())?;
+            out.write_all(b"\n")?;
         }
     }
-    out
+    Ok(())
+}
+
+/// Format all certificates (`BlcCert`, synthesized safe tables, and extra cert lines)
+/// with a single unified deduplicated `T` table pool (`0..M`).
+pub fn format_blc_pool(
+    certs: &[BlcCert],
+    synth_certs: &[(String, Vec<String>, Table)],
+    extra_certs: &[String],
+) -> String {
+    let mut buf = Vec::new();
+    write_blc_pool(&mut buf, certs, synth_certs, extra_certs)
+        .expect("writing to Vec<u8> cannot fail");
+    String::from_utf8(buf).expect("BLC certificate pool output is valid UTF-8")
 }
 
 pub(crate) fn format_unitary_blc(blc_str: &str, uc: &UnitaryCert) -> String {
