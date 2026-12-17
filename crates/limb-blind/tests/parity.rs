@@ -38,6 +38,12 @@ fn assert_parity_accel(session: &mut BlindSession, raw: &mut Engine, term: &[Nod
         .expect("session normalize_tree");
     assert!(got.accelerated, "{label}: expected Blind acceleration");
     assert_eq!(got.status, Status::Normal, "{label}: status mismatch");
+    assert!(
+        got.steps <= limits.steps,
+        "{label}: accelerated steps {} exceeded limits.steps {}",
+        got.steps,
+        limits.steps
+    );
     assert_eq!(
         got.nodes, raw_out,
         "{label}: bit-for-bit pure-beta mismatch"
@@ -350,6 +356,19 @@ fn parity_peid_to_lid_wrapped_expressions() {
     };
     let res = session.normalize_tree(&peid_nested, lim).unwrap();
     assert_eq!(decode_church(&res.nodes), Some(BigUint::from(10u32)));
+    assert_eq!(res.steps, 4);
+    // PEID wrapper (2 bindings) + nested mul (1) + outer add (1) = 4 steps: steps=3 must fall back.
+    assert_parity_fallback(
+        &mut session,
+        &mut raw,
+        &peid_nested,
+        Limits {
+            context: 0,
+            steps: 3,
+            nodes: 100_000,
+        },
+        "PEID nested steps=3",
+    );
 
     // 3. Multi-tick wrapped: ((λP_0. 7 (λs. s P_0) (λk. k 0 0 1) proj_0) L_fib) => F_7 = 13
     let step_p0 = vec![Node::app(1, 2), Node::var(0, 1), Node::var(0, 0)];
@@ -549,6 +568,92 @@ fn strict_pure_beta_negative_guards_and_fallbacks() {
         },
         "tight BitBudget",
     );
+
+    // 9. Tight `limits.steps` MUST NEVER be exceeded by multi-tick, nested calls, or continuations!
+    let tight_mt = Limits {
+        context: 0,
+        steps: 5,
+        nodes: 1_000_000,
+    };
+    assert_parity_fallback(
+        &mut session,
+        &mut raw,
+        &fib_10,
+        tight_mt,
+        "multi-tick T=10 with steps=5",
+    );
+    let exact_mt = Limits {
+        context: 0,
+        steps: 10,
+        nodes: 1_000_000,
+    };
+    let ok_mt = session.normalize_tree(&fib_10, exact_mt).unwrap();
+    assert!(ok_mt.accelerated);
+    assert_eq!(ok_mt.status, Status::Normal);
+    assert_eq!(ok_mt.steps, 10);
+    assert!(ok_mt.steps <= exact_mt.steps);
+
+    // Nested multi-tick inside single-tick: add(fib(10), 4) requires 10 + 1 = 11 steps.
+    let nested_mt = app_closed(
+        &app_closed(
+            &app_closed(&app_closed(&add_p, &fib_10), &church(0)),
+            &church(4),
+        ),
+        &proj(3, 1),
+    );
+    assert_parity_fallback(
+        &mut session,
+        &mut raw,
+        &nested_mt,
+        Limits {
+            context: 0,
+            steps: 10,
+            nodes: 1_000_000,
+        },
+        "nested add(fib(10), 4) with steps=10",
+    );
+    let ok_nested = session
+        .normalize_tree(
+            &nested_mt,
+            Limits {
+                context: 0,
+                steps: 11,
+                nodes: 1_000_000,
+            },
+        )
+        .unwrap();
+    assert!(ok_nested.accelerated);
+    assert_eq!(ok_nested.status, Status::Normal);
+    assert_eq!(ok_nested.steps, 11);
+    assert_eq!(decode_church(&ok_nested.nodes), Some(BigUint::from(59u64)));
+
+    // General continuation must share remaining `limits.steps` budget (`used + k_steps <= limits.steps`).
+    let general_k = parse_lam("\\a b c f x. b f (c f x)").unwrap();
+    let gen_term = build_single_tick(&dup_p, &[4, 1, 2], Some(&general_k));
+    assert_parity_fallback(
+        &mut session,
+        &mut raw,
+        &gen_term,
+        Limits {
+            context: 0,
+            steps: 2,
+            nodes: 1_000_000,
+        },
+        "$dup general K with steps=2",
+    );
+    let ok_gen = session
+        .normalize_tree(
+            &gen_term,
+            Limits {
+                context: 0,
+                steps: 100,
+                nodes: 1_000_000,
+            },
+        )
+        .unwrap();
+    assert!(ok_gen.accelerated);
+    assert_eq!(ok_gen.status, Status::Normal);
+    assert!(ok_gen.steps <= 100);
 }
 
 #[test]

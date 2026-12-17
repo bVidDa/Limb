@@ -26,7 +26,7 @@
 |---|---|---|
 | **Frozen Rust APIs (`Plim` consumers)** | `limb-codec`, `limb-eval`, `limb-prove`, `limb-index` | `Node`, `Rank`, `DagTerm`, `dag_to_nodes`, `Engine::{normalize, normalize_tree, normalize_dag_tree, symbolic_tree}`, `TreeProver`, `prove_tree`, `prove_normal_demand_nodes`, `golf_tree`, `GolfResult::link_steps`. |
 | **`limb-rpc-1`** | Persistent NDJSON stdio server (`limb rpc`) | Harmonized with `pimp-rpc-1`: `0` floats, base-10 `BigUint` strings, unified errors (`parse_error`, `invalid_request`, `method_not_found`, `invalid_params`, `internal_error`), dual budget aliases (`max_steps`/`steps`, `max_nodes`/`nodes`, `max_work`/`work` where primary `null` falls back to alias), `version` includes `project`/`repository`/`formats`. See [`docs/BRIDGE_CONTRACT.md`](docs/BRIDGE_CONTRACT.md). |
-| **`limb-blind` (opt-in)** | Excluded crate `crates/limb-blind` | Accelerates canonical compiled `Blind` PIDs & `peid-to-lid` Church CPS terms via `BlindSession`, with strict 2-binder Church guards (`I != 1`), `BitBudget`/node caps, `wasm32`-clean, and transparent fallback to `limb-eval`. Switch local vs GitHub deps with `scripts/switch_blind_deps.ps1`. |
+| **`limb-blind` (opt-in)** | Excluded crate `crates/limb-blind` | Accelerates canonical compiled `Blind` PIDs & `peid-to-lid` Church CPS terms via `BlindSession`, with strict 2-binder Church guards (`I != 1`), `BitBudget`/step/node caps (`outcome.steps <= limits.steps`), `wasm32`-clean, and transparent fallback to `limb-eval`. Switch local vs GitHub deps with `scripts/switch_blind_deps.ps1`. |
 | **`BlcVerify.lean` & `limb_verify.exe`** | 17 streaming modes + 20 BLC cert tags | `certs`, `links`, `routes`, `blc` (`--jobs N --sorted`; `BN`/`B`/`BH`/`BR`/`BP`/`BA`/`BS`/`BU`/`BNR`/`BI`/`BInd`/`BC`/`BIx`/`BT2`/`BT`/`BE`/`BW`/`BLI`/`BCTL`/`BRy`), `schemes`, `memory`, `patterns`, `rates`, `intersections`, `unitaries`, `indschemes`, `countermarks`, `indexedmarks`, `towers2`, `lambdai`, `ctl`, `relay`. |
 | **`NL-classes-1` & `limb-counter-ir-1`** | Binary mmap class index & empirical counter IR | Little-endian mmap reader in `python/limb/classes.py`; empirical counter-IR JSON (`"proof_status": "empirical_fit"`) in `limb extract-ir`. |
 
@@ -41,7 +41,7 @@
 $env:RUSTC_WRAPPER = ''
 
 # 1. Full fast gate: Python oracle + 35 Python tests, fmt, clippy -D warnings,
-#    wasm32 (6 core + conditional limb-blind), release Rust tests, < 1000 LOC cap
+#    wasm32 (6 core + conditional limb-blind), fast-test Rust tests (-Release for LTO), < 1000 LOC cap
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fast_check.ps1
 
 # 2. Rebuild native Lean 4.37.0 verifier (target\lean\limb_verify.exe) + Theory suite

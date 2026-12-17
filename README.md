@@ -16,14 +16,14 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Pimp-PLIM  (v0.5.2) — Unified .xd language & dual-engine compiler      │
+│  Pimp-PLIM  (v0.6.0) — Unified .xd language & dual-engine compiler      │
 │  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp-rpc-1          │
 │  Pure-β functions + loops fused into Blind PIDs & Limb LIDs · Lean 4    │
 └───────────────────┬─────────────────────────────────┬───────────────────┘
                     │ depends on                      │ depends on
                     ▼                                 ▼
 ┌────────────────────────────────────┐  ┌─────────────────────────────────┐
-│  Blind-TIPL  (v3.0.2)              │  │  Limb-TILC  (v1.1.0)            │
+│  Blind-TIPL  (v3.1.0)              │  │  Limb-TILC  (v1.1.0)            │
 │  github.com/bVidDa/Blind           │  │  github.com/bVidDa/Limb         │
 │  Bijective counter machines (PID)  │  │  Bijective pure-β λ-calc (LID)  │
 │  PhaseAtlas · La Gran Tabla · ITS  │  │  BLC 4..=43 · Ω_λ · BB_λ · Golf │
@@ -40,7 +40,7 @@ The 6 core crates (`limb-codec`, `limb-arith`, `limb-eval`, `limb-prove`, `limb-
 
 ```powershell
 # 1. Standalone quality gate (Python oracle + 35 Python tests, fmt, clippy -D warnings,
-#    6-crate wasm32 check, 219+ release Rust tests, < 1000 LOC cap)
+#    6-crate wasm32 check, 240+ fast-test Rust tests, < 1000 LOC cap)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\fast_check.ps1
 
 # 2. Full Lean 4.37.0 kernel audit (44 modules, 283 theorems, 0 warnings) + native verifier

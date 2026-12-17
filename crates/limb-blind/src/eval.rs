@@ -19,6 +19,15 @@ use std::sync::Arc;
 const MAX_PID_CACHE_ENTRIES: usize = 256;
 const MAX_NESTED_NAT_DEPTH: usize = 32;
 
+fn charge_steps(remaining: &mut u64, ticks: &BigUint) -> Option<u64> {
+    let needed = ticks.to_u64()?.max(1);
+    if needed > *remaining {
+        return None;
+    }
+    *remaining -= needed;
+    Some(needed)
+}
+
 /// Result of evaluating a `limb_codec::Node` tree through [`BlindSession`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvalOutcome {
@@ -141,7 +150,8 @@ impl BlindSession {
 
     /// Normalize a preorder `limb_codec::Node` tape, accelerating recognized compiled `Blind` PID
     /// applications when inputs satisfy strict pure-β Church numeral validation and outputs fit
-    /// within `limits.nodes` and `BitBudget`, otherwise falling back transparently to `limb-eval`.
+    /// within `limits.steps`, `limits.nodes`, and `BitBudget`, otherwise falling back transparently
+    /// to `limb-eval`. Guarantees `outcome.steps <= limits.steps`.
     pub fn normalize_tree(&mut self, input: &[LimbNode], limits: Limits) -> Option<EvalOutcome> {
         if limits.context == 0 && limits.steps > 0 && is_valid_closed(input) {
             if let Some(outcome) = self.try_accelerate_root(input, limits) {
@@ -187,11 +197,13 @@ impl BlindSession {
     }
 
     fn try_accelerate_root(&mut self, ns: &[LimbNode], limits: Limits) -> Option<EvalOutcome> {
-        if let Some(res) = self.try_eval_term(ns, TermRef::root(), 0, &[], limits) {
+        let mut remaining = limits.steps;
+        if let Some(res) = self.try_eval_term(ns, TermRef::root(), 0, &[], limits, &mut remaining) {
             return Some(res);
         }
         let (body, pid_refs) = unwrap_bridged(ns)?;
         let p = u64::try_from(pid_refs.len()).ok()?;
+        let mut remaining = limits.steps.checked_sub(p)?;
         let mut pid_env = Vec::with_capacity(pid_refs.len());
         let mut any_pid = false;
         for r in pid_refs {
@@ -202,7 +214,7 @@ impl BlindSession {
             pid_env.push(resolved);
         }
         any_pid
-            .then(|| self.try_eval_term(ns, body, p, &pid_env, limits))
+            .then(|| self.try_eval_term(ns, body, p, &pid_env, limits, &mut remaining))
             .flatten()
     }
 
@@ -213,6 +225,7 @@ impl BlindSession {
         depth: u64,
         pid_env: &[Option<Arc<CompiledPid>>],
         nest: usize,
+        remaining_steps: &mut u64,
     ) -> Option<BigUint> {
         if let Some(n) = decode_church_at(ns, r, depth) {
             self.pool
@@ -225,7 +238,8 @@ impl BlindSession {
         if nest >= MAX_NESTED_NAT_DEPTH {
             return None;
         }
-        let (outputs, cont_opt, _) = self.eval_pid_call(ns, r, depth, pid_env, nest + 1)?;
+        let (outputs, cont_opt) =
+            self.eval_pid_call(ns, r, depth, pid_env, nest + 1, remaining_steps)?;
         let j = match_projection_at(ns, cont_opt?, outputs.len(), depth)?;
         Some(outputs[j].clone())
     }
@@ -237,15 +251,20 @@ impl BlindSession {
         depth: u64,
         pid_env: &[Option<Arc<CompiledPid>>],
         nest: usize,
-    ) -> Option<(Vec<BigUint>, Option<TermRef>, BigUint)> {
+        remaining_steps: &mut u64,
+    ) -> Option<(Vec<BigUint>, Option<TermRef>)> {
         let (head, args) = expr.unroll_apps(ns);
         if args.is_empty() {
             return None;
         }
         if args.len() == 2 || args.len() == 3 {
-            if let Some(res) = self.try_eval_multitick(ns, head, &args, depth, pid_env, nest) {
+            let saved = *remaining_steps;
+            if let Some(res) =
+                self.try_eval_multitick(ns, head, &args, depth, pid_env, nest, remaining_steps)
+            {
                 return Some(res);
             }
+            *remaining_steps = saved;
         }
         // Single-tick `P c_0..c_{W-1} [K]`; helper-wrapped `P = (λh_0. ...) H_0` sits 1 App above `head`.
         let (pid, call_args) = if let Some(pid) = self.resolve_pid_ref(ns, head, depth, pid_env) {
@@ -264,13 +283,15 @@ impl BlindSession {
         }
         let mut inputs = Vec::with_capacity(pid.width);
         for &arg in &call_args[..pid.width] {
-            inputs.push(self.eval_nat_arg(ns, arg, depth, pid_env, nest)?);
+            inputs.push(self.eval_nat_arg(ns, arg, depth, pid_env, nest, remaining_steps)?);
         }
         let one = BigUint::from(1u8);
+        charge_steps(remaining_steps, &one)?;
         let outputs = try_eval_compiled_pid(&pid, &inputs, &one, &mut self.pool)?;
-        Some((outputs, call_args.get(pid.width).copied(), one))
+        Some((outputs, call_args.get(pid.width).copied()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn try_eval_multitick(
         &mut self,
         ns: &[LimbNode],
@@ -279,7 +300,8 @@ impl BlindSession {
         depth: u64,
         pid_env: &[Option<Arc<CompiledPid>>],
         nest: usize,
-    ) -> Option<(Vec<BigUint>, Option<TermRef>, BigUint)> {
+        remaining_steps: &mut u64,
+    ) -> Option<(Vec<BigUint>, Option<TermRef>)> {
         let (step_ref, init_ref) = (args[0], args[1]);
         if step_ref.rem_k(ns)? != 1 || init_ref.rem_k(ns)? != 1 {
             return None;
@@ -294,13 +316,14 @@ impl BlindSession {
         if k_ref.as_var(ns) != Some(depth) || init_args.len() != pid.width {
             return None;
         }
-        let ticks = self.eval_nat_arg(ns, head, depth, pid_env, nest)?;
+        let ticks = self.eval_nat_arg(ns, head, depth, pid_env, nest, remaining_steps)?;
         let mut inputs = Vec::with_capacity(pid.width);
         for &ia in &init_args {
-            inputs.push(self.eval_nat_arg(ns, ia, inner_d, pid_env, nest)?);
+            inputs.push(self.eval_nat_arg(ns, ia, inner_d, pid_env, nest, remaining_steps)?);
         }
+        charge_steps(remaining_steps, &ticks)?;
         let outputs = try_eval_compiled_pid(&pid, &inputs, &ticks, &mut self.pool)?;
-        Some((outputs, args.get(2).copied(), ticks))
+        Some((outputs, args.get(2).copied()))
     }
 
     fn try_eval_term(
@@ -310,9 +333,11 @@ impl BlindSession {
         depth: u64,
         pid_env: &[Option<Arc<CompiledPid>>],
         limits: Limits,
+        remaining_steps: &mut u64,
     ) -> Option<EvalOutcome> {
-        let (outputs, cont_opt, ticks) = self.eval_pid_call(ns, expr, depth, pid_env, 0)?;
-        let step_count = ticks.to_u64().unwrap_or(u64::MAX).max(1);
+        let (outputs, cont_opt) =
+            self.eval_pid_call(ns, expr, depth, pid_env, 0, remaining_steps)?;
+        let used_steps = limits.steps.checked_sub(*remaining_steps)?;
         match cont_opt {
             Some(k_ref) => {
                 if let Some(j) = match_projection_at(ns, k_ref, outputs.len(), depth) {
@@ -320,25 +345,30 @@ impl BlindSession {
                     return Some(EvalOutcome {
                         status: Status::Normal,
                         nodes,
-                        steps: step_count,
+                        steps: used_steps,
                         accelerated: true,
                     });
                 }
                 let k_closed = k_ref.extract_closed_at(ns, depth)?;
                 let applied = build_applied_continuation(&k_closed, &outputs, limits.nodes)?;
+                let k_limits = Limits {
+                    steps: *remaining_steps,
+                    ..limits
+                };
                 let mut out = Vec::new();
-                let (status, k_steps) = self.engine.normalize_tree(&applied, limits, &mut out)?;
-                (status == Status::Normal).then_some(EvalOutcome {
+                let (status, k_steps) = self.engine.normalize_tree(&applied, k_limits, &mut out)?;
+                let total_steps = used_steps.checked_add(k_steps)?;
+                (status == Status::Normal && total_steps <= limits.steps).then_some(EvalOutcome {
                     status,
                     nodes: out,
-                    steps: k_steps.max(step_count),
+                    steps: total_steps,
                     accelerated: true,
                 })
             }
             None => Some(EvalOutcome {
                 status: Status::Normal,
                 nodes: build_cps_tuple(&outputs, limits.nodes)?,
-                steps: step_count,
+                steps: used_steps,
                 accelerated: true,
             }),
         }
