@@ -33,10 +33,26 @@ const NEW_BLC46_BCTL: &[&str] = &[
 ];
 
 const BDEM_TARGETS: &[(&str, &str, bool)] = &[
-    ("open46#10", "0100010110100110100000011100111001011100011010", false),
-    ("open46#2", "0100010101101010100000011100111001011100011010", false),
-    ("open46#7", "0100010110011010100000011100111001011100011010", false),
-    ("open46#9", "0100010110100001101100001100000011001100111010", true),
+    (
+        "open46#10",
+        "0100010110100110100000011100111001011100011010",
+        false,
+    ),
+    (
+        "open46#2",
+        "0100010101101010100000011100111001011100011010",
+        false,
+    ),
+    (
+        "open46#7",
+        "0100010110011010100000011100111001011100011010",
+        false,
+    ),
+    (
+        "open46#9",
+        "0100010110100001101100001100000011001100111010",
+        true,
+    ),
 ];
 
 const LID_710270649: u64 = 710_270_649;
@@ -54,12 +70,20 @@ fn repo_root() -> PathBuf {
 }
 
 fn find_limb_verify() -> PathBuf {
-    let local = repo_root().join("target").join("lean").join("limb_verify.exe");
+    let local = repo_root()
+        .join("target")
+        .join("lean")
+        .join("limb_verify.exe");
     if local.exists() {
         return local;
     }
-    let fallback = PathBuf::from(r"C:\Users\bvidd\Documents\Claude\Source\WorldEnd\Limb\target\lean\limb_verify.exe");
-    assert!(fallback.exists(), "limb_verify.exe not found at {local:?} or {fallback:?}");
+    let fallback = PathBuf::from(
+        r"C:\Users\bvidd\Documents\Claude\Source\WorldEnd\Limb\target\lean\limb_verify.exe",
+    );
+    assert!(
+        fallback.exists(),
+        "limb_verify.exe not found at {local:?} or {fallback:?}"
+    );
     fallback
 }
 
@@ -175,7 +199,10 @@ fn bdem_proves_all_5_targets_and_verifies_in_lean() {
     let bits710 = blc::format_blc(&tree710).expect("format 710270649");
     let cert710 = prove_demand_norm(LID_710270649, true).expect("BDem missed LID 710270649");
     let wire710 = cert710.format_blc(&bits710);
-    assert!(wire710.len() <= 80, "BDem cert unexpectedly long: {wire710}");
+    assert!(
+        wire710.len() <= 80,
+        "BDem cert unexpectedly long: {wire710}"
+    );
     bdem_lines.push(wire710);
 
     assert_eq!(bdem_lines.len(), 5);
@@ -190,13 +217,28 @@ fn negative_controls_for_bctl_and_bdem() {
     let div45 = blc::parse_blc(BLC45_DIV).unwrap();
 
     // BCTL must accept Omega and reject normal terms (I, c2 c2).
-    assert!(find_ctl_extended_nodes(&omega).is_some(), "Omega must diverge in CTL");
-    assert!(find_ctl_extended_nodes(&id).is_none(), "I must not be proved divergent");
-    assert!(find_ctl_extended_nodes(&c2_c2).is_none(), "c2 c2 must not be proved divergent");
+    assert!(
+        find_ctl_extended_nodes(&omega).is_some(),
+        "Omega must diverge in CTL"
+    );
+    assert!(
+        find_ctl_extended_nodes(&id).is_none(),
+        "I must not be proved divergent"
+    );
+    assert!(
+        find_ctl_extended_nodes(&c2_c2).is_none(),
+        "c2 c2 must not be proved divergent"
+    );
 
     // BDem must reject Omega & BLC45 diverger and accept normal terms (I, c2 c2).
-    assert!(prove_demand_norm_nodes(&omega, false).is_none(), "Omega must not normalize");
-    assert!(prove_demand_norm_nodes(&div45, false).is_none(), "BLC45 div must not normalize");
+    assert!(
+        prove_demand_norm_nodes(&omega, false).is_none(),
+        "Omega must not normalize"
+    );
+    assert!(
+        prove_demand_norm_nodes(&div45, false).is_none(),
+        "BLC45 div must not normalize"
+    );
     let id_cert = prove_demand_norm_nodes(&id, false).expect("I must normalize");
     let c2_cert = prove_demand_norm_nodes(&c2_c2, false).expect("c2 c2 must normalize");
     verify_bdem_with_lean(&[id_cert.format_blc(ID_BLC), c2_cert.format_blc(C2_C2_BLC)]);

@@ -5,23 +5,27 @@ import Theory.HoleReturn
 import Theory.WordMachines
 import Theory.ExponentStack
 import Theory.EndoClasses
+import Theory.BohmLoop
+import Theory.DemandNorm
 
 /-!
 Limb v1.2.0 BLC certificate extension (`BlcVerifyExt`).
 
-Exports unified proof-carrying verifiers for the 6 new v1.2.0 BLC tags:
+Exports unified proof-carrying verifiers for the 8 v1.2.0 BLC tags:
 - Divergence (`verifyAtomDivV12`): `BIP` (IsolatedPump), `BTM` (TauMarks),
-  `BHR` (HoleReturn), `BWM` (WordMachines: `RB`/`FC`/`TL`/`RS`/`UP`/`DC`).
-- Normalization (`verifyNormV12`): `BExp` (ExponentStack), `BEndo` (EndoClasses).
+  `BHR` (HoleReturn), `BWM` (WordMachines: `RB`/`FC`/`TL`/`RS`/`UP`/`DC`),
+  `BBL` (BohmLoop: `IF`/`RB1A`/`RB1B`/`PL`).
+- Normalization (`verifyNormV12`): `BExp` (ExponentStack), `BEndo` (EndoClasses),
+  `BDem` (DemandNorm).
 
 Wired into `BlcVerify.lean` so `verifyAtomDiv`, `BW`/`BLI L` wrappers,
-`verifyBlcLine`, `auditBlc`, and `BlcParallel.lean` support all 26 BLC tags seamlessly.
+`verifyBlcLine`, `auditBlc`, and `BlcParallel.lean` support all 28 BLC tags seamlessly.
 Zero `sorry`, zero `axiom`, zero `partial`, standard Lean axioms only.
 -/
 namespace Limb.BlcVerifyExt
 open Limb.Trap Limb.Theory.DecoratedChurch
 
-/-- Proof-carrying verifier for all 4 v1.2.0 atomic divergence tags (`BIP`, `BTM`, `BHR`, `BWM`). -/
+/-- Proof-carrying verifier for all 5 v1.2.0 atomic divergence tags (`BIP`, `BTM`, `BHR`, `BWM`, `BBL`). -/
 def verifyAtomDivV12 (tokens : List String) :
     Option (Σ bits : String, { t : Term // parseBlc bits = some t ∧ ¬ HasNormalForm t }) :=
   match tokens with
@@ -58,6 +62,13 @@ def verifyAtomDivV12 (tokens : List String) :
       if h : Limb.Theory.WordMachines.verifyWordMachine mode t params = true then
         some ⟨bits, ⟨t, e, Limb.Theory.WordMachines.verifyWordMachine_sound h⟩⟩
       else none
+  | "BBL" :: mode :: bits :: params =>
+    match e : parseBlc bits with
+    | none => none
+    | some t =>
+      if h : Limb.Theory.BohmLoop.verifyBohmLoopTerm mode t params = true then
+        some ⟨bits, ⟨t, e, Limb.Theory.BohmLoop.verifyBohmLoopTerm_sound h⟩⟩
+      else none
   | _ => none
 
 theorem verifyAtomDivV12_sound {tokens : List String} {bits : String}
@@ -70,7 +81,7 @@ theorem verifyAtomDivV12_sound {tokens : List String} {bits : String}
     subst h
     exact ⟨res.2.val, res.2.property.1, res.2.property.2⟩
 
-/-- Proof-carrying verifier for the 2 v1.2.0 normalization tags (`BExp`, `BEndo`). -/
+/-- Proof-carrying verifier for the 3 v1.2.0 normalization tags (`BExp`, `BEndo`, `BDem`). -/
 def verifyNormV12 (tokens : List String) :
     Option (Σ bits : String, { t : Term // parseBlc bits = some t ∧ HasNormalForm t }) :=
   match tokens with
@@ -93,6 +104,16 @@ def verifyNormV12 (tokens : List String) :
           obtain ⟨t', ht', hn⟩ := Limb.Theory.EndoClasses.verifyBlcEndo_sound h
           exact (Option.some.inj (ht'.symm.trans e)) ▸ hn⟩⟩
     else none
+  | ["BDem", bits, fuelS] => do
+    let fuel ← fuelS.toNat?
+    if h : Limb.Theory.DemandNorm.verifyBlcDemand bits fuel = true then
+      match e : parseBlc bits with
+      | none => none
+      | some t =>
+        some ⟨bits, ⟨t, e, by
+          obtain ⟨t', ht', hn⟩ := Limb.Theory.DemandNorm.verifyBlcDemand_sound h
+          exact (Option.some.inj (ht'.symm.trans e)) ▸ hn⟩⟩
+    else none
   | _ => none
 
 theorem verifyNormV12_sound {tokens : List String} {bits : String}
@@ -106,7 +127,7 @@ theorem verifyNormV12_sound {tokens : List String} {bits : String}
     exact ⟨res.2.val, res.2.property.1, res.2.property.2⟩
 
 -- ============================================================================
--- Positive & Negative `#guard` checks across all 6 new v1.2.0 BLC tags
+-- Positive & Negative `#guard` checks across all 8 v1.2.0 BLC tags
 -- ============================================================================
 
 -- 1. BIP (IsolatedPump): BLC 44 Row 5 (LID 239162577) positive; `I` & wrong growth negative
@@ -152,5 +173,20 @@ theorem verifyNormV12_sound {tokens : List String} {bits : String}
   ("BEndo 0001000111010000111010 8 N S A R 1 1 R 3 1 R 3 3 L 0111010 1 1 L 01000111010000111010 0 15 nb 1 nb 2 nb 3 nb 4 nb 5 ss 1 3 1 1 ss 1 4 3 1 sr 3 sg 4 5 3 1 3 3 as 1 2 al 6 2 1 a 1 v 1 v 0 sc 6 2 1 as 1 1 al 7 1 1 a 1 s 1 l 6 s 1 l 6 nl 7 1 1 7 l 7".splitOn " ")).isSome == true
 #guard (verifyNormV12
   ("BEndo 010001101000011010 2 N S 1 nb 1 1 l 1".splitOn " ")).isNone == true
+
+-- 7. BBL (BohmLoop): IF, RB1A, RB1B, PL positive; `I` & `c2 c2` negative
+#guard
+  (verifyAtomDivV12 ["BBL", "IF", "01000101101010000110000001111001111001111000110", "1", "1", "2"]).isSome == true &&
+  (verifyAtomDivV12 ["BBL", "RB1A", "00010001101000010110000101110001100111010110", "1", "1", "1", "0", "1", "1"]).isSome == true &&
+  (verifyAtomDivV12 ["BBL", "RB1B", "000100011010000110000101011100011001110101110", "1", "1", "1", "1", "1"]).isSome == true &&
+  (verifyAtomDivV12 ["BBL", "PL", "00010000000111100111100001111100111100111010010001000000011110011110000111110011110011101001000001000100000001111001111000011111001111001110100100000001111001111000011111001111001110101001110101001000000011110011101010", "11", "100", "50"]).isSome == true &&
+  (verifyAtomDivV12 ["BBL", "IF", "0010", "1", "1", "2"]).isNone == true &&
+  (verifyAtomDivV12 ["BBL", "IF", "0100000111001110100000011100111010", "1", "1", "2"]).isNone == true &&
+  (verifyAtomDivV12 ["BBL", "RB1B", "0010", "1", "1", "1", "1", "1"]).isNone == true
+
+-- 8. BDem (DemandNorm): open46#10 positive; Omega & BLC45 div negative
+#guard (verifyNormV12 ["BDem", "0100010110100110100000011100111001011100011010", "10000"]).isSome == true
+#guard (verifyNormV12 ["BDem", "010001101000011010", "1000"]).isNone == true
+#guard (verifyNormV12 ["BDem", "010001101000011000010111000000111001111010110", "5000"]).isNone == true
 
 end Limb.BlcVerifyExt

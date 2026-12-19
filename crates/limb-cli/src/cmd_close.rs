@@ -608,20 +608,22 @@ fn stage4_synth_schemes_bridges_demand(
     // (b) Fast counter-mark automata (`Tag G`/`Tag P`), indexed marks, towers2, inductive & multi-phase schemes.
     let (mut counter_marks, mut indexed_marks, mut towers2, mut ind_schemes, mut schemes) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let cm_hits: Vec<_> = rem.par_iter().map(|&lid| (lid, find_counter_mark(lid))).collect();
+    let im_fn = if deep {
+        find_indexed_mark
+    } else {
+        find_indexed_mark_fast
+    };
+    let cm_hits: Vec<_> = rem.par_iter().map(|&l| (l, find_counter_mark(l))).collect();
     let after_cm = partition_hits(cm_hits, &mut closed_now, &mut counter_marks);
-
-    let im_hits: Vec<_> = after_cm
-        .par_iter()
-        .map(|&lid| (lid, if deep { find_indexed_mark(lid) } else { find_indexed_mark_fast(lid) }))
-        .collect();
+    let im_hits: Vec<_> = after_cm.par_iter().map(|&l| (l, im_fn(l))).collect();
     let after_im = partition_hits(im_hits, &mut closed_now, &mut indexed_marks);
-
-    let t2_hits: Vec<_> = after_im.par_iter().map(|&lid| (lid, find_towers2(lid))).collect();
+    let t2_hits: Vec<_> = after_im.par_iter().map(|&l| (l, find_towers2(l))).collect();
     let after_t2 = partition_hits(t2_hits, &mut closed_now, &mut towers2);
     towers2.sort_by_key(|c| c.lid);
-
-    let ind_hits: Vec<_> = after_t2.par_iter().map(|&lid| (lid, find_ind_scheme(lid))).collect();
+    let ind_hits: Vec<_> = after_t2
+        .par_iter()
+        .map(|&l| (l, find_ind_scheme(l)))
+        .collect();
     let after_ind = partition_hits(ind_hits, &mut closed_now, &mut ind_schemes);
     ind_schemes.sort_by_key(|c| c.lid);
 
@@ -797,13 +799,13 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {},\n    \"relay\": {},\n    \"lambdai\": {},\n    \"ctl\": {},\n    \"bw\": {},\n    \"endo_fast\": {},\n    \"typed\": {},\n    \"word_machines\": {},\n    \"exp_stack\": {},\n    \"tau_marks\": {},\n    \"iso_pump\": {},\n    \"hole_return\": {},\n    \"endo_deep\": {},\n    \"bw_v12\": {}\n  }}\n}}\n",
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {},\n    \"relay\": {},\n    \"lambdai\": {},\n    \"ctl\": {},\n    \"bw\": {},\n    \"endo_fast\": {},\n    \"typed\": {},\n    \"word_machines\": {},\n    \"bohm_loop\": {},\n    \"exp_stack\": {},\n    \"tau_marks\": {},\n    \"iso_pump\": {},\n    \"hole_return\": {},\n    \"endo_deep\": {},\n    \"ctl_ext\": {},\n    \"demand_norm\": {},\n    \"bw_v12\": {}\n  }}\n}}\n",
         c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
         c.certs_ext, c.routes_ext, c.counter_marks, c.indexed_marks, c.towers2, c.certs_synth,
         c.intersections, c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext,
         c.late_pos_ext, c.relay, c.lambdai, c.ctl, c.bw, c.iterate_classes, c.typed,
-        c.v12.word_machines, c.v12.exp_stack, c.v12.tau_marks, c.v12.iso_pump,
-        c.v12.hole_return, c.v12.endo_classes, c.v12.bw_v12
+        c.v12.word_machines, c.v12.bohm_loop, c.v12.exp_stack, c.v12.tau_marks, c.v12.iso_pump,
+        c.v12.hole_return, c.v12.endo_classes, c.v12.ctl_ext, c.v12.demand_norm, c.v12.bw_v12
     )
 }
 
@@ -959,15 +961,16 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} relay={} lambdai={} ctl={} bw={} endo_fast={} typed={} wm={} exp={} tm={} ip={} hr={} endo_deep={} bw_v12={} remaining={} time={elapsed:.2}s out={}",
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} relay={} lambdai={} ctl={} bw={} endo_fast={} typed={} wm={} bl={} exp={} tm={} ip={} hr={} endo_deep={} ctl_ext={} dem={} bw_v12={} remaining={} time={elapsed:.2}s out={}",
         counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
         counts.patterns, counts.certs_ext, counts.routes_ext, counts.counter_marks,
         counts.indexed_marks, counts.towers2, counts.certs_synth, counts.intersections,
         counts.schemes_ext, counts.ind_schemes, counts.memory_ext, counts.bridges_ext,
         counts.late_pos_ext, counts.relay, counts.lambdai, counts.ctl, counts.bw,
-        counts.iterate_classes, counts.typed, counts.v12.word_machines, counts.v12.exp_stack,
-        counts.v12.tau_marks, counts.v12.iso_pump, counts.v12.hole_return,
-        counts.v12.endo_classes, counts.v12.bw_v12, counts.remaining, opts.out_dir
+        counts.iterate_classes, counts.typed, counts.v12.word_machines, counts.v12.bohm_loop,
+        counts.v12.exp_stack, counts.v12.tau_marks, counts.v12.iso_pump, counts.v12.hole_return,
+        counts.v12.endo_classes, counts.v12.ctl_ext, counts.v12.demand_norm, counts.v12.bw_v12,
+        counts.remaining, opts.out_dir
     );
     Ok(())
 }

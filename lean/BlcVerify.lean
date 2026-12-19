@@ -20,8 +20,9 @@ import BlcVerifyExt
 Independent Lean 4 Binary Lambda Calculus (BLC) parser and certificate verifier.
 Parses Tromp's prefix-free BLC bitstrings (`0`/`1` ASCII) directly into `Limb.Trap.Term`
 (0-based De Bruijn indices, matching `limb-codec::blc` bit-for-bit) and proves soundness
-of `B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, `BI`, `BInd`, `BC`, `BIx`,
-`BT2`, `BT`, `BE`, `BLI`, `BCTL`, `BRy`, and `BW` certificates with zero LID ceiling.
+of all 28 BLC tags (`B`, `BN`, `BH`, `BR`, `BP`, `BA`, `BS`, `BU`, `BNR`, `BI`, `BInd`,
+`BC`, `BIx`, `BT2`, `BT`, `BE`, `BLI`, `BCTL`, `BRy`, `BW`, plus v1.2 `BIP`, `BTM`, `BHR`,
+`BWM`, `BBL`, `BExp`, `BEndo`, `BDem`) with zero LID ceiling.
 -/
 open Limb.Trap Limb.Trap.Term Limb.Verify
 namespace Limb.BlcVerify
@@ -699,6 +700,10 @@ def verifyBlcLine (tables : Array Batch.Table) (tokens : List String) : Option L
     match Limb.BlcVerifyExt.verifyNormV12 tokens with
     | some ⟨bits, _⟩ => some (.normal bits)
     | none => none
+  | "BDem" :: _ =>
+    match Limb.BlcVerifyExt.verifyNormV12 tokens with
+    | some ⟨bits, _⟩ => some (.normal bits)
+    | none => none
   | "BW" :: bits :: pre :: req :: rest =>
     if (verifyBlcWrap tables bits pre req rest).isSome then some (.divergent bits) else none
   | "BLI" :: "L" :: bits :: pre :: site :: ks :: rest =>
@@ -723,6 +728,7 @@ theorem blcLineDivergentVerified {tables tokens bits}
   · split at h <;> cases h
   · split at h <;> cases h
   · split at h <;> cases h
+  · split at h <;> cases h
   · split at h
     · cases h; exact blcWrapVerified ‹_›
     · cases h
@@ -736,7 +742,7 @@ theorem blcLineDivergentVerified {tables tokens bits}
       cases h
       exact ⟨res.2.val, res.2.property.1, res.2.property.2⟩
 
--- Golden compile-time kernel checks across all 20 BLC tags (including > 43-bit terms).
+-- Golden compile-time kernel checks across all 28 BLC tags (including > 43-bit terms).
 #guard parseBlc "0010" == some (lam (var 0))
 #guard parseBlc "0000110" == some (lam (lam (var 1)))
 #guard parseBlc "" == none && parseBlc "10" == none && parseBlc "00101" == none
@@ -822,9 +828,16 @@ theorem blcLineDivergentVerified {tables tokens bits}
   verifyBlcLine tables ("BExp 010001101000011010 7".splitOn " ") == none &&
   verifyBlcLine tables ("BEndo 0001000111010000111010 8 N S A R 1 1 R 3 1 R 3 3 L 0111010 1 1 L 01000111010000111010 0 15 nb 1 nb 2 nb 3 nb 4 nb 5 ss 1 3 1 1 ss 1 4 3 1 sr 3 sg 4 5 3 1 3 3 as 1 2 al 6 2 1 a 1 v 1 v 0 sc 6 2 1 as 1 1 al 7 1 1 a 1 s 1 l 6 s 1 l 6 nl 7 1 1 7 l 7".splitOn " ") ==
     some (.normal "0001000111010000111010") &&
-  verifyBlcLine tables ("BEndo 010001101000011010 2 N S 1 nb 1 1 l 1".splitOn " ") == none
+  verifyBlcLine tables ("BEndo 010001101000011010 2 N S 1 nb 1 1 l 1".splitOn " ") == none &&
+  verifyBlcLine tables ("BBL IF 01000101101010000110000001111001111001111000110 1 1 2".splitOn " ") ==
+    some (.divergent "01000101101010000110000001111001111001111000110") &&
+  verifyBlcLine tables ("BW 0001000101101010000110000001111001111001111000110 - 0 BBL IF 01000101101010000110000001111001111001111000110 1 1 2".splitOn " ") ==
+    some (.divergent "0001000101101010000110000001111001111001111000110") &&
+  verifyBlcLine tables ("BDem 0100010110100110100000011100111001011100011010 10000".splitOn " ") ==
+    some (.normal "0100010110100110100000011100111001011100011010") &&
+  verifyBlcLine tables ("BDem 010001101000011010 1000".splitOn " ") == none
 
-/-- Streaming auditor for all 20 BLC certificate tags. Enforces distinct BLC bitstrings
+/-- Streaming auditor for all 28 BLC certificate tags. Enforces distinct BLC bitstrings
 (using O(1)-RAM strict `prev < bits` when `sorted = true`, or a HashMap otherwise). -/
 def auditBlc (stream : IO.FS.Stream) (expected := 0) (sorted := false) : IO Unit := do
   let mut tables : Array Batch.Table := #[]

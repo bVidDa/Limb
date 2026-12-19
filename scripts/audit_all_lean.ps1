@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Full 100% Lean 4 audit across all 59 modules (16 root kernel + 43 Theory) and all theorems.
+Full 100% Lean 4 audit across all 63 modules (16 root kernel + 47 Theory) and all theorems.
 
 .DESCRIPTION
 1. Static scan rejecting sorry/axiom/unsafe/implemented_by/ofReduceBool/trustCompiler/native_decide/partial
-   outside `--` line comments and nested `/- ... -/` block comments across all 59 `.lean` files.
-2. Strict zero-warning parallel DAG compilation of all 59 `.lean` files in exact dependency order.
+   outside `--` line comments and nested `/- ... -/` block comments across all 63 `.lean` files.
+2. Strict zero-warning parallel DAG compilation of all 63 `.lean` files in exact dependency order.
 3. Single `lean --stdin -R lean` `#print axioms` session verifying all kernel and Theory theorems
    depend only on standard Lean axioms.
 #>
@@ -35,7 +35,8 @@ $TheoryModules = @(
     "IsolatedPump", "TauMarks", "HoleReturn",
     "WordMachinesCore", "WordMachinesTL", "WordMachinesRS", "WordMachinesUP",
     "WordMachinesDCBase", "WordMachinesDCProbe", "WordMachinesDC", "WordMachines",
-    "ExponentStack", "EndoClassesCore", "EndoClasses"
+    "ExponentStack", "EndoClassesCore", "EndoClasses",
+    "BohmLoopWeak", "BohmLoop", "DemandNormCore", "DemandNorm"
 )
 $RootTailModules = @("BlcVerifyExt", "BlcVerify", "BlcParallel", "Audit")
 
@@ -213,7 +214,16 @@ $TheoryTheorems = @(
     "Limb.Theory.ExponentStack.verifyBlcExpStackLine_sound",
     "Limb.Theory.EndoClasses.sink_collapse", "Limb.Theory.EndoClasses.sink_sub_arr",
     "Limb.Theory.EndoClasses.checkStep_sound", "Limb.Theory.EndoClasses.verifyEndoCert_sound",
-    "Limb.Theory.EndoClasses.verifyBlcEndo_sound", "Limb.Theory.EndoClasses.verifyBlcEndoLine_sound"
+    "Limb.Theory.EndoClasses.verifyBlcEndo_sound", "Limb.Theory.EndoClasses.verifyBlcEndoLine_sound",
+    "Limb.Theory.BohmLoopWeak.verifyPairLoop_sound",
+    "Limb.Theory.BohmLoop.GenIterF.verifyIterF_sound", "Limb.Theory.BohmLoop.GenRB1B.verifyRB1B_sound",
+    "Limb.Theory.BohmLoop.verifyBohmLoopCert_sound", "Limb.Theory.BohmLoop.verifyBohmLoopTerm_sound",
+    "Limb.Theory.BohmLoop.verifyBlcBohmLoop_sound", "Limb.Theory.BohmLoop.verifyBlcBohmLoopLine_sound",
+    "Limb.Theory.DemandNorm.isSub_sound", "Limb.Theory.DemandNorm.checkInst_sound",
+    "Limb.Theory.DemandNorm.checkAppChainAux_sound", "Limb.Theory.DemandNorm.extractHeadAppArgs_sound",
+    "Limb.Theory.DemandNorm.checkStep_sound", "Limb.Theory.DemandNorm.checkSteps_sound",
+    "Limb.Theory.DemandNorm.verifyDemandCert_sound", "Limb.Theory.DemandNorm.verifyBlcDemand_sound",
+    "Limb.Theory.DemandNorm.verifyBlcDemandLine_sound"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)

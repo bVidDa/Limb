@@ -7,95 +7,16 @@
 //! `lean/Theory/EndoClasses.lean::verifyBlcEndo`. `wasm32`-clean, zero floats.
 
 use crate::endo_classes_cert::{
-    build_endo_cert, init_base_state, record_fast_sub, AppRule, EndoCert, EvalWit, Expr, ExprArena,
-    NormRule, SubRule, Val, VAL_ANY, VAL_E, VAL_E12, VAL_E2, VAL_E3, VAL_F, VAL_F2, VAL_N, VAL_S,
-    VAL_S2, VAL_S3, VAL_TOP,
+    build_endo_cert, init_base_state, record_fast_sub, AppRule, EvalWit, Expr, ExprArena, NormRule,
+    SubRule, Val, VAL_ANY, VAL_E, VAL_E12, VAL_E2, VAL_E3, VAL_F, VAL_F2, VAL_N, VAL_S, VAL_S2,
+    VAL_S3, VAL_TOP,
+};
+pub use crate::endo_classes_cert::{
+    EndoConfig, EndoPolicy, EndoProof, FAST_CFGS, FULL_CFGS, WIDE_CFGS,
 };
 use crate::fast;
 use limb_codec::{blc, Node};
 use std::collections::{HashMap, HashSet};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EndoPolicy {
-    Lazy,
-    Constant,
-    Early,
-}
-
-impl EndoPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Lazy => "lazy",
-            Self::Constant => "constant",
-            Self::Early => "early",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EndoConfig {
-    pub name: &'static str,
-    pub policy: EndoPolicy,
-    pub sink_collapse: bool,
-    pub endo_mode: bool,
-    pub limit: usize,
-    pub max_pending: usize,
-    pub probe_budget: usize,
-}
-
-const fn mk_cfg(
-    name: &'static str,
-    policy: EndoPolicy,
-    sink_collapse: bool,
-    endo_mode: bool,
-    limit: usize,
-    max_pending: usize,
-    probe_budget: usize,
-) -> EndoConfig {
-    EndoConfig { name, policy, sink_collapse, endo_mode, limit, max_pending, probe_budget }
-}
-
-/// Completed `EndoClasses` normalization proof with pruned `BEndo` wire certificate.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EndoProof {
-    pub config: &'static str,
-    pub policy: EndoPolicy,
-    pub values: usize,
-    pub judgments: usize,
-    pub invariants: usize,
-    pub sink_collapses: usize,
-    pub endo_widens: usize,
-    pub cert: EndoCert,
-}
-
-/// Fast tier configs (`limit = 3_000`, `max_pending = 512`).
-pub const FAST_CFGS: &[EndoConfig] = &[
-    mk_cfg("v3_lazy_3k", EndoPolicy::Lazy, false, false, 3_000, 512, 0),
-    mk_cfg("v3_const_3k", EndoPolicy::Constant, false, false, 3_000, 512, 0),
-    mk_cfg("v3_early_3k", EndoPolicy::Early, false, false, 3_000, 512, 0),
-];
-
-/// Full cascade: fast tier (3k) -> Sink-Collapse (12k) -> Endo/Inter/S^(m) (15k) -> Deep (40k).
-pub const FULL_CFGS: &[EndoConfig] = &[
-    FAST_CFGS[0],
-    FAST_CFGS[1],
-    FAST_CFGS[2],
-    mk_cfg("v3_sink_lazy", EndoPolicy::Lazy, true, false, 12_000, 2_000, 250),
-    mk_cfg("v3_sink_const", EndoPolicy::Constant, true, false, 12_000, 2_000, 250),
-    mk_cfg("v3_sink_early", EndoPolicy::Early, true, false, 12_000, 2_000, 250),
-    mk_cfg("v3_endo_const", EndoPolicy::Constant, true, true, 15_000, 2_000, 300),
-    mk_cfg("v3_endo_early", EndoPolicy::Early, true, true, 15_000, 2_000, 300),
-    mk_cfg("v3_deep_lazy_40k", EndoPolicy::Lazy, true, true, 40_000, 6_000, 250),
-    mk_cfg("v3_deep_const_40k", EndoPolicy::Constant, true, true, 40_000, 6_000, 250),
-    mk_cfg("v3_deep_early_40k", EndoPolicy::Early, true, true, 40_000, 6_000, 250),
-];
-
-/// Wide deep tier (`limit = 150_000`, `endo_mode = false`) for large finite derivation DAGs.
-pub const WIDE_CFGS: &[EndoConfig] = &[
-    mk_cfg("v3_wide_lazy_150k", EndoPolicy::Lazy, true, false, 150_000, 24_000, 250),
-    mk_cfg("v3_wide_const_150k", EndoPolicy::Constant, true, false, 150_000, 24_000, 250),
-    mk_cfg("v3_wide_early_150k", EndoPolicy::Early, true, false, 150_000, 24_000, 250),
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum MemoKey {
@@ -206,27 +127,46 @@ impl IterProver {
     }
 
     fn bump_ops(&mut self) -> Result<(), EvalErr> {
-        if self.total_ops >= self.max_ops { return Err(EvalErr::Budget); }
+        if self.total_ops >= self.max_ops {
+            return Err(EvalErr::Budget);
+        }
         self.total_ops += 1;
         Ok(())
     }
 
     fn intern_val(&mut self, v: Val) -> Result<u32, EvalErr> {
-        if let Some(&id) = self.ids.get(&v) { return Ok(id); }
-        if self.nodes.len() >= 3 * self.cfg.limit { return Err(EvalErr::Budget); }
+        if let Some(&id) = self.ids.get(&v) {
+            return Ok(id);
+        }
+        if self.nodes.len() >= 3 * self.cfg.limit {
+            return Err(EvalErr::Budget);
+        }
         let id = self.nodes.len() as u32;
         self.ids.insert(v.clone(), id);
         self.nodes.push(v);
         Ok(id)
     }
 
-    fn record_sub(&mut self, u: u32, v: u32, rule: SubRule) { self.sub_proofs.entry((u, v)).or_insert(rule); }
-    fn fast_sub(&mut self, sub: u32, sup: u32) -> bool { record_fast_sub(&mut self.sub_proofs, sub, sup) }
-    fn is_lam_val(&self, v: u32) -> bool { matches!(self.nodes[v as usize], Val::Lambda(..) | Val::Constant(_) | Val::Iterate(_)) }
+    fn record_sub(&mut self, u: u32, v: u32, rule: SubRule) {
+        self.sub_proofs.entry((u, v)).or_insert(rule);
+    }
+    fn fast_sub(&mut self, sub: u32, sup: u32) -> bool {
+        record_fast_sub(&mut self.sub_proofs, sub, sup)
+    }
+    fn is_lam_val(&self, v: u32) -> bool {
+        matches!(
+            self.nodes[v as usize],
+            Val::Lambda(..) | Val::Constant(_) | Val::Iterate(_)
+        )
+    }
 
     fn check_budget(&self, key: MemoKey) -> Result<(), EvalErr> {
-        if self.pending.contains(&key) { return Err(EvalErr::Unknown); }
-        if self.pending.len() + self.table.len() >= self.cfg.limit || self.pending.len() >= self.cfg.max_pending {
+        if self.pending.contains(&key) {
+            return Err(EvalErr::Unknown);
+        }
+        if self.pending.len() + self.table.len() >= self.cfg.limit
+            || self.pending.len() >= self.cfg.max_pending
+        {
             return Err(EvalErr::Budget);
         }
         Ok(())
@@ -483,7 +423,13 @@ impl IterProver {
                     let caps = std::mem::take(&mut preps[slot].captures).into_boxed_slice();
                     let cw = std::mem::take(&mut preps[slot].cap_wits);
                     let lam_id = self.intern_val(Val::Lambda(body, caps))?;
-                    self.push_lam(lam_id, body, EvalWit::Early(lam_id, cw), &mut vals, &mut wits);
+                    self.push_lam(
+                        lam_id,
+                        body,
+                        EvalWit::Early(lam_id, cw),
+                        &mut vals,
+                        &mut wits,
+                    );
                     Ok(())
                 }
                 Frame::NormalStart(x) => {
@@ -727,46 +673,77 @@ impl IterProver {
         let (old_p, old_b) = (self.probing, self.probe_budget);
         self.probe_depth += 1;
         self.probing = true;
-        if self.probe_depth == 1 { self.probe_budget = budget; }
+        if self.probe_depth == 1 {
+            self.probe_budget = budget;
+        }
         let res = self.run_frames(frames).map(|(v, _)| v);
         self.probe_depth -= 1;
         self.probing = old_p;
-        if self.probe_depth == 0 { self.probe_budget = old_b; }
+        if self.probe_depth == 0 {
+            self.probe_budget = old_b;
+        }
         res
     }
 
     fn probe_sink(&mut self, lam_id: u32) -> bool {
-        if self.probe_depth >= 6 || self.total_ops >= self.max_ops { return false; }
-        if let Some(&c) = self.sink_cache.get(&lam_id) { return c; }
+        if self.probe_depth >= 6 || self.total_ops >= self.max_ops {
+            return false;
+        }
+        if let Some(&c) = self.sink_cache.get(&lam_id) {
+            return c;
+        }
         self.sink_cache.insert(lam_id, false);
         let ok = matches!(
-            self.run_probe(self.cfg.probe_budget, vec![Frame::ApplyStart(lam_id, VAL_ANY)]),
+            self.run_probe(
+                self.cfg.probe_budget,
+                vec![Frame::ApplyStart(lam_id, VAL_ANY)]
+            ),
             Ok(VAL_S)
         );
         self.sink_cache.insert(lam_id, ok);
-        if ok { self.sink_collapses += 1; }
+        if ok {
+            self.sink_collapses += 1;
+        }
         ok
     }
 
     fn probe_val_is_cls(&mut self, v: u32, target: u32) -> bool {
-        if self.fast_sub(v, target) { return true; }
+        if self.fast_sub(v, target) {
+            return true;
+        }
         if !self.is_lam_val(v) || self.probe_depth >= 5 || self.total_ops >= self.max_ops {
             return false;
         }
-        if let Some(&c) = self.endo_cache.get(&(v, target)) { return c; }
+        if let Some(&c) = self.endo_cache.get(&(v, target)) {
+            return c;
+        }
         self.endo_cache.insert((v, target), false);
         let b = self.cfg.probe_budget;
         let ok = match target {
             VAL_S => {
-                let ok = matches!(self.run_probe(b, vec![Frame::ApplyStart(v, VAL_ANY)]), Ok(VAL_S));
-                if ok { self.record_sub(v, VAL_S, SubRule::SinkCollapse); }
+                let ok = matches!(
+                    self.run_probe(b, vec![Frame::ApplyStart(v, VAL_ANY)]),
+                    Ok(VAL_S)
+                );
+                if ok {
+                    self.record_sub(v, VAL_S, SubRule::SinkCollapse);
+                }
                 ok
             }
             VAL_E | VAL_F | VAL_F2 => {
-                let dom = match target { VAL_E => VAL_S, VAL_F => VAL_E, _ => VAL_E2 };
-                let ok = matches!(self.run_probe(b, vec![Frame::ApplyStart(v, dom)]), Ok(VAL_S));
+                let dom = match target {
+                    VAL_E => VAL_S,
+                    VAL_F => VAL_E,
+                    _ => VAL_E2,
+                };
+                let ok = matches!(
+                    self.run_probe(b, vec![Frame::ApplyStart(v, dom)]),
+                    Ok(VAL_S)
+                );
                 if ok {
-                    if dom != VAL_S { self.fast_sub(VAL_S, dom); }
+                    if dom != VAL_S {
+                        self.fast_sub(VAL_S, dom);
+                    }
                     self.record_sub(VAL_S, VAL_S, SubRule::Refl);
                     self.record_sub(v, target, SubRule::ArrIntro(dom, VAL_S, VAL_S));
                 }
@@ -774,12 +751,16 @@ impl IterProver {
             }
             VAL_S2 | VAL_S3 | VAL_E2 | VAL_E3 => {
                 let (dom, cod) = match target {
-                    VAL_S2 => (VAL_S, VAL_E), VAL_S3 => (VAL_S, VAL_S2),
-                    VAL_E2 => (VAL_E, VAL_E), _ => (VAL_E2, VAL_E2),
+                    VAL_S2 => (VAL_S, VAL_E),
+                    VAL_S3 => (VAL_S, VAL_S2),
+                    VAL_E2 => (VAL_E, VAL_E),
+                    _ => (VAL_E2, VAL_E2),
                 };
                 match self.run_probe(b, vec![Frame::ApplyStart(v, dom)]) {
                     Ok(r) if self.probe_val_is_cls(r, cod) => {
-                        if dom != VAL_S { self.fast_sub(VAL_S, dom); }
+                        if dom != VAL_S {
+                            self.fast_sub(VAL_S, dom);
+                        }
                         self.record_sub(v, target, SubRule::ArrIntro(dom, cod, r));
                         true
                     }

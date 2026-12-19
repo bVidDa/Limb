@@ -1,10 +1,14 @@
 //! Stage-5b v1.2.0 closure cascade for `limb close`: applies WordMachines (`BWM`),
-//! ExponentStack (`BExp`), TauMarks (`BTM`), IsolatedPump (`BIP`), HoleReturn (`BHR`),
-//! Sink-Collapse / EndoClasses (`BEndo`), and fast 1-step required-subterm `BW` v1.2 peels,
+//! BohmLoop (`BBL`), ExponentStack (`BExp`), TauMarks (`BTM`), IsolatedPump (`BIP`),
+//! HoleReturn (`BHR`), Sink-Collapse / EndoClasses v3 + Wide (`BEndo`), Extended CTL
+//! (`BCTL`), DemandNorm (`BDem`), and fast 1-step required-subterm `BW` v1.2 peels,
 //! emitting a single Lean-verifiable `certs_v12.txt` batch audited by `limb_verify blc`.
 
 use limb_ait::certs::write_blc_pool;
 use limb_codec::{blc, lid, Node};
+use limb_prove::bohm_loop;
+use limb_prove::ctl;
+use limb_prove::demand_norm;
 use limb_prove::endo_classes::{self, FULL_CFGS};
 use limb_prove::exponent_stack;
 use limb_prove::hole_return;
@@ -21,11 +25,14 @@ use std::path::Path;
 #[derive(Default)]
 pub(crate) struct V12CloseOut {
     pub(crate) word_machines: usize,
+    pub(crate) bohm_loop: usize,
     pub(crate) exp_stack: usize,
     pub(crate) tau_marks: usize,
     pub(crate) iso_pump: usize,
     pub(crate) hole_return: usize,
     pub(crate) endo_classes: usize,
+    pub(crate) ctl_ext: usize,
+    pub(crate) demand_norm: usize,
     pub(crate) bw_v12: usize,
     pub(crate) remaining: Vec<u64>,
 }
@@ -46,6 +53,9 @@ fn write_blc_lines(dir: &Path, name: &str, lines: &[String]) -> Result<(), Strin
 fn try_fast_v12_div_cert(sub: &[Node]) -> Option<TreeCert> {
     if let Some(c) = word_machines::find_word_machine_nodes(sub) {
         return Some(TreeCert::WordMachine(c));
+    }
+    if let Some(c) = bohm_loop::find_bohm_loop_nodes(sub) {
+        return Some(TreeCert::BohmLoop(c));
     }
     if let Some(c) = tau_marks::prove_tau_marks_nodes(sub) {
         return Some(TreeCert::TauMarks(c));
@@ -95,7 +105,9 @@ fn try_bw_v12_lid(lid_val: u64) -> Option<String> {
 
 fn prove_endo_tier(tree: &[Node], deep: bool) -> Option<String> {
     if deep {
-        return endo_classes::prove_endo_nodes(tree).map(|p| p.cert.wire);
+        return endo_classes::prove_endo_nodes(tree)
+            .or_else(|| endo_classes::prove_endo_wide_nodes(tree))
+            .map(|p| p.cert.wire);
     }
     // In `--fast` mode, run Sink-Collapse & Endo/E2 tiers (`FULL_CFGS[3..8]`) since
     // fast tier (`FULL_CFGS[0..3]`) already ran in Stage-5a (`cmd_close_v11`).
@@ -136,6 +148,30 @@ pub(crate) fn run_v12_closure(
         match hit {
             Some(line) => {
                 out.word_machines += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 1b. BohmLoop (`BBL`: IF/RB1A/RB1B/PL, avg ~2.5ms/term; runs in both `--fast` and default).
+    let bl_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                let c = bohm_loop::find_bohm_loop_nodes(&tree)?;
+                let bits = blc::format_blc(&tree)?;
+                Some(c.format_blc(&bits))
+            });
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in bl_hits {
+        match hit {
+            Some(line) => {
+                out.bohm_loop += 1;
                 v12_lines.push(line);
             }
             None => rem.push(id),
@@ -241,7 +277,7 @@ pub(crate) fn run_v12_closure(
         }
     }
 
-    // 6. EndoClasses (`BEndo`: Sink-Collapse + Endo/E2 + Deep 40k).
+    // 6. EndoClasses v3 (`BEndo`: Sink-Collapse + Endo/E2 + Deep 40k + Wide 150k).
     let endo_hits: Vec<(u64, Option<String>)> = rem
         .par_iter()
         .map(|&id| {
@@ -261,7 +297,56 @@ pub(crate) fn run_v12_closure(
         }
     }
 
-    // 7. Fast 1-step weak-head / dead-lambda `BW` wrap for v1.2 engines (`BW ... BHR/BIP/BWM/BTM`).
+    // 6b. Extended CTL (`BCTL`: d=7/8, limit=200k, pre 1..=2) & DemandNorm (`BDem`) in default/deep.
+    if deep {
+        let ctl_hits: Vec<(u64, Option<String>)> = rem
+            .par_iter()
+            .map(|&id| {
+                let mut tree = Vec::new();
+                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                    let c = ctl::find_ctl_extended_nodes(&tree)?;
+                    let bits = blc::format_blc(&tree)?;
+                    Some(c.format_blc(&bits))
+                });
+                (id, hit)
+            })
+            .collect();
+        rem.clear();
+        for (id, hit) in ctl_hits {
+            match hit {
+                Some(line) => {
+                    out.ctl_ext += 1;
+                    v12_lines.push(line);
+                }
+                None => rem.push(id),
+            }
+        }
+
+        let dem_hits: Vec<(u64, Option<String>)> = rem
+            .par_iter()
+            .map(|&id| {
+                let mut tree = Vec::new();
+                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                    let c = demand_norm::prove_demand_norm_nodes(&tree, true)?;
+                    let bits = blc::format_blc(&tree)?;
+                    Some(c.format_blc(&bits))
+                });
+                (id, hit)
+            })
+            .collect();
+        rem.clear();
+        for (id, hit) in dem_hits {
+            match hit {
+                Some(line) => {
+                    out.demand_norm += 1;
+                    v12_lines.push(line);
+                }
+                None => rem.push(id),
+            }
+        }
+    }
+
+    // 7. Fast 1-step weak-head / dead-lambda `BW` wrap for v1.2 engines (`BW ... BHR/BIP/BWM/BBL/BTM`).
     let bw_hits: Vec<(u64, Option<String>)> =
         rem.par_iter().map(|&id| (id, try_bw_v12_lid(id))).collect();
     let mut still_open = Vec::new();

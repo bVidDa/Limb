@@ -3,8 +3,10 @@
 //! Extracted from `tree.rs` to keep both modules concise and strictly `< 1000` LOC.
 //! Pure Rust, zero floats, `wasm32-unknown-unknown` compatible.
 
+use crate::bohm_loop::BohmLoopCert;
 use crate::counter_marks::CounterMarkCert;
 use crate::ctl::CtlCert;
+use crate::demand_norm::DemandNormCert;
 use crate::endo_classes_cert::EndoCert;
 use crate::exponent_stack::ExpStackProof;
 use crate::extended_tables::extended_tables;
@@ -73,8 +75,10 @@ pub enum TreeCert {
     TauMarks(TauMarksCert),
     HoleReturn(HoleReturnCert),
     WordMachine(WordMachineCert),
+    BohmLoop(BohmLoopCert),
     ExpStack(ExpStackProof),
     EndoClass(EndoCert),
+    DemandNorm(DemandNormCert),
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -222,8 +226,10 @@ impl TreeCert {
             Self::TauMarks(_) => "tau_marks",
             Self::HoleReturn(_) => "hole_return",
             Self::WordMachine(_) => "word_machine",
+            Self::BohmLoop(_) => "bohm_loop",
             Self::ExpStack(_) => "exp_stack",
             Self::EndoClass(_) => "endo_class",
+            Self::DemandNorm(_) => "demand_norm",
         }
     }
 
@@ -377,8 +383,10 @@ impl TreeCert {
             Self::TauMarks(tm) => tm.format_blc(blc_bits),
             Self::HoleReturn(hr) => hr.format_blc(blc_bits),
             Self::WordMachine(wm) => wm.format_blc(blc_bits),
+            Self::BohmLoop(bl) => bl.format_blc(blc_bits),
             Self::ExpStack(es) => es.to_wire(),
             Self::EndoClass(ec) => ec.wire.clone(),
+            Self::DemandNorm(dn) => dn.format_blc(blc_bits),
         }
     }
 }

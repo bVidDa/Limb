@@ -14,37 +14,57 @@ pub const DEEP_FUEL: usize = 2_000_000;
 
 /// Normalization certificate checkable 1:1 by `Limb.Theory.DemandNorm.verifyBlcDemand`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DemandNormCert { pub fuel: usize }
+pub struct DemandNormCert {
+    pub fuel: usize,
+}
 
 impl DemandNormCert {
     /// Format as `BDem <bits> <fuel>`.
-    pub fn format_blc(&self, blc: &str) -> String { format!("BDem {blc} {}", self.fuel) }
+    pub fn format_blc(&self, blc: &str) -> String {
+        format!("BDem {blc} {}", self.fuel)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Expr { Var(u32), Lam(u32), App(u32, u32) }
+enum Expr {
+    Var(u32),
+    Lam(u32),
+    App(u32, u32),
+}
 
 #[derive(Default)]
-struct Arena { exprs: Vec<Expr>, ids: HashMap<Expr, u32> }
+struct Arena {
+    exprs: Vec<Expr>,
+    ids: HashMap<Expr, u32>,
+}
 
 impl Arena {
     fn intern(&mut self, e: Expr) -> u32 {
-        if let Some(&id) = self.ids.get(&e) { return id; }
+        if let Some(&id) = self.ids.get(&e) {
+            return id;
+        }
         let id = self.exprs.len() as u32;
-        self.exprs.push(e); self.ids.insert(e, id); id
+        self.exprs.push(e);
+        self.ids.insert(e, id);
+        id
     }
 
     fn compile(&mut self, tree: &[Node], idx: usize, depth: u64) -> Option<u32> {
         let node = *tree.get(idx)?;
         let d2 = depth.checked_add(node.k)?;
         let mut cur = if node.v == APP {
-            let (fi, ai) = (self.compile(tree, idx + 1, d2)?, self.compile(tree, node.right, d2)?);
+            let (fi, ai) = (
+                self.compile(tree, idx + 1, d2)?,
+                self.compile(tree, node.right, d2)?,
+            );
             self.intern(Expr::App(fi, ai))
         } else {
             let db = u32::try_from(d2.checked_sub(node.v)?.checked_sub(1)?).ok()?;
             self.intern(Expr::Var(db))
         };
-        for _ in 0..node.k { cur = self.intern(Expr::Lam(cur)); }
+        for _ in 0..node.k {
+            cur = self.intern(Expr::Lam(cur));
+        }
         Some(cur)
     }
 
@@ -59,7 +79,10 @@ impl Arena {
     fn drop_var(&mut self, k: u32, e: u32) -> u32 {
         match self.exprs[e as usize] {
             Expr::Var(i) => self.intern(Expr::Var(if i < k { i } else { i.saturating_sub(1) })),
-            Expr::Lam(b) => { let b2 = self.drop_var(k + 1, b); self.intern(Expr::Lam(b2)) }
+            Expr::Lam(b) => {
+                let b2 = self.drop_var(k + 1, b);
+                self.intern(Expr::Lam(b2))
+            }
             Expr::App(f, a) => {
                 let (f2, a2) = (self.drop_var(k, f), self.drop_var(k, a));
                 self.intern(Expr::App(f2, a2))
@@ -71,8 +94,14 @@ impl Arena {
         let mut rev = SmallVec::<[u32; 4]>::new();
         loop {
             match self.exprs[e as usize] {
-                Expr::Var(0) => { rev.reverse(); return Some(rev); }
-                Expr::App(f, a) if !self.has_free(0, a) => { rev.push(a); e = f; }
+                Expr::Var(0) => {
+                    rev.reverse();
+                    return Some(rev);
+                }
+                Expr::App(f, a) if !self.has_free(0, a) => {
+                    rev.push(a);
+                    e = f;
+                }
                 _ => return None,
             }
         }
@@ -80,38 +109,89 @@ impl Arena {
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-enum DCode { Atom, Id, Const(u32), AppH(SmallVec<[u32; 4]>), Lam(u32, SmallVec<[u32; 8]>), App(u32, u32) }
-
-struct DNode { code: DCode, head: Option<u32>, canon: u32, done: bool, working: u8 }
-
-enum Task {
-    Head(u32), Beta(u32), BetaPost(u32, u32, u32), Copy(u32, u32),
-    Nf(u32), Enter(u32), CConst(u32, u32), CAppH(u32, SmallVec<[u32; 4]>), Done(u32),
+enum DCode {
+    Atom,
+    Id,
+    Const(u32),
+    AppH(SmallVec<[u32; 4]>),
+    Lam(u32, SmallVec<[u32; 8]>),
+    App(u32, u32),
 }
 
-struct Builder { arena: Arena, var0: u32, nodes: Vec<DNode>, ids: HashMap<DCode, u32> }
+struct DNode {
+    code: DCode,
+    head: Option<u32>,
+    canon: u32,
+    done: bool,
+    working: u8,
+}
+
+enum Task {
+    Head(u32),
+    Beta(u32),
+    BetaPost(u32, u32, u32),
+    Copy(u32, u32),
+    Nf(u32),
+    Enter(u32),
+    CConst(u32, u32),
+    CAppH(u32, SmallVec<[u32; 4]>),
+    Done(u32),
+}
+
+struct Builder {
+    arena: Arena,
+    var0: u32,
+    nodes: Vec<DNode>,
+    ids: HashMap<DCode, u32>,
+}
 
 impl Builder {
     fn new(mut arena: Arena) -> Self {
         let var0 = arena.intern(Expr::Var(0));
-        let mut b = Self { arena, var0, nodes: Vec::new(), ids: HashMap::new() };
-        b.intern(DCode::Atom); b.intern(DCode::Id); b
+        let mut b = Self {
+            arena,
+            var0,
+            nodes: Vec::new(),
+            ids: HashMap::new(),
+        };
+        b.intern(DCode::Atom);
+        b.intern(DCode::Id);
+        b
     }
 
     fn intern(&mut self, code: DCode) -> u32 {
-        if let Some(&id) = self.ids.get(&code) { return id; }
+        if let Some(&id) = self.ids.get(&code) {
+            return id;
+        }
         let id = self.nodes.len() as u32;
         let head = (!matches!(code, DCode::App(_, _))).then_some(id);
-        let done = matches!(code, DCode::Atom | DCode::Id | DCode::Const(_) | DCode::AppH(_));
+        let done = matches!(
+            code,
+            DCode::Atom | DCode::Id | DCode::Const(_) | DCode::AppH(_)
+        );
         self.ids.insert(code.clone(), id);
-        self.nodes.push(DNode { code, head, canon: id, done, working: 0 });
+        self.nodes.push(DNode {
+            code,
+            head,
+            canon: id,
+            done,
+            working: 0,
+        });
         id
     }
 
     fn rep(&self, i: u32) -> u32 {
-        let Some(j) = self.nodes[i as usize].head else { return i };
+        let Some(j) = self.nodes[i as usize].head else {
+            return i;
+        };
         let n = &self.nodes[j as usize];
-        if !n.done { j } else if matches!(n.code, DCode::Atom | DCode::App(_, _)) { 0 } else { n.canon }
+        if !n.done {
+            j
+        } else if matches!(n.code, DCode::Atom | DCode::App(_, _)) {
+            0
+        } else {
+            n.canon
+        }
     }
 
     fn make(&mut self, env: &[u32], t: u32) -> u32 {
@@ -119,9 +199,17 @@ impl Builder {
             Expr::Var(k) => self.rep(env.get(k as usize).copied().unwrap_or(0)),
             Expr::Lam(b) if b == self.var0 => 1,
             Expr::Lam(b) => {
-                let env_new = env.iter().enumerate().map(|(k, &v)| {
-                    if self.arena.has_free((k + 1) as u32, b) { self.rep(v) } else { 0 }
-                }).collect();
+                let env_new = env
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &v)| {
+                        if self.arena.has_free((k + 1) as u32, b) {
+                            self.rep(v)
+                        } else {
+                            0
+                        }
+                    })
+                    .collect();
                 self.intern(DCode::Lam(b, env_new))
             }
             Expr::App(f, a) => {
@@ -133,7 +221,9 @@ impl Builder {
 
     fn make_cons(&mut self, head: u32, env: &[u32], b: u32) -> u32 {
         let mut next = SmallVec::<[u32; 8]>::with_capacity(env.len() + 1);
-        next.push(head); next.extend_from_slice(env); self.make(&next, b)
+        next.push(head);
+        next.extend_from_slice(env);
+        self.make(&next, b)
     }
 
     fn run(mut self, root_expr: u32, max_fuel: usize) -> Option<usize> {
@@ -143,22 +233,34 @@ impl Builder {
         let node_cap = max_fuel.max(4096);
         let mut steps = 0usize;
         while let Some(task) = stack.pop() {
-            if steps >= max_fuel || self.nodes.len() > node_cap { return None; }
+            if steps >= max_fuel || self.nodes.len() > node_cap {
+                return None;
+            }
             steps += 1;
             match task {
                 Head(x) => {
                     let n = &mut self.nodes[x as usize];
-                    if n.head.is_some() { continue; }
-                    if n.working & 1 != 0 { return None; }
+                    if n.head.is_some() {
+                        continue;
+                    }
+                    if n.working & 1 != 0 {
+                        return None;
+                    }
                     n.working |= 1;
-                    if let DCode::App(f, _) = n.code { stack.extend([Beta(x), Head(f)]); }
+                    if let DCode::App(f, _) = n.code {
+                        stack.extend([Beta(x), Head(f)]);
+                    }
                 }
                 Beta(x) => {
-                    let DCode::App(f, a) = self.nodes[x as usize].code else { continue };
+                    let DCode::App(f, a) = self.nodes[x as usize].code else {
+                        continue;
+                    };
                     self.nodes[f as usize].head?;
                     let hc = self.rep(f);
                     match self.nodes[hc as usize].code.clone() {
-                        DCode::Const(y) => self.nodes[x as usize].head = self.nodes[y as usize].head,
+                        DCode::Const(y) => {
+                            self.nodes[x as usize].head = self.nodes[y as usize].head
+                        }
                         DCode::Id => stack.extend([Copy(x, a), Head(a)]),
                         DCode::AppH(_) => stack.extend([BetaPost(x, hc, a), Nf(a)]),
                         DCode::Lam(b, env) if !self.arena.has_free(0, b) => {
@@ -173,9 +275,14 @@ impl Builder {
                 BetaPost(x, hc, a) => {
                     let (ra, fc) = (self.rep(a), self.rep(hc));
                     let v = match self.nodes[fc as usize].code.clone() {
-                        DCode::Const(y) => { self.nodes[x as usize].head = self.nodes[y as usize].head; continue; }
+                        DCode::Const(y) => {
+                            self.nodes[x as usize].head = self.nodes[y as usize].head;
+                            continue;
+                        }
                         DCode::Id => ra,
-                        DCode::AppH(rs) => rs.into_iter().fold(ra, |acc, r| self.intern(DCode::App(acc, r))),
+                        DCode::AppH(rs) => rs
+                            .into_iter()
+                            .fold(ra, |acc, r| self.intern(DCode::App(acc, r))),
                         DCode::Lam(b, env) => self.make_cons(ra, &env, b),
                         _ => return None,
                     };
@@ -184,14 +291,21 @@ impl Builder {
                 Copy(x, v) => self.nodes[x as usize].head = self.nodes[v as usize].head,
                 Nf(x) => {
                     let n = &mut self.nodes[x as usize];
-                    if n.done { continue; }
-                    if n.working & 2 != 0 { return None; }
+                    if n.done {
+                        continue;
+                    }
+                    if n.working & 2 != 0 {
+                        return None;
+                    }
                     n.working |= 2;
                     stack.extend([Done(x), Enter(x), Head(x)]);
                 }
                 Enter(x) => {
                     let h = self.nodes[x as usize].head?;
-                    if h != x { stack.push(Nf(h)); continue; }
+                    if h != x {
+                        stack.push(Nf(h));
+                        continue;
+                    }
                     match self.nodes[h as usize].code.clone() {
                         DCode::Atom | DCode::Id | DCode::Const(_) | DCode::AppH(_) => {}
                         DCode::App(f, a) => stack.extend([Nf(a), Nf(f)]),
@@ -202,10 +316,13 @@ impl Builder {
                         }
                         DCode::Lam(b, env) => {
                             if let Some(es) = self.arena.head_app_args(b) {
-                                let e_ids: SmallVec<[u32; 4]> = es.into_iter().map(|e| {
-                                    let de = self.arena.drop_var(0, e);
-                                    self.make(&env, de)
-                                }).collect();
+                                let e_ids: SmallVec<[u32; 4]> = es
+                                    .into_iter()
+                                    .map(|e| {
+                                        let de = self.arena.drop_var(0, e);
+                                        self.make(&env, de)
+                                    })
+                                    .collect();
                                 stack.push(CAppH(x, e_ids.clone()));
                                 stack.extend(e_ids.into_iter().rev().map(Nf));
                             } else {

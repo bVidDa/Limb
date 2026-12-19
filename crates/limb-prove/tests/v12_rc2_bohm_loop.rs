@@ -104,7 +104,11 @@ fn proves_all_seven_targets_and_lids() {
     for &(label, expected_mode, bits) in POSITIVE_TARGETS {
         let cert = find_bohm_loop_blc(bits)
             .unwrap_or_else(|| panic!("{label} ({expected_mode}) failed to prove"));
-        assert_eq!(cert.mode(), expected_mode, "{label} mode mismatch: {cert:?}");
+        assert_eq!(
+            cert.mode(),
+            expected_mode,
+            "{label} mode mismatch: {cert:?}"
+        );
         let wire = cert.format_blc(bits);
         assert!(wire.starts_with(&format!("BBL {expected_mode} {bits} ")));
         println!("PROVED {label}: {wire}");
@@ -176,7 +180,9 @@ fn lean_stdin_roundtrip_all_emitted_bbl_lines() {
         .expect("spawn lean --stdin");
     {
         let mut stdin = child.stdin.take().expect("piped stdin");
-        stdin.write_all(script.as_bytes()).expect("write lean stdin");
+        stdin
+            .write_all(script.as_bytes())
+            .expect("write lean stdin");
     }
     let out = child.wait_with_output().expect("wait lean");
     assert!(

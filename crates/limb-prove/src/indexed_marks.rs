@@ -892,39 +892,42 @@ fn try_strip(
     None
 }
 
-fn try_rate_on(
-    lid: u64,
-    cur: &SchemeTerm,
-    pre: &[String],
-    ml: usize,
-    me: usize,
-) -> Option<IndexedMarkCert> {
-    const POLS: [Policy2; 8] = [
-        PlainSub, MidClamp, MidClamp2, ParityClamp, SumShift(0), SumShift(1), SumShift(2), Sum1_2,
-    ];
-    try_strip(lid, cur, pre, ml, me, |ce, _, _| {
-        POLS.iter()
+const RATE_POLS: [Policy2; 8] = [
+    PlainSub,
+    MidClamp,
+    MidClamp2,
+    ParityClamp,
+    SumShift(0),
+    SumShift(1),
+    SumShift(2),
+    Sum1_2,
+];
+
+fn try_rate_on(lid: u64, cur: &SchemeTerm, pre: &[String], m: usize) -> Option<IndexedMarkCert> {
+    try_strip(lid, cur, pre, m, m, |ce, _, _| {
+        RATE_POLS
+            .iter()
             .find(|&&p| verify_r(p, ce))
             .map(|&p| IndexedMarkKind::RateGuard(p))
     })
 }
 
 fn find_im(lid: u64, root: SchemeTerm, deep: bool) -> Option<IndexedMarkCert> {
-    let mut chain = vec![(Vec::new(), root.clone())];
-    {
-        let (mut cur, mut pre) = (root.clone(), Vec::new());
-        for _ in 0..6 {
-            if let Some(c) = try_rate_on(lid, &cur, &pre, 4, 4) {
-                return Some(c);
-            }
-            let Some((p, nxt)) = leftmost_step(&cur) else { break };
-            pre.push(p);
-            cur = nxt;
-            chain.push((pre.clone(), cur.clone()));
-        }
-        if let Some(c) = try_rate_on(lid, &cur, &pre, 4, 4) {
+    let (mut chain, mut cur, mut pre) =
+        (vec![(Vec::new(), root.clone())], root.clone(), Vec::new());
+    for _ in 0..6 {
+        if let Some(c) = try_rate_on(lid, &cur, &pre, 4) {
             return Some(c);
         }
+        let Some((p, nxt)) = leftmost_step(&cur) else {
+            break;
+        };
+        pre.push(p);
+        cur = nxt;
+        chain.push((pre.clone(), cur.clone()));
+    }
+    if let Some(c) = try_rate_on(lid, &cur, &pre, 4) {
+        return Some(c);
     }
     for (pre, cur) in chain.iter().take(3) {
         if let Some(c) = try_strip(lid, cur, pre, 1, 0, synth_templates) {
@@ -941,7 +944,10 @@ fn find_im(lid: u64, root: SchemeTerm, deep: bool) -> Option<IndexedMarkCert> {
     for &f in engines {
         for (k, &idx) in idxs.iter().enumerate() {
             if let Some((pre, cur)) = chain.get(idx) {
-                if idxs[..k].iter().any(|&j| chain.get(j).is_some_and(|(_, p)| p == cur)) {
+                if idxs[..k]
+                    .iter()
+                    .any(|&j| chain.get(j).is_some_and(|(_, p)| p == cur))
+                {
                     continue;
                 }
                 if let Some(c) = try_strip(lid, cur, pre, 1, 0, f) {
@@ -957,9 +963,11 @@ fn find_im(lid: u64, root: SchemeTerm, deep: bool) -> Option<IndexedMarkCert> {
         (HashSet::from([root.clone()]), Vec::new(), String::from("r"));
     collect_redexes(&root, &mut buf, &mut paths);
     for p in paths.into_iter().take(12) {
-        let Some(next) = contract(&root, &p).filter(|n| n.fits_budget(256)) else { continue };
+        let Some(next) = contract(&root, &p).filter(|n| n.fits_budget(256)) else {
+            continue;
+        };
         if vis.insert(next.clone()) {
-            if let Some(c) = try_rate_on(lid, &next, &[p], 3, 3) {
+            if let Some(c) = try_rate_on(lid, &next, &[p], 3) {
                 return Some(c);
             }
         }

@@ -384,7 +384,9 @@ fn find_rb(t: &SchemeTerm) -> Option<BohmLoopCert> {
                                         let mut w = app(h0.as_ref().clone(), Var(nl + 1));
                                         for inner in 1..=MAX_HEAD_STEPS {
                                             w = match head_step(&w) {
-                                                Some(nw) if term_size_within(&nw, MAX_TERM_SIZE) => {
+                                                Some(nw)
+                                                    if term_size_within(&nw, MAX_TERM_SIZE) =>
+                                                {
                                                     nw
                                                 }
                                                 _ => break,

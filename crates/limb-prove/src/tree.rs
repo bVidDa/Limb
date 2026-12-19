@@ -482,7 +482,11 @@ fn prove_tree_inner(
             (RouteMode::LightLinear, 256, 2048),
             (RouteMode::BestFirst, 96, 1024),
         ];
-        let chain = if fast_peel { &FULL_CHAIN[..2] } else { FULL_CHAIN };
+        let chain = if fast_peel {
+            &FULL_CHAIN[..2]
+        } else {
+            FULL_CHAIN
+        };
         if let Some(out) = curated_arena.find_chain(0, root, chain, tables::catalog()) {
             return TreeProof::Divergent {
                 cert: route_outcome_to_cert(out, TableCatalog::Curated),
@@ -491,7 +495,11 @@ fn prove_tree_inner(
     }
 
     // Stage 4: Cheap compact tree grammar normalization (skipped in `fast_peel` divergence probe).
-    let cheap_work = if fast_peel { 0 } else { 16_384.min(opts.grammar_work) };
+    let cheap_work = if fast_peel {
+        0
+    } else {
+        16_384.min(opts.grammar_work)
+    };
     if cheap_work > 0 {
         let cheap_budget = Budget {
             work: cheap_work,
@@ -584,7 +592,9 @@ fn prove_tree_inner(
         .then(|| hole_return::find_hole_return_nodes(tree))
         .flatten()
     {
-        return TreeProof::Divergent { cert: TreeCert::HoleReturn(cert) };
+        return TreeProof::Divergent {
+            cert: TreeCert::HoleReturn(cert),
+        };
     }
     let im_hit = if fast_peel {
         indexed_marks::find_indexed_mark_fast_nodes(tree)
@@ -592,13 +602,17 @@ fn prove_tree_inner(
         indexed_marks::find_indexed_mark_nodes(tree)
     };
     if let Some(cert) = im_hit {
-        return TreeProof::Divergent { cert: TreeCert::IndexedMark(cert) };
+        return TreeProof::Divergent {
+            cert: TreeCert::IndexedMark(cert),
+        };
     }
     if let Some(cert) = (!fast_peel)
         .then(|| patterns::find_pattern_nodes(tree, opts.deep))
         .flatten()
     {
-        return TreeProof::Divergent { cert: TreeCert::Pattern(cert) };
+        return TreeProof::Divergent {
+            cert: TreeCert::Pattern(cert),
+        };
     }
 
     // Stage 6: Tier-3 extended 2,000 tables (+ fresh RouteArena on `--deep`).

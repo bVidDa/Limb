@@ -78,8 +78,14 @@ fn new_1b_v3_clstop_const_lids() {
         let p = prove_endo_nodes(&decode_lid(id))
             .unwrap_or_else(|| panic!("LID {id} must close in EndoClasses v3"));
         assert!(p.cert.wire.starts_with("BEndo "));
-        assert!(p.cert.wire.contains(" T "), "LID {id} expected ClsTop in cert");
-        assert!(p.cert.wire.contains(" t "), "LID {id} expected wTop in cert");
+        assert!(
+            p.cert.wire.contains(" T "),
+            "LID {id} expected ClsTop in cert"
+        );
+        assert!(
+            p.cert.wire.contains(" t "),
+            "LID {id} expected wTop in cert"
+        );
     }
 }
 

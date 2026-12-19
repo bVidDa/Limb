@@ -8,6 +8,9 @@
 
 use limb_ait::certs::{write_blc_pool, BlcCert};
 use limb_codec::{blc, Node};
+use limb_prove::bohm_loop;
+use limb_prove::ctl;
+use limb_prove::demand_norm;
 use limb_prove::endo_classes;
 use limb_prove::exponent_stack;
 use limb_prove::tables::{self, Table};
@@ -64,6 +67,108 @@ pub fn parse_blc_file_lines<R: BufRead>(reader: R) -> Result<Vec<String>, String
         }
     }
     Ok(out)
+}
+
+fn certify_normal(
+    tree: &[Node],
+    bits: &str,
+    hint: Option<&str>,
+    dev_rounds: usize,
+    deep: bool,
+) -> Option<String> {
+    match hint {
+        Some("exponent_stack") => {
+            if let Some(es) = exponent_stack::prove_exponent_stack_nodes(tree) {
+                return Some(es.to_wire());
+            }
+        }
+        Some("endo_classes" | "iterate_classes") => {
+            if let Some(ec) = endo_classes::prove_endo_nodes(tree) {
+                return Some(ec.cert.wire);
+            }
+        }
+        Some("simple_type") => {
+            if let Some(st) = typed::prove_simple_type_nodes(tree, dev_rounds.max(4)) {
+                return Some(st.format_blc(bits));
+            }
+        }
+        _ => {}
+    }
+    if let Some(ec) = endo_classes::prove_endo_nodes(tree) {
+        return Some(ec.cert.wire);
+    }
+    if deep {
+        if let Some(ec) = endo_classes::prove_endo_wide_nodes(tree) {
+            return Some(ec.cert.wire);
+        }
+    }
+    if let Some(es) = exponent_stack::prove_exponent_stack_nodes(tree) {
+        return Some(es.to_wire());
+    }
+    if let Some(st) = typed::prove_simple_type_nodes(tree, dev_rounds.max(4)) {
+        return Some(st.format_blc(bits));
+    }
+    demand_norm::prove_demand_norm_nodes(tree, true).map(|dn| dn.format_blc(bits))
+}
+
+enum BlcOutcome {
+    Normal(Option<String>),
+    Divergent(Box<TreeCert>),
+    Open,
+}
+
+fn prove_one_blc(
+    prover: &mut TreeProver,
+    tree: &[Node],
+    bits: &str,
+    opts: &TreeProveOpts,
+    need_certs: bool,
+) -> BlcOutcome {
+    match prover.prove(tree, opts) {
+        TreeProof::Normal { cert, .. } => {
+            let line = if need_certs {
+                cert.map(|c| c.format_blc(bits))
+                    .or_else(|| certify_normal(tree, bits, None, opts.dev_rounds, opts.deep))
+            } else {
+                None
+            };
+            BlcOutcome::Normal(line)
+        }
+        TreeProof::NormalCompact { method, .. } => {
+            let line = if need_certs {
+                certify_normal(tree, bits, Some(method), opts.dev_rounds, opts.deep)
+            } else {
+                None
+            };
+            BlcOutcome::Normal(line)
+        }
+        TreeProof::NormalSymbolic { .. } => {
+            let line = if need_certs {
+                certify_normal(tree, bits, None, opts.dev_rounds, opts.deep)
+            } else {
+                None
+            };
+            BlcOutcome::Normal(line)
+        }
+        TreeProof::Divergent { cert } => BlcOutcome::Divergent(Box::new(cert)),
+        TreeProof::Unknown => {
+            if let Some(c) = bohm_loop::find_bohm_loop_nodes(tree) {
+                return BlcOutcome::Divergent(Box::new(TreeCert::BohmLoop(c)));
+            }
+            if opts.deep {
+                if let Some(c) = ctl::find_ctl_extended_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::Ctl(c)));
+                }
+                if let Some(ec) = endo_classes::prove_endo_wide_nodes(tree) {
+                    return BlcOutcome::Normal(need_certs.then_some(ec.cert.wire));
+                }
+            }
+            if let Some(dn) = demand_norm::prove_demand_norm_nodes(tree, opts.deep) {
+                return BlcOutcome::Normal(need_certs.then(|| dn.format_blc(bits)));
+            }
+            BlcOutcome::Open
+        }
+    }
 }
 
 fn write_lines(path: &str, lines: &[String]) -> Result<(), String> {
@@ -151,16 +256,24 @@ pub fn run_prove_blc_file(args: &[String]) -> Result<(), String> {
         trees.push(tree);
     }
 
+    let need_certs = certs_out.is_some();
     let t0 = Instant::now();
     #[cfg(not(target_arch = "wasm32"))]
-    let proofs: Vec<TreeProof> = trees
+    let outcomes: Vec<BlcOutcome> = trees
         .par_iter()
-        .map_init(TreeProver::new, |prover, tree| prover.prove(tree, &opts))
+        .zip(bitstrings.par_iter())
+        .map_init(TreeProver::new, |prover, (tree, bits)| {
+            prove_one_blc(prover, tree, bits, &opts, need_certs)
+        })
         .collect();
     #[cfg(target_arch = "wasm32")]
-    let proofs: Vec<TreeProof> = {
+    let outcomes: Vec<BlcOutcome> = {
         let mut prover = TreeProver::new();
-        trees.iter().map(|tree| prover.prove(tree, &opts)).collect()
+        trees
+            .iter()
+            .zip(bitstrings.iter())
+            .map(|(tree, bits)| prove_one_blc(&mut prover, tree, bits, &opts, need_certs))
+            .collect()
     };
     let elapsed_ms = t0.elapsed().as_millis();
 
@@ -172,48 +285,18 @@ pub fn run_prove_blc_file(args: &[String]) -> Result<(), String> {
     let mut open_blc: Vec<String> = Vec::new();
     let mut divergent_count = 0usize;
 
-    for ((bits, tree), proof) in bitstrings.into_iter().zip(trees).zip(proofs) {
-        match proof {
-            TreeProof::Normal { cert, .. } => {
-                if certs_out.is_some() {
-                    if let Some(c) = cert {
-                        extra_certs.push(c.format_blc(&bits));
-                    }
+    for (bits, outcome) in bitstrings.into_iter().zip(outcomes) {
+        match outcome {
+            BlcOutcome::Normal(line) => {
+                if let Some(c) = line {
+                    extra_certs.push(c);
                 }
                 normal_blc.push(bits);
             }
-            TreeProof::NormalCompact { method, .. } => {
-                if certs_out.is_some() {
-                    match method {
-                        "exponent_stack" => {
-                            if let Some(es) = exponent_stack::prove_exponent_stack_nodes(&tree) {
-                                extra_certs.push(es.to_wire());
-                            }
-                        }
-                        "endo_classes" | "iterate_classes" => {
-                            if let Some(ec) = endo_classes::prove_endo_nodes(&tree) {
-                                extra_certs.push(ec.cert.wire);
-                            }
-                        }
-                        "simple_type" => {
-                            if let Some(st) =
-                                typed::prove_simple_type_nodes(&tree, opts.dev_rounds.max(4))
-                            {
-                                extra_certs.push(st.format_blc(&bits));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                normal_blc.push(bits);
-            }
-            TreeProof::NormalSymbolic { .. } => {
-                normal_blc.push(bits);
-            }
-            TreeProof::Divergent { cert } => {
+            BlcOutcome::Divergent(cert) => {
                 divergent_count += 1;
-                if certs_out.is_some() {
-                    match cert {
+                if need_certs {
+                    match *cert {
                         TreeCert::TableOrPeriodic {
                             catalog,
                             rounds,
@@ -241,7 +324,7 @@ pub fn run_prove_blc_file(args: &[String]) -> Result<(), String> {
                     }
                 }
             }
-            TreeProof::Unknown => {
+            BlcOutcome::Open => {
                 open_blc.push(bits);
             }
         }

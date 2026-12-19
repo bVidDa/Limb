@@ -59,3 +59,29 @@ Cargo unconditionally resolves and parses the `Cargo.toml` of **every** declared
 
 ### Condition to reopen
 Only if `blind-*` crates are published to a registry (e.g., crates.io) with zero unwanted transitive dependency impact on the core workspace — or if Cargo adds genuine lazy resolution for disabled optional path dependencies — AND `Limb`'s core dependency/lockfile policy is explicitly relaxed.
+
+---
+
+## 3. Closing `273275001` (Sole `BLC 44` Open Survivor) via Finite `SELF-COVER` or a Fixed-Arity 1-Parameter `W^[k]` Wrapper
+
+### Attempt
+Prove non-normalization of the sole remaining `BLC 44` open term `LID 273275001` (`(\a. a a) (\a b. a (\c. b (\d. c (a d (b c)))))` — non-erasing `lambda-I` `H (H J)`) either by finding a finite `SELF-COVER` cycle in a memoized Böhm-tree / Krivine evaluator or by proving a fixed-arity (`arity = 11`) 1-parameter telescopic wrapper invariant `W^[k]` across rigid-variable scales `fv = 1, 2, 3, ...` in Lean 4 (`ParamHoleReturn`).
+
+### Why it looked promising
+- `273275001` is non-erasing (`lambda-I`), so any infinite reduction or subterm self-embedding immediately refutes `HasNormalForm` (`Limb.Theory.LambdaI.lambdaI_no_chain`).
+- Between Scale 1 (`fv = 1`, `L0#70`, `M = 134`) and Scale 2 (`fv = 2`, `L0#172`, `M = 23,241,225,338`), the rigid-variable spine grew cleanly from `x182(8) -> fv0(11)` to `x182(8) -> fv0(11) -> fv1(11)` with identical `out = 2,256` and `FRESH: 538 -> 537`, suggesting either a finite fuel countdown (`FRESH` hitting `0`) or a fixed-arity `arity = 11` 1-parameter wrapper `W^[k]` repeating every `~1.734 × 10^8` megas.
+- Across all of `L0..L19` (`516,560,652` megas = `1.30 × 10^15` depths), an entire `L19` block reads only `141..205` `EnvNode`s (`< 0.5%` of `ch[4]`) while all four bedrock hashes `ch[0..3]` (`21,054` nodes) remain bit-for-bit frozen.
+
+### Why it failed — exact wall
+Pushing the exact zero-MRU trajectory `900,000×` past Scale 2 across Scale 3 (`fv = 3`) to **`M = 1,667,551,249,908,057,523,618,508` megas (`1.668 × 10^24` megas, ~`L51`)** and **`d = 4,025,739,872,330,741,046,712,050,027,921` verified shortcut Böhm-tree depths (`4.026 × 10^30`, `~1.89 × 10^32` greedy depths)** falsified **both** finite `SELF-COVER` and fixed-arity 1-parameter `W^[k]`:
+- **Zero leaves and zero finite `SELF-COVER`:** `HIT_LEAF = 0`, `self_covers = 0`, `head = x182`, `old_fv = 2,300`, and bedrock hashes `ch[0..3]` stayed bit-for-bit identical from `M = 140` to `M = 1.60 × 10^24`.
+- **`FRESH` stabilizes (NOT a depleting fuel countdown):** At Scale 3 `L0#416` (`M = 308,336,671,225,935,873,206`), `dd = 6549`, `out = 2,256`, **`FRESH = 537`**, with **`2,256 / 2,256` (zero diffs) OutNodes structurally identical to Scale 2 `L0#172`**. Neighbor `L0#414` (`FRESH = 536`) differs only at `out[13]` due to `pick[15]` (`beta = 16`) vs `pick[14]` (`beta = 15`), and the entire Scale-3 base-3 carry ladder (`L0#426..#510`, `M = 2.57 × 10^21 .. 1.65 × 10^24`) preserves exact `out` (`1232..2271`) and `FRESH` (`294..542`) with zero loss.
+- **Growing rigid-variable arity (`11 -> 11 -> 19`) falsifies fixed-arity 1-parameter `W^[k]`:** Contrary to the constant-arity prediction (`pat = 267`, `reads = 112`, `fv[2]` arity `11`), Scale 3 `fv[2] = x60960319` jumps to **arity `19` (`11 + 8`)**, yielding `pat = 281 (+77)`, `reads = 116 (+25)` at `L0#414/#416`, and scale ratio `M_S3 / M_S2 = 1.327 × 10^10` (**`76.5×` larger** than `M_S2 / M_S1 = 1.734 × 10^8`).
+
+### Reproducible evidence
+- Zero-MRU exact-order trajectory (`L0#70 -> L0#172 -> L0#414/#416`, `M = 1.668 × 10^24`, `d = 4.026 × 10^30`): `100%` alpha-exact raw Krivine replay verification (`mac == raw == learned: true`) on every logged `fv = 3` rule.
+- Independent MRU-24 shortcut run reaching `L0#400..#410` (`fv = 3`, `fv2` arity `19`, `M = 1.009 × 10^20 .. 5.909 × 10^20`, `d = 1.250 × 10^27`): `11/11` `fv = 3` rules raw-Krivine verified and `304/304` MRU multi-match divergences verified alpha-exact against sub-rule trees.
+- Live-skeleton census across `L0..L19`: `~530` distinct used rules across Scale 1 (`~120–160` with inductive trit-carry factoring); Lean 4.37.0 `ParamHoleReturn` PoC (`PlusSub.trans` + `O(1)` `base3_carry_block` for `3^17` transitions) kernel-checked cleanly with zero `sorry` and standard axioms only, confirming the obstruction is specifically the **2-parameter growing-arity invariant**, not Lean proof size.
+
+### Condition to reopen
+Formulate and verify in Lean 4 a **2-parameter (fast-growing-hierarchy) `ParamHoleReturn` invariant** parameterized jointly by `(scale k, rigid-variable arity / counter-width m)` that accounts for the `11 -> 11 -> 19` arity jump and growing scale ratio (validating the framework first on simpler constant-arity `lambda-I` telescopic siblings in `[0, 1B)` such as `LID 547191081` / `BLC45#26`).
