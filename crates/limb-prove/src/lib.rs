@@ -74,6 +74,7 @@ pub use unitaries::{
     find_unitary, find_unitary_nodes, format_unitary_batch, UnitaryCert, UnitaryKind,
 };
 
+pub mod bohm_loop;
 pub mod counter_marks;
 pub mod counter_marks_synth;
 pub mod ctl;
