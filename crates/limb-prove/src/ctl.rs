@@ -6,9 +6,10 @@
 //! depth-bounded environment projection. Every emitted [`CtlCert`] is independently
 //! verifiable by `Limb.Theory.Ctl.verifyCtlTerm` / `verifyBlcCtlLine` / `checkLine`.
 
+use crate::cert::unitary_path;
 use crate::rates::nodes_to_term;
 use crate::schemes::{decode_term, SchemeTerm};
-use limb_codec::Node;
+use limb_codec::{edges, lid, Node};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -422,31 +423,52 @@ impl<'a> Machine<'a> {
     }
 }
 
-fn try_ctl_term(t: &SchemeTerm, deep: bool) -> Option<CtlCert> {
+const FAST_TIERS: &[(bool, bool, usize, usize)] = &[
+    (true, true, 3, 4_000),
+    (false, true, 3, 4_000),
+    (true, true, 4, 8_000),
+];
+
+const DEEP_TIERS: &[(bool, bool, usize, usize)] = &[
+    (true, true, 6, 8_000),
+    (false, true, 4, 8_000),
+    (false, true, 6, 8_000),
+    (true, false, 3, 8_000),
+    (true, true, 3, 100_000),
+    (true, true, 4, 100_000),
+    (true, true, 6, 100_000),
+    (true, false, 3, 100_000),
+    (false, true, 4, 100_000),
+];
+
+const EXT_ROOT_TIERS: &[(bool, bool, usize, usize)] = &[
+    (true, true, 7, MAX_LIMIT),
+    (true, true, 8, MAX_LIMIT),
+    (true, true, 4, MAX_LIMIT),
+    (true, true, 6, MAX_LIMIT),
+    (true, false, 4, MAX_LIMIT),
+    (true, false, 6, MAX_LIMIT),
+    (true, false, 8, MAX_LIMIT),
+    (false, true, 7, MAX_LIMIT),
+    (false, true, 8, MAX_LIMIT),
+];
+
+const EXT_PRE_TIERS: &[(bool, bool, usize, usize)] = &[
+    (true, true, 3, 50_000),
+    (true, true, 4, 150_000),
+    (true, true, 6, MAX_LIMIT),
+    (true, true, 7, MAX_LIMIT),
+    (true, true, 8, MAX_LIMIT),
+    (false, true, 4, 120_000),
+];
+
+fn try_ctl_tiers(
+    t: &SchemeTerm,
+    tiers: &[(bool, bool, usize, usize)],
+    halted_cfg: &mut Vec<(bool, bool, usize)>,
+) -> Option<CtlCert> {
     let mut code = Vec::new();
     let root = compile_term(t, &mut code);
-    const FAST_TIERS: &[(bool, bool, usize, usize)] = &[
-        (true, true, 3, 4_000),
-        (false, true, 3, 4_000),
-        (true, true, 4, 8_000),
-    ];
-    const DEEP_TIERS: &[(bool, bool, usize, usize)] = &[
-        (true, true, 6, 8_000),
-        (false, true, 4, 8_000),
-        (false, true, 6, 8_000),
-        (true, false, 3, 8_000),
-        (true, true, 3, 100_000),
-        (true, true, 4, 100_000),
-        (true, true, 6, 100_000),
-        (true, false, 3, 100_000),
-        (false, true, 4, 100_000),
-    ];
-    let mut halted_cfg: Vec<(bool, bool, usize)> = Vec::new();
-    let tiers = if deep {
-        FAST_TIERS.iter().chain(DEEP_TIERS.iter())
-    } else {
-        FAST_TIERS.iter().chain([].iter())
-    };
     for &(full, forward, depth, limit) in tiers {
         let cfg = (full, forward, depth);
         if halted_cfg.contains(&cfg) {
@@ -471,6 +493,54 @@ fn try_ctl_term(t: &SchemeTerm, deep: bool) -> Option<CtlCert> {
     None
 }
 
+fn try_ctl_term(t: &SchemeTerm, deep: bool) -> Option<CtlCert> {
+    let mut halted_cfg = Vec::new();
+    if let Some(cert) = try_ctl_tiers(t, FAST_TIERS, &mut halted_cfg) {
+        return Some(cert);
+    }
+    if deep {
+        return try_ctl_tiers(t, DEEP_TIERS, &mut halted_cfg);
+    }
+    None
+}
+
+fn bfs_pre_reducts(
+    tree: &[Node],
+    max_depth: usize,
+    max_states: usize,
+    max_nodes: usize,
+) -> Vec<(Vec<String>, Vec<Node>)> {
+    let mut vis = HashSet::new();
+    vis.insert(tree.to_vec());
+    let mut out = Vec::new();
+    let mut q = VecDeque::from([(tree.to_vec(), Vec::<String>::new())]);
+    let mut nxt = Vec::new();
+    while let Some((cur, steps)) = q.pop_front() {
+        if steps.len() >= max_depth || vis.len() >= max_states {
+            continue;
+        }
+        for (_, idx) in edges::positions(&cur) {
+            let Some(path) = unitary_path(&cur, idx) else {
+                continue;
+            };
+            if edges::contract(&cur, 0, idx, &mut nxt).is_none() || nxt.len() > max_nodes {
+                continue;
+            }
+            let cand = nxt.clone();
+            if !vis.insert(cand.clone()) {
+                continue;
+            }
+            let mut ns = steps.clone();
+            ns.push(path);
+            out.push((ns.clone(), cand.clone()));
+            if ns.len() < max_depth && vis.len() < max_states {
+                q.push_back((cand, ns));
+            }
+        }
+    }
+    out
+}
+
 /// Attempt to prove a closed preorder `Node` term diverges via the CPS Krivine-Full CTL engine.
 ///
 /// With `deep = false`, runs the fast schedule (`d <= 4, limit <= 8_000`, `< 1.5 ms` typical).
@@ -480,8 +550,44 @@ pub fn find_ctl_nodes(tree: &[Node], deep: bool) -> Option<CtlCert> {
     try_ctl_term(&term, deep)
 }
 
+/// Extended `Stack1` deep CTL prover (`d = 7, 8`, `limit = 200_000`, `fwd = false` at `d = 4, 6, 8`,
+/// plus `1..=2`-step BFS `pre` reducts), emitting `BCTL` / `K` certs verified directly by
+/// `lean/Theory/Ctl.lean` with zero new Lean code.
+pub fn find_ctl_extended_nodes(tree: &[Node]) -> Option<CtlCert> {
+    let term = nodes_to_term(tree)?;
+    let mut halted_cfg = Vec::new();
+    if let Some(cert) = try_ctl_tiers(&term, FAST_TIERS, &mut halted_cfg) {
+        return Some(cert);
+    }
+    if let Some(cert) = try_ctl_tiers(&term, DEEP_TIERS, &mut halted_cfg) {
+        return Some(cert);
+    }
+    if let Some(cert) = try_ctl_tiers(&term, EXT_ROOT_TIERS, &mut halted_cfg) {
+        return Some(cert);
+    }
+    for (pre_steps, cand) in bfs_pre_reducts(tree, 2, 24, 160) {
+        let Some(cand_term) = nodes_to_term(&cand) else {
+            continue;
+        };
+        let mut pre_halted = Vec::new();
+        if let Some(mut cert) = try_ctl_tiers(&cand_term, EXT_PRE_TIERS, &mut pre_halted) {
+            cert.pre = pre_steps;
+            return Some(cert);
+        }
+    }
+    None
+}
+
 /// Decode a Limb LID and attempt to prove divergence via the CPS Krivine-Full CTL engine.
-pub fn find_ctl(lid: u64, deep: bool) -> Option<CtlCert> {
-    let term = decode_term(lid)?;
+pub fn find_ctl(lid_rank: u64, deep: bool) -> Option<CtlCert> {
+    let term = decode_term(lid_rank)?;
     try_ctl_term(&term, deep)
+}
+
+/// Decode a Limb LID and run the extended `Stack1` deep CTL prover (`d <= 8`, `limit <= 200k`,
+/// `fwd = false`, and `1..=2`-step `pre` reducts).
+pub fn find_ctl_extended(lid_rank: u64) -> Option<CtlCert> {
+    let mut tree = Vec::new();
+    lid::decode(lid_rank, 0, &mut tree)?;
+    find_ctl_extended_nodes(&tree)
 }
