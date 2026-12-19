@@ -87,6 +87,22 @@ impl TreeProver {
             input,
             opts,
             0,
+            true,
+        )
+    }
+
+    /// Run [`Self::prove`] without Stage-7 CDCL SAT synthesis (for fast subterm peeling).
+    pub fn prove_no_sat(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof {
+        prove_tree_inner(
+            &mut self.engine,
+            &mut self.scratch,
+            &mut self.curated_arena,
+            Some(&self.curated_plan),
+            Some(&mut self.arena_calls),
+            input,
+            opts,
+            0,
+            false,
         )
     }
 }
@@ -260,6 +276,7 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         tree,
         opts,
         0,
+        true,
     )
 }
 
@@ -367,6 +384,7 @@ fn prove_tree_inner(
     tree: &[Node],
     opts: &TreeProveOpts,
     depth: u8,
+    run_sat: bool,
 ) -> TreeProof {
     // Entry: peel dead outer lambdas and lift the inner proof back cleanly.
     let dead = peel::dead_outer_lams(tree);
@@ -381,6 +399,7 @@ fn prove_tree_inner(
             &peeled,
             opts,
             depth,
+            run_sat,
         );
         return lift_dead_lams_proof(&peeled, dead, inner);
     }
@@ -482,7 +501,8 @@ fn prove_tree_inner(
         }
     }
 
-    // Stage 5: Affine rates, unitaries, counter/indexed marks, Towers2, Relay, LambdaI, CTL, patterns.
+    // Stage 5: Sub-ms provers (rates, unitaries, counter_marks, Towers2, Relay, LambdaI, CTL)
+    // BEFORE heavier indexed_marks GFP and pattern search.
     if let Some(cert) = rates::find_rate_nodes(tree, if opts.deep { 12 } else { 6 }) {
         return TreeProof::Divergent {
             cert: TreeCert::Rate(cert),
@@ -496,11 +516,6 @@ fn prove_tree_inner(
     if let Some(cert) = counter_marks::find_counter_mark_nodes(tree) {
         return TreeProof::Divergent {
             cert: TreeCert::CounterMark(cert),
-        };
-    }
-    if let Some(cert) = indexed_marks::find_indexed_mark_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::IndexedMark(cert),
         };
     }
     if let Some(cert) = towers2::find_towers2_nodes(tree) {
@@ -521,6 +536,11 @@ fn prove_tree_inner(
     if let Some(cert) = ctl::find_ctl_nodes(tree, false) {
         return TreeProof::Divergent {
             cert: TreeCert::Ctl(cert),
+        };
+    }
+    if let Some(cert) = indexed_marks::find_indexed_mark_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::IndexedMark(cert),
         };
     }
     if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
@@ -572,29 +592,6 @@ fn prove_tree_inner(
                 cert: TreeCert::IndScheme(cert),
             };
         }
-        if let Some(cert) = counter_marks_synth::synth_counter_mark_nodes(tree) {
-            return TreeProof::Divergent {
-                cert: TreeCert::CounterMark(cert),
-            };
-        }
-        if let Some(cert) = indexed_marks::sat::synth_tag_i_nodes(tree) {
-            return TreeProof::Divergent {
-                cert: TreeCert::IndexedMark(cert),
-            };
-        }
-        match synth_safe::synth_safe_nodes_deep(tree, 3) {
-            Some(SynthCert::Safe { paths, table, .. }) => {
-                return TreeProof::Divergent {
-                    cert: TreeCert::SynthTable { table, paths },
-                };
-            }
-            Some(SynthCert::Inter(ic)) => {
-                return TreeProof::Divergent {
-                    cert: TreeCert::Inter(ic),
-                };
-            }
-            None => {}
-        }
         if let Some(cert) = lambda_i::find_lambda_i_nodes(tree, true) {
             return TreeProof::Divergent {
                 cert: TreeCert::LambdaI(cert),
@@ -604,6 +601,31 @@ fn prove_tree_inner(
             return TreeProof::Divergent {
                 cert: TreeCert::Ctl(cert),
             };
+        }
+        if run_sat {
+            if let Some(cert) = counter_marks_synth::synth_counter_mark_nodes(tree) {
+                return TreeProof::Divergent {
+                    cert: TreeCert::CounterMark(cert),
+                };
+            }
+            if let Some(cert) = indexed_marks::sat::synth_tag_i_nodes(tree) {
+                return TreeProof::Divergent {
+                    cert: TreeCert::IndexedMark(cert),
+                };
+            }
+            match synth_safe::synth_safe_nodes_deep(tree, 3) {
+                Some(SynthCert::Safe { paths, table, .. }) => {
+                    return TreeProof::Divergent {
+                        cert: TreeCert::SynthTable { table, paths },
+                    };
+                }
+                Some(SynthCert::Inter(ic)) => {
+                    return TreeProof::Divergent {
+                        cert: TreeCert::Inter(ic),
+                    };
+                }
+                None => {}
+            }
         }
         if let DemandStatus::HeadLoop(w) | DemandStatus::NfLoop(w) =
             demand_pos::demand_status_nodes(tree, 50_000)
@@ -615,10 +637,19 @@ fn prove_tree_inner(
             }
         }
         if depth == 0 {
+            let sub_opts = TreeProveOpts {
+                dev_rounds: opts.dev_rounds.min(3),
+                grammar_work: opts.grammar_work.min(16_384),
+                deep: false,
+                ..*opts
+            };
             for (pre_paths, req_path, sub) in peel::find_required_closed_subterms(tree, 2)
                 .into_iter()
                 .take(16)
             {
+                if req_path == "r" {
+                    continue;
+                }
                 if let TreeProof::Divergent { cert } = prove_tree_inner(
                     engine,
                     scratch,
@@ -626,8 +657,9 @@ fn prove_tree_inner(
                     warm_plan,
                     arena_calls.as_deref_mut(),
                     &sub,
-                    opts,
+                    &sub_opts,
                     depth + 1,
+                    false,
                 ) {
                     if let Some(inner_blc) = blc::format_blc(&sub) {
                         if let Some(wrapped) =
@@ -639,7 +671,7 @@ fn prove_tree_inner(
                 }
             }
         }
-    } else {
+    } else if run_sat {
         if let Some(cert) = counter_marks_synth::synth_counter_mark_fast_nodes(tree) {
             return TreeProof::Divergent {
                 cert: TreeCert::CounterMark(cert),

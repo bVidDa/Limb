@@ -5,6 +5,7 @@
 use limb_ait::certs::write_blc_pool;
 use limb_codec::{blc, lid};
 use limb_prove::ctl::{self, CtlCert};
+use limb_prove::indexed_marks;
 use limb_prove::iterate_classes;
 use limb_prove::lambda_i::{self, LambdaICert};
 use limb_prove::peel;
@@ -47,7 +48,6 @@ fn write_blc_extra_file(dir: &Path, name: &str, lines: &[String]) -> Result<(), 
 
 enum PeelHit {
     Bw(String),
-    Typed(String),
     IterateClass,
 }
 
@@ -55,14 +55,13 @@ fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
     let mut tree = Vec::new();
     lid::decode(lid, 0, &mut tree)?;
     let orig_blc = blc::format_blc(&tree)?;
-    // Keep `deep: false` inside peeling so `TreeProver::prove` never re-enters
-    // `find_required_closed_subterms` (`depth == 0` quadratic 16x17 blowup) or
-    // runs deep SAT/CTL/demand per candidate subterm.
+    // Keep `deep: false`, `dev_rounds: 3` (reusing `warm_plan`), and skip sterile CDCL SAT
+    // inside subterm peeling so candidate subterms stay fast and never re-enter `depth == 0`.
     let opts = TreeProveOpts {
         max_steps: 4_096,
         max_nodes: 100_000,
-        dev_rounds: 4,
-        grammar_work: 320_000,
+        dev_rounds: 3,
+        grammar_work: 16_384,
         grammar_bits: 65_536,
         deep: false,
     };
@@ -70,13 +69,10 @@ fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
     let dead = peel::dead_outer_lams(&tree);
     if dead > 0 && dead <= 1024 {
         let peeled = peel::peel_dead_lams(&tree, dead);
-        if let Some(stlc) = typed::prove_simple_type_nodes(&tree, 4) {
-            return Some(PeelHit::Typed(stlc.format_blc(&orig_blc)));
-        }
         if iterate_classes::prove_iterate_class_nodes(&peeled).is_some() {
             return Some(PeelHit::IterateClass);
         }
-        if let TreeProof::Divergent { cert } = prover.prove(&peeled, &opts) {
+        if let TreeProof::Divergent { cert } = prover.prove_no_sat(&peeled, &opts) {
             let peeled_blc = blc::format_blc(&peeled)?;
             let req = format!("r{}", "0".repeat(dead));
             if let Some(wrapped) = TreeCert::try_req_wrap(Vec::new(), req, peeled_blc, cert) {
@@ -89,7 +85,18 @@ fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
         .into_iter()
         .take(16)
     {
-        if let TreeProof::Divergent { cert } = prover.prove(&sub, &opts) {
+        let cert = if req_path == "r" {
+            // Skip redundant full-reduct re-proves; only check 2-step Tag-R/I indexed_marks.
+            (pre_paths.len() == 2)
+                .then(|| indexed_marks::find_indexed_mark_nodes(&sub).map(TreeCert::IndexedMark))
+                .flatten()
+        } else {
+            match prover.prove_no_sat(&sub, &opts) {
+                TreeProof::Divergent { cert } => Some(cert),
+                _ => None,
+            }
+        };
+        if let Some(cert) = cert {
             let sub_blc = blc::format_blc(&sub)?;
             if let Some(wrapped) = TreeCert::try_req_wrap(pre_paths, req_path, sub_blc, cert) {
                 return Some(PeelHit::Bw(wrapped.format_blc(&orig_blc)));
@@ -172,25 +179,7 @@ pub(crate) fn run_v11_closure(
     }
     ctl_certs.sort_by_key(|(id, _)| *id);
 
-    // 4. Dead-outer-lambda / required-subterm `BW` wrapper (`limb_verify blc`).
-    let peel_hits: Vec<(u64, Option<PeelHit>)> = rem
-        .par_iter()
-        .map_init(TreeProver::new, |prover, &id| {
-            (id, try_peel_lid(id, prover))
-        })
-        .collect();
-    let (mut bw_lines, mut typed_lines, mut ic_lids, mut rem) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (id, hit) in peel_hits {
-        match hit {
-            Some(PeelHit::Bw(line)) => bw_lines.push(line),
-            Some(PeelHit::Typed(line)) => typed_lines.push(line),
-            Some(PeelHit::IterateClass) => ic_lids.push(id),
-            None => rem.push(id),
-        }
-    }
-
-    // 5. Pure-beta positive IterateClasses normalization.
+    // 4. Fast normalizers FIRST: pure-beta positive IterateClasses + STLC simple typing (`BT`).
     let ic_hits: Vec<(u64, bool)> = rem
         .par_iter()
         .map(|&id| {
@@ -200,7 +189,7 @@ pub(crate) fn run_v11_closure(
             (id, ok)
         })
         .collect();
-    let mut rem_after_ic = Vec::new();
+    let (mut ic_lids, mut rem_after_ic) = (Vec::new(), Vec::new());
     for (id, ok) in ic_hits {
         if ok {
             ic_lids.push(id);
@@ -209,7 +198,6 @@ pub(crate) fn run_v11_closure(
         }
     }
 
-    // 6. Strictly-last STLC simple typing (`BT H` / `BT G` -> `limb_verify blc`).
     let stlc_hits: Vec<(u64, Option<(String, SimpleTypeCert)>)> = rem_after_ic
         .par_iter()
         .map(|&id| {
@@ -222,10 +210,26 @@ pub(crate) fn run_v11_closure(
             (id, hit)
         })
         .collect();
-    let mut still_open = Vec::new();
+    let (mut typed_lines, mut rem_after_stlc) = (Vec::new(), Vec::new());
     for (id, hit) in stlc_hits {
         match hit {
             Some((bits, cert)) => typed_lines.push(cert.format_blc(&bits)),
+            None => rem_after_stlc.push(id),
+        }
+    }
+
+    // 5. Dead-outer-lambda / required-subterm `BW` wrapper (`limb_verify blc`).
+    let peel_hits: Vec<(u64, Option<PeelHit>)> = rem_after_stlc
+        .par_iter()
+        .map_init(TreeProver::new, |prover, &id| {
+            (id, try_peel_lid(id, prover))
+        })
+        .collect();
+    let (mut bw_lines, mut still_open) = (Vec::new(), Vec::new());
+    for (id, hit) in peel_hits {
+        match hit {
+            Some(PeelHit::Bw(line)) => bw_lines.push(line),
+            Some(PeelHit::IterateClass) => ic_lids.push(id),
             None => still_open.push(id),
         }
     }

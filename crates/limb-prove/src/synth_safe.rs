@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default)]
-struct FxHash(u64);
+pub(crate) struct FxHash(u64);
 impl Hasher for FxHash {
     #[inline]
     fn finish(&self) -> u64 {
@@ -27,7 +27,7 @@ impl Hasher for FxHash {
         }
     }
 }
-type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHash>>;
+pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHash>>;
 
 #[inline]
 fn enc_lit(x: i32) -> u32 {
@@ -165,14 +165,13 @@ impl Arena {
         if let Some(&id) = self.intern.get(&kind) {
             return Some(id);
         }
-        if self.nodes.len() >= MAX_TERM_NODES {
-            return None;
-        }
-        let id = self.nodes.len() as u16;
-        self.nodes.push(kind);
-        self.free.push(mask);
-        self.intern.insert(kind, id);
-        Some(id)
+        (self.nodes.len() < MAX_TERM_NODES).then(|| {
+            let id = self.nodes.len() as u16;
+            self.nodes.push(kind);
+            self.free.push(mask);
+            self.intern.insert(kind, id);
+            id
+        })
     }
 }
 
@@ -188,6 +187,8 @@ fn expand_rows(extra: &[(u32, Vec<u32>, u32)]) -> Vec<(u32, Vec<u32>, u32)> {
     rows.extend_from_slice(extra);
     rows
 }
+
+type InterTabs<'a> = (&'a [Vec<(u16, u8)>], &'a [Vec<(u8, u16)>]);
 
 fn check_inter(a: &Arena, root: u16, rows: &[(u32, Vec<u32>, u32)]) -> bool {
     let n = rows
@@ -207,8 +208,7 @@ fn check_inter(a: &Arena, root: u16, rows: &[(u32, Vec<u32>, u32)]) -> bool {
         tid: u16,
         env: &[u16],
         m: u8,
-        bf: &[Vec<(u16, u8)>],
-        br: &[Vec<(u8, u16)>],
+        tabs: InterTabs<'_>,
         memo: &mut HashMap<(u16, Vec<u16>, u8), bool>,
     ) -> bool {
         if let Nk::Var(i) = a.nodes[tid as usize] {
@@ -216,13 +216,7 @@ fn check_inter(a: &Arena, root: u16, rows: &[(u32, Vec<u32>, u32)]) -> bool {
         }
         let mask = a.free[tid as usize];
         let ke: Vec<u16> = (0..(64 - mask.leading_zeros()) as usize)
-            .map(|i| {
-                if ((mask >> i) & 1) != 0 {
-                    env.get(i).copied().unwrap_or(0)
-                } else {
-                    0
-                }
-            })
+            .map(|i| env.get(i).copied().unwrap_or(0) * u16::from(((mask >> i) & 1) != 0))
             .collect();
         if let Some(&v) = memo.get(&(tid, ke.clone(), m)) {
             return v;
@@ -231,19 +225,19 @@ fn check_inter(a: &Arena, root: u16, rows: &[(u32, Vec<u32>, u32)]) -> bool {
             Nk::Var(_) => unreachable!(),
             Nk::Lam(body) => {
                 m != 0
-                    && bf[m as usize].iter().all(|&(am, b)| {
+                    && tabs.0[m as usize].iter().all(|&(am, b)| {
                         let mut ne = Vec::with_capacity(ke.len() + 1);
                         ne.push(am);
                         ne.extend_from_slice(&ke);
-                        go(a, body, &ne, b, bf, br, memo)
+                        go(a, body, &ne, b, tabs, memo)
                     })
             }
-            Nk::App(f, x) => br[m as usize].iter().any(|&(fm, mut am)| {
-                if !go(a, f, &ke, fm, bf, br, memo) {
+            Nk::App(f, x) => tabs.1[m as usize].iter().any(|&(fm, mut am)| {
+                if !go(a, f, &ke, fm, tabs, memo) {
                     return false;
                 }
                 while am != 0 {
-                    if !go(a, x, &ke, am.trailing_zeros() as u8, bf, br, memo) {
+                    if !go(a, x, &ke, am.trailing_zeros() as u8, tabs, memo) {
                         return false;
                     }
                     am &= am - 1;
@@ -254,7 +248,7 @@ fn check_inter(a: &Arena, root: u16, rows: &[(u32, Vec<u32>, u32)]) -> bool {
         memo.insert((tid, ke, m), ok);
         ok
     }
-    go(a, root, &[], 1, &bf, &br, &mut HashMap::new())
+    go(a, root, &[], 1, (&bf, &br), &mut HashMap::new())
 }
 
 // ---------- CNF encoder matching tablas100 / marcas501_sat ----------
@@ -325,9 +319,8 @@ impl<'a> Cnf<'a> {
 
     #[inline]
     fn fresh(&mut self) -> i32 {
-        let v = self.nvars;
         self.nvars += 1;
-        v
+        self.nvars - 1
     }
 
     #[inline]
@@ -493,8 +486,7 @@ impl<'a> Cnf<'a> {
                 self.apply(l, r)
             }
             Nk::Lam(body) => {
-                let mut z = [0i32; MAX_MARKS];
-                let (mut ne_arr, mut ne_vec) = ([0u8; 17], Vec::new());
+                let (mut z, mut ne_arr, mut ne_vec) = ([0i32; MAX_MARKS], [0u8; 17], Vec::new());
                 let ne: &mut [u8] = if len < 16 {
                     ne_arr[0] = first;
                     ne_arr[1..=len].copy_from_slice(short);
@@ -510,17 +502,19 @@ impl<'a> Cnf<'a> {
                 } else {
                     self.derive(body, ne)[1]
                 };
-                if self.style == Style::Free && m1 != 0 {
-                    z[1] = self.fresh();
+                z[1] = if self.style == Style::Free && m1 != 0 {
+                    let v = self.fresh();
                     if m1 != 1 {
-                        self.push(&[-z[1], m1]);
+                        self.push(&[-v, m1]);
                     }
+                    v
                 } else {
-                    z[1] = m1;
-                }
-                for zi in z.iter_mut().take(self.marks).skip(2) {
-                    *zi = self.fresh();
-                }
+                    m1
+                };
+                z.iter_mut()
+                    .take(self.marks)
+                    .skip(2)
+                    .for_each(|zi| *zi = self.fresh());
                 for ai in 0..self.args.len() {
                     if self.overflow {
                         break;
@@ -533,8 +527,7 @@ impl<'a> Cnf<'a> {
                         }
                         for (f, &zf) in z.iter().enumerate().take(self.marks).skip(self.f0) {
                             if zf != 0 {
-                                let k = self.sh(f, ai, b);
-                                let c = [-zf, -k, y];
+                                let c = [-zf, -self.sh(f, ai, b), y];
                                 self.push(&c[..if y == 0 { 2 } else { 3 }]);
                             }
                         }
@@ -558,15 +551,19 @@ fn solve_cfg(
     spec: TierSpec,
     budget: usize,
     max_clauses: usize,
+    rem_confls: &mut usize,
 ) -> Option<Vec<(u32, Vec<u32>, u32)>> {
+    let cap = budget.min(*rem_confls);
+    if cap == 0 {
+        return None;
+    }
     let (marks, _, _, style, _, _, spine) = spec;
     let mut b = Cnf::new(arena, spec, max_clauses);
     let scnt = (b.nvars - 2) as usize;
-    let mut spine_sel = [0i32; MAX_MARKS];
-    let mut spine_has_tail = false;
+    let (mut cur, mut env) = (root, Vec::new());
+    let (mut spine_sel, mut spine_has_tail) = ([0i32; MAX_MARKS], false);
     let goals: Vec<i32> = if spine {
         // Decompose outer λ^k. ((λx. body) arg) tail... reserving mark 2 for `arg` (tablas100 espina).
-        let (mut cur, mut env) = (root, Vec::new());
         while let Nk::Lam(body) = arena.nodes[cur as usize] {
             env.push(SINGLE_ZERO);
             cur = body;
@@ -582,16 +579,13 @@ fn solve_cfg(
         let arg = tail.pop()?;
         let g1 = b.derive(arg, &env)[2];
         let mut benv = Vec::with_capacity(env.len() + 1);
-        let m2_tag = b.args.iter().position(|xs| xs.as_slice() == [2])? as u8;
-        benv.push(m2_tag);
+        benv.push(b.args.iter().position(|xs| xs.as_slice() == [2])? as u8);
         benv.extend_from_slice(&env);
         if tail.is_empty() {
-            let g2 = b.derive(body, &benv)[1];
-            vec![g1, g2]
+            vec![g1, b.derive(body, &benv)[1]]
         } else {
             spine_has_tail = true;
-            let bvec = b.derive(body, &benv);
-            for (r, &br) in bvec.iter().enumerate().take(marks) {
+            for (r, &br) in b.derive(body, &benv).iter().enumerate().take(marks) {
                 if br != 0 {
                     let s = b.fresh();
                     spine_sel[r] = s;
@@ -611,19 +605,23 @@ fn solve_cfg(
         vec![b.derive(root, &[])[1]]
     };
     if b.overflow || goals.contains(&0) {
+        *rem_confls = rem_confls.saturating_sub((b.cnf_off.len() / 2_000).max(1));
         return None;
     }
-    for g in goals {
-        if g != 1 {
-            b.push(&[g]);
-        }
+    for g in goals.into_iter().filter(|&g| g != 1) {
+        b.push(&[g]);
     }
-    let mut sat = Sat::new((b.nvars - 2) as usize, scnt);
-    for w in b.cnf_off.windows(2) {
-        sat.add_slice(&b.cnf_lits[w[0] as usize..w[1] as usize]);
-    }
-    let model = sat.solve(budget)?;
-    let mut extra = Vec::new();
+    let (mut sat, mut extra) = (Sat::new((b.nvars - 2) as usize, scnt), Vec::new());
+    b.cnf_off
+        .windows(2)
+        .for_each(|w| sat.add_slice(&b.cnf_lits[w[0] as usize..w[1] as usize]));
+    let model = if *rem_confls == usize::MAX {
+        sat.solve(cap)?
+    } else {
+        let (m, used) = sat.solve_counted(cap);
+        *rem_confls = rem_confls.saturating_sub(used + (b.cnf_off.len() / 2_000).max(1));
+        m?
+    };
     for f in b.f0..marks {
         for ai in 0..b.args.len() {
             for ob in b.b0..marks {
@@ -638,16 +636,14 @@ fn solve_cfg(
     } else if style == Style::Bottom {
         extra.extend((1..marks).map(|ob| (1, vec![], ob as u32)));
     }
-    if spine {
-        if spine_has_tail {
-            for (r, &s) in spine_sel.iter().enumerate().take(marks) {
-                if s >= 2 && model[(s - 2) as usize] {
-                    extra.push((marks as u32, vec![2], r as u32));
-                }
+    if spine && spine_has_tail {
+        for (r, &s) in spine_sel.iter().enumerate().take(marks) {
+            if s >= 2 && model[(s - 2) as usize] {
+                extra.push((marks as u32, vec![2], r as u32));
             }
-        } else {
-            extra.push((marks as u32, vec![2], 1));
         }
+    } else if spine {
+        extra.push((marks as u32, vec![2], 1));
     }
     extra.sort();
     extra.dedup();
@@ -693,13 +689,11 @@ fn collect_pre(root: &SchemeTerm, max_pre: usize, max_states: usize) -> Vec<PreS
     let Some((arena, root_id)) = Arena::from_scheme(root) else {
         return Vec::new();
     };
-    let mut out = vec![PreState(arena, root_id, Vec::new())];
-    let max_depth = max_pre.min(3);
+    let (mut out, max_depth) = (vec![PreState(arena, root_id, Vec::new())], max_pre.min(3));
     if max_depth == 0 || max_states <= 1 {
         return out;
     }
-    let mut visited = HashSet::with_capacity(max_states);
-    visited.insert(root.clone());
+    let mut visited = HashSet::from([root.clone()]);
     let mut queue = VecDeque::from([(root.clone(), Vec::<String>::new())]);
     let (mut pbuf, mut rpaths) = (String::with_capacity(32), Vec::with_capacity(MAX_REDEXES));
     while let Some((cur, pre)) = queue.pop_front() {
@@ -707,8 +701,7 @@ fn collect_pre(root: &SchemeTerm, max_pre: usize, max_states: usize) -> Vec<PreS
             continue;
         }
         rpaths.clear();
-        pbuf.clear();
-        pbuf.push('r');
+        pbuf.replace_range(.., "r");
         collect_redexes(&cur, &mut pbuf, &mut rpaths, MAX_REDEXES);
         for p in &rpaths {
             if out.len() >= max_states {
@@ -717,10 +710,11 @@ fn collect_pre(root: &SchemeTerm, max_pre: usize, max_states: usize) -> Vec<PreS
             let Some(next) = contract(&cur, p).filter(|n| n.fits_budget(MAX_TERM_NODES)) else {
                 continue;
             };
-            if !visited.insert(next.clone()) {
-                continue;
-            }
-            let Some((a, rid)) = Arena::from_scheme(&next) else {
+            let Some((a, rid)) = visited
+                .insert(next.clone())
+                .then(|| Arena::from_scheme(&next))
+                .flatten()
+            else {
                 continue;
             };
             let mut npre = pre.clone();
@@ -838,12 +832,10 @@ fn run_tier(
     states: &[PreState],
     order: &[usize],
     specs: &[TierSpec],
-    budget: usize,
-    max_clauses: usize,
-    cap_large_marks: Option<usize>,
+    (budget, max_clauses, cap_large, mut rem): (usize, usize, Option<usize>, usize),
 ) -> Option<SynthCert> {
     for &spec in specs {
-        let lim = match cap_large_marks {
+        let lim = match cap_large {
             Some(cap) if spec.0 > 6 || !spec.2.is_empty() => order.len().min(cap),
             _ => order.len(),
         };
@@ -853,8 +845,11 @@ fn run_tier(
             max_clauses.min(240_000)
         };
         for &idx in &order[..lim] {
+            if rem == 0 {
+                return None;
+            }
             let st = &states[idx];
-            if let Some(ex) = solve_cfg(&st.0, st.1, spec, budget, mc) {
+            if let Some(ex) = solve_cfg(&st.0, st.1, spec, budget, mc, &mut rem) {
                 return finish_cert(lid, &st.2, ex);
             }
         }
@@ -868,20 +863,23 @@ fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option
         return None;
     }
     let bfs: Vec<usize> = (0..states.len()).collect();
-    if let Some(cert) = run_tier(lid, &states, &bfs, TIER1, 600, 90_000, Some(8)) {
-        return Some(cert);
+    let t1 = (600, 90_000, Some(8), if deep { 8_000 } else { 4_000 });
+    for half in [&TIER1[..14], &TIER1[14..]] {
+        if let Some(c) = run_tier(lid, &states, &bfs, half, t1) {
+            return Some(c);
+        }
     }
     if !deep {
         return None;
     }
     let mut by_size = bfs;
     by_size.sort_by_key(|&i| (states[i].0.nodes.len(), states[i].2.len(), i));
-    let t2 = &by_size[..by_size.len().min(4)];
-    if let Some(cert) = run_tier(lid, &states, t2, TIER2, 3_000, 1_000_000, None) {
-        return Some(cert);
-    }
-    let t3 = &by_size[..by_size.len().min(2)];
-    run_tier(lid, &states, t3, TIER3, 6_000, 220_000, None)
+    let (t2, t3) = (
+        &by_size[..by_size.len().min(4)],
+        &by_size[..by_size.len().min(2)],
+    );
+    run_tier(lid, &states, t2, TIER2, (3_000, 120_000, None, 8_000))
+        .or_else(|| run_tier(lid, &states, t3, TIER3, (6_000, 120_000, None, 5_000)))
 }
 
 /// Fast Tier-1 synthesis (`<= 6` BFS states) on `&[Node]` (`lid: 0`).
@@ -913,16 +911,18 @@ mod tests {
             Some(SynthCert::Inter(_))
         ));
         for n in [0u64, 1, 2, 13, 17, 21_185, 951_705] {
-            assert!(synth_safe(n, 2).is_none(), "fast proved normal {n}");
-            assert!(synth_safe_deep(n, 2).is_none(), "deep proved normal {n}");
+            assert!(
+                synth_safe(n, 2).is_none() && synth_safe_deep(n, 2).is_none(),
+                "proved {n}"
+            );
         }
     }
 
     #[test]
     fn spine_handles_non_empty_tail_soundly() {
         let (arena, root) = Arena::from_scheme(&decode_term(883).unwrap()).unwrap();
-        let spec = (5, 4, P0, Style::Aux, true, true, true);
-        let extra = solve_cfg(&arena, root, spec, 600, 90_000).expect("spine solves Ω I");
+        let (spec, mut rem) = ((5, 4, P0, Style::Aux, true, true, true), usize::MAX);
+        let extra = solve_cfg(&arena, root, spec, 600, 90_000, &mut rem).expect("Ω I");
         assert!(check_inter(&arena, root, &expand_rows(&extra)));
     }
 }
