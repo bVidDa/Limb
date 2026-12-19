@@ -77,6 +77,7 @@ pub use unitaries::{
 pub mod counter_marks;
 pub mod counter_marks_synth;
 pub mod ctl;
+pub mod hole_return;
 pub mod ind_schemes;
 pub mod indexed_marks;
 pub mod isolated_pump;
