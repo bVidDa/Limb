@@ -41,17 +41,26 @@ fn system_f_proves_fc2_421127865_and_fomega_combinators() {
         let dt = t0.elapsed();
         if let Some(cert) = res {
             let line = cert.format_blc(bits);
-            eprintln!("[PASS] {name} (k={}, pool={}, deriv={}, {dt:?}):\n  {line}", cert.rounds, cert.pool.len(), cert.deriv.len());
+            eprintln!(
+                "[PASS] {name} (k={}, pool={}, deriv={}, {dt:?}):\n  {line}",
+                cert.rounds,
+                cert.pool.len(),
+                cert.deriv.len()
+            );
             bsf_lines.push((name, line));
         } else {
             eprintln!("[FAIL] {name} ({dt:?})");
             missing.push(name);
         }
     }
-    assert!(missing.is_empty(), "missing System F/F_omega proofs: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "missing System F/F_omega proofs: {missing:?}"
+    );
 
     // Also test prove_system_f_nodes directly.
-    let nodes = lambda::parse_lam("(\\a. a (\\f x. f (f x)) a) (\\a. a (\\f x. f (f x)) a)").unwrap();
+    let nodes =
+        lambda::parse_lam("(\\a. a (\\f x. f (f x)) a) (\\a. a (\\f x. f (f x)) a)").unwrap();
     assert!(prove_system_f_nodes(&nodes).is_some());
 
     // Live Lean 4.37.0 `lean --stdin` Rust -> Lean roundtrip verification!
@@ -61,8 +70,14 @@ fn system_f_proves_fc2_421127865_and_fomega_combinators() {
     if lean_path.join("Theory").join("SystemF.olean").exists() {
         let mut script = String::from("import Theory.SystemF\nopen Limb.Theory.SystemF\n");
         for (_, line) in &bsf_lines {
-            let toks: Vec<String> = line.split_whitespace().map(|s| format!("\"{s}\"")).collect();
-            script.push_str(&format!("#guard verifyBlcSystemFLine [{}] = true\n", toks.join(", ")));
+            let toks: Vec<String> = line
+                .split_whitespace()
+                .map(|s| format!("\"{s}\""))
+                .collect();
+            script.push_str(&format!(
+                "#guard verifyBlcSystemFLine [{}] = true\n",
+                toks.join(", ")
+            ));
         }
         let mut child = Command::new("lean")
             .args(["-R", "lean", "--stdin"])
@@ -73,7 +88,12 @@ fn system_f_proves_fc2_421127865_and_fomega_combinators() {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn lean --stdin");
-        child.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(
             out.status.success(),
@@ -126,7 +146,10 @@ fn system_f_rejects_30_divergent_canaries() {
         let t0 = Instant::now();
         let res = prove_system_f_blc(bits);
         let dt = t0.elapsed();
-        assert!(res.is_none(), "FALSE POSITIVE on divergent canary {name}: {res:?}");
+        assert!(
+            res.is_none(),
+            "FALSE POSITIVE on divergent canary {name}: {res:?}"
+        );
         assert!(dt.as_millis() < 100, "canary {name} slow: {dt:?}");
     }
     // Also ensure 523469097 and 558284841 terminate cleanly within budget (< 50 ms).

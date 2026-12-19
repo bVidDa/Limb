@@ -12,7 +12,7 @@ members = [
 exclude = ["crates/limb-py", "crates/limb-blind"]
 
 [workspace.package]
-version = "1.2.0-rc2"
+version = "1.2.0-rc3"
 edition = "2021"
 authors = ["David Beteta"]
 license = "MIT OR Apache-2.0"

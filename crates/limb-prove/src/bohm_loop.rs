@@ -378,10 +378,7 @@ fn find_iter_f(t: &SchemeTerm) -> Option<BohmLoopCert> {
 }
 
 fn find_iter_f2(t: &SchemeTerm) -> Option<BohmLoopCert> {
-    let target_rhs = lam(app(
-        Var(1),
-        app(Var(1), lam(app(Var(3), lam(Var(2))))),
-    ));
+    let target_rhs = lam(app(Var(1), app(Var(1), lam(app(Var(3), lam(Var(2)))))));
     let mut u = t.clone();
     for cut in 0..=MAX_HEAD_STEPS {
         let (f, args) = split_apps(&u);

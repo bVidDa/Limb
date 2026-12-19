@@ -4,6 +4,7 @@
 //! Pure Rust, zero floats, `wasm32-unknown-unknown` compatible.
 
 use crate::bohm_loop::BohmLoopCert;
+use crate::counter_loop::CounterLoopCert;
 use crate::counter_marks::CounterMarkCert;
 use crate::ctl::CtlCert;
 use crate::demand_norm::DemandNormCert;
@@ -16,11 +17,13 @@ use crate::indexed_marks::IndexedMarkCert;
 use crate::isolated_pump::IsoPumpCert;
 use crate::lambda_i::LambdaICert;
 use crate::patterns::{PatternCert, PatternKind};
+use crate::pretrap::PreTrapCert;
 use crate::rates::RateCert;
 use crate::relay::RelayCert;
 use crate::routes::{RouteCert, RouteKind};
 use crate::schemes::{SchemeCert, SchemeMode};
 use crate::synth_safe::InterCert;
+use crate::system_f::SystemFCert;
 use crate::tables::{self, format_lean_table, Table};
 use crate::tau_marks::TauMarksCert;
 use crate::towers2::Towers2Cert;
@@ -79,6 +82,9 @@ pub enum TreeCert {
     ExpStack(ExpStackProof),
     EndoClass(EndoCert),
     DemandNorm(DemandNormCert),
+    PreTrap(PreTrapCert),
+    CounterLoop(CounterLoopCert),
+    SystemF(SystemFCert),
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -230,6 +236,9 @@ impl TreeCert {
             Self::ExpStack(_) => "exp_stack",
             Self::EndoClass(_) => "endo_class",
             Self::DemandNorm(_) => "demand_norm",
+            Self::PreTrap(_) => "pretrap",
+            Self::CounterLoop(_) => "counter_loop",
+            Self::SystemF(_) => "system_f",
         }
     }
 
@@ -387,6 +396,9 @@ impl TreeCert {
             Self::ExpStack(es) => es.to_wire(),
             Self::EndoClass(ec) => ec.wire.clone(),
             Self::DemandNorm(dn) => dn.format_blc(blc_bits),
+            Self::PreTrap(pt) => pt.format_blc(blc_bits),
+            Self::CounterLoop(cl) => cl.format_blc(blc_bits),
+            Self::SystemF(sf) => sf.format_blc(blc_bits),
         }
     }
 }

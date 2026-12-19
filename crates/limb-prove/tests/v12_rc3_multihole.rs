@@ -93,13 +93,19 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn tree_prover_closes_b46_28_and_new_lids() {
     let mut prover = TreeProver::new();
-    let deep = TreeProveOpts { deep: true, ..TreeProveOpts::default() };
+    let deep = TreeProveOpts {
+        deep: true,
+        ..TreeProveOpts::default()
+    };
 
     let nodes_28 = blc::parse_blc(B46_28).expect("parse B46_28");
     match prover.prove(&nodes_28, &deep) {
         TreeProof::Divergent { cert } => {
             let wire = cert.format_blc(B46_28);
-            assert!(wire.starts_with(&format!("BW {B46_28} ")), "unexpected B46_28 cert: {wire}");
+            assert!(
+                wire.starts_with(&format!("BW {B46_28} ")),
+                "unexpected B46_28 cert: {wire}"
+            );
             println!("PROVED B46_28 via TreeProver: {wire}");
         }
         other => panic!("B46_28 missed by TreeProver: {other:?}"),
@@ -107,11 +113,18 @@ fn tree_prover_closes_b46_28_and_new_lids() {
 
     for &(label, expected_mode, bits) in &POSITIVE_RC3[..3] {
         let nodes = blc::parse_blc(bits).expect("parse");
-        let opts = if expected_mode == "IF2" { TreeProveOpts::default() } else { deep };
+        let opts = if expected_mode == "IF2" {
+            TreeProveOpts::default()
+        } else {
+            deep
+        };
         match prover.prove(&nodes, &opts) {
             TreeProof::Divergent { cert } => {
                 let wire = cert.format_blc(bits);
-                assert!(wire.starts_with(&format!("BBL {expected_mode} {bits} ")), "{label}: {wire}");
+                assert!(
+                    wire.starts_with(&format!("BBL {expected_mode} {bits} ")),
+                    "{label}: {wire}"
+                );
                 println!("PROVED {label} via TreeProver: {wire}");
             }
             other => panic!("{label} missed by TreeProver: {other:?}"),
@@ -124,7 +137,11 @@ fn proves_all_rc3_targets_and_lids_fast() {
     let t0 = Instant::now();
     for &(label, expected_mode, bits) in POSITIVE_RC3 {
         let cert = find_bohm_loop_blc(bits).unwrap_or_else(|| panic!("{label} missed"));
-        assert_eq!(cert.mode(), expected_mode, "{label} mode mismatch: {cert:?}");
+        assert_eq!(
+            cert.mode(),
+            expected_mode,
+            "{label} mode mismatch: {cert:?}"
+        );
         println!("PROVED {label}: {}", cert.format_blc(bits));
     }
     let ms = t0.elapsed().as_millis();
@@ -150,10 +167,16 @@ fn rejects_all_57_normalizing_negative_controls() {
     let t0 = Instant::now();
     for &(name, bits) in NEG_57 {
         let res = find_bohm_loop_blc(bits);
-        assert!(res.is_none(), "FALSE POSITIVE on normalizing control {name}: {res:?}");
+        assert!(
+            res.is_none(),
+            "FALSE POSITIVE on normalizing control {name}: {res:?}"
+        );
     }
     let ms = t0.elapsed().as_millis();
-    println!("57/57 negative controls rejected in {ms} ms ({} ms/term avg)", ms / 57);
+    println!(
+        "57/57 negative controls rejected in {ms} ms ({} ms/term avg)",
+        ms / 57
+    );
 }
 
 #[test]
@@ -182,7 +205,12 @@ fn lean_stdin_roundtrip_all_rc3_bbl_lines() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn lean --stdin");
-    child.stdin.take().expect("stdin").write_all(script.as_bytes()).expect("write");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(script.as_bytes())
+        .expect("write");
     let out = child.wait_with_output().expect("wait lean");
     assert!(
         out.status.success(),
@@ -190,5 +218,9 @@ fn lean_stdin_roundtrip_all_rc3_bbl_lines() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    println!("Lean --stdin roundtrip verified {}/{} Rust-emitted BBL MPL/IF2 lines!", POSITIVE_RC3.len(), POSITIVE_RC3.len());
+    println!(
+        "Lean --stdin roundtrip verified {}/{} Rust-emitted BBL MPL/IF2 lines!",
+        POSITIVE_RC3.len(),
+        POSITIVE_RC3.len()
+    );
 }

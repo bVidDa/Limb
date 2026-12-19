@@ -1,19 +1,17 @@
-# Limb-TILC (`v1.2.0`)
+# Limb-TILC (`v1.2.0-rc3`)
 
 `Limb-TILC` (repository: [`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb), Python package: `limb-tilc`) is a pure-$\beta$ untyped $\lambda$-calculus engine without $\eta$-conversion. It defines the exact bijection `nuevo-lambda` ($\mathbb{N} \leftrightarrow \Lambda_{\text{closed}}$) alongside Tromp's Binary Lambda Calculus (BLC), compiles normal-order reductions into exact affine progressions $a + b q \to_\beta c + e q$, and certifies termination, divergence, and Algorithmic Information Theory (AIT) bounds in Lean 4.37.0 with zero floating-point arithmetic in core crates.
 
-## Verified Results (`v1.2.0`)
-
-*(Frontier counts below reflect the `v1.2.0-rc2` verified baseline; `rc3` measured totals are updated by `integrator-rc3` in [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and [`CHANGELOG.md`](CHANGELOG.md).)*
+## Verified Results (`v1.2.0-rc3`)
 
 | Benchmark / Theorem | Result | Reproducible Command | Formal Verification |
 |---|---|---|---|
-| **BLC exhaustive census (`4..=44` bits)** | `4..=43`: `1,819,529,156` closed (**`0` open**); `BLC 44`: `1,574,016,668` terms → **`1` open** (`99.99999994 %`, sole holdout [`LID 273275001`](docs/HOLDOUT_44.md)); exact `BBλ(43) = (M+56)·2^(M-1)-24 > 2^^^^4` | `limb ait census 4 43 --certs target\blc43.certs` | `6,689,927` `BLC 43` certs verified live in `24.9 s` (`limb_verify blc --jobs 8`) + [`docs/BLC43.md`](docs/BLC43.md) + [`docs/HOLDOUT_44.md`](docs/HOLDOUT_44.md) |
-| **BLC 45 & BLC 46 frontiers** | `BLC 45`: **`27` open** (`rc2` baseline; `rc3` TBD); `BLC 46`: **`62` open** (`rc2` baseline; `rc3` TBD) | `limb close <open.txt> --out-dir target\close` | [`lean/BlcVerify.lean`](lean/BlcVerify.lean) + [`lean/BlcVerifyExt.lean`](lean/BlcVerifyExt.lean) |
-| **First Billion `[0, 1B)` LID frontier** | `[0, 200M)`: **`0` open**; `[0, 500M)`: **`24` open** (`rc2` baseline; `rc3` TBD); `[0, 1B)`: **`83` open** (`rc2` baseline, `99.9999917 %`; `rc3` TBD) | `limb close <open.txt> --out-dir target\close` | [`lean/Verify.lean`](lean/Verify.lean) + `limb_verify.exe` ([`lean/Audit.lean`](lean/Audit.lean)) |
+| **BLC exhaustive census (`4..=44` bits)** | `4..=43`: `1,819,529,156` closed (**`0` open**); `BLC 44`: `1,573,331,752` terms → **`1` open** (`99.99999994 %`, sole holdout [`LID 273275001`](docs/HOLDOUT_44.md)); exact `BBλ(43) = (M+56)·2^(M-1)-24 > 2^^^^4` | `limb ait census 4 43 --certs target\blc43.certs` | `6,689,927` `BLC 43` certs verified live in `24.9 s` (`limb_verify blc --jobs 8`) + `13/13` `BLC 44` frontier certs (`7.28 s`) + [`docs/BLC43.md`](docs/BLC43.md) + [`docs/HOLDOUT_44.md`](docs/HOLDOUT_44.md) |
+| **BLC 45 & BLC 46 frontiers** | `BLC 45`: **`61 → 20` open** (`41/61` closed in `43.05 s`, **`41/41` Lean** in `0.67 s`); `BLC 46`: **`162 → 48` open** (`114/162` closed in `191.45 s`, **`114/114` Lean** in `29.83 s`) | `limb prove --blc-file <open.csv> --deep --certs target\certs.txt` | [`lean/BlcVerify.lean`](lean/BlcVerify.lean) + [`lean/BlcVerifyExt.lean`](lean/BlcVerifyExt.lean) (`31` BLC tags, `100 %` live Lean) |
+| **First Billion `[0, 1B)` LID frontier** | `[0, 200M)`: **`0` open**; `[0, 500M)`: **`24` open**; `[0, 1B)`: **`77` open** (`99.9999923 %`, `120/197` closed in `43.81 s`, **`120/120` Lean** in `8.14 s`; `--fast`: `80/197` in `8.88 s`, **`80/80` Lean**) | `limb close <open.txt> --out-dir target\close` | [`lean/Verify.lean`](lean/Verify.lean) + `limb_verify.exe` ([`lean/Audit.lean`](lean/Audit.lean)) |
 | **Chaitin's $\Omega_\lambda$ (`max_bits = 43`, `Q0.128`)** | Exact zero-float interval **`[0.12574552601, 0.12597933423]`** (width `2.33808e-4`, **`0` open**); proves $\Omega_\lambda > 515/4096$ (`12`-bit) and $> 65923/524288$ (`19`-bit) | `limb ait omega --max-bits 43` | 4-module [`lean/OmegaVerify.lean`](lean/OmegaVerify.lean) (exact `K_closed` to 1 ULP) |
 | **Strong normal-order evaluation** | `14.51 ms` min / `14.95 ms` median on `1,197` `strong-reduction-tests` cases (`9.3×` faster than `blam`, `5.0×` faster than `tromp/AIT`) | `limb bench --corpus <path>` | Differential parity against [`python/limb/oracle.py`](python/limb/oracle.py) |
-| **Lean 4.37.0 kernel audit** | **`60+` modules** (`rc2`: `64` files; `rc3` adds `PreTrap`, `CounterLoop`, `SystemF`), `0` warnings, `0` `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only | `scripts\audit_all_lean.ps1` | [`lean/Audit.lean`](lean/Audit.lean) |
+| **Lean 4.37.0 kernel audit** | **`68 / 68` modules** (`16` root + `52` `Theory/*`), **`345 / 345` theorems**, `31` BLC tags, `0` warnings, `0` `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only | `scripts\audit_all_lean.ps1` | [`lean/Audit.lean`](lean/Audit.lean) |
 
 ## Ecosystem
 

@@ -25,11 +25,19 @@ pub struct PreTrapCert {
 impl PreTrapCert {
     /// Format into `BPT <bits> <k> <paths|-> <m> <edges|-> <flat_table_digits>`.
     pub fn format_blc(&self, bits: &str) -> String {
-        let paths = if self.paths.is_empty() { "-".to_owned() } else { self.paths.join(",") };
+        let paths = if self.paths.is_empty() {
+            "-".to_owned()
+        } else {
+            self.paths.join(",")
+        };
         let edges = if self.edges.is_empty() {
             "-".to_owned()
         } else {
-            self.edges.iter().map(|&(a, b)| format!("{a}:{b}")).collect::<Vec<_>>().join(",")
+            self.edges
+                .iter()
+                .map(|&(a, b)| format!("{a}:{b}"))
+                .collect::<Vec<_>>()
+                .join(",")
         };
         let digits: String = self.table.iter().map(|&d| (b'0' + d) as char).collect();
         format!("BPT {bits} {} {paths} {} {edges} {digits}", self.k, self.m)
@@ -52,17 +60,30 @@ struct Arena {
 
 impl Arena {
     fn from_nodes(tree: &[Node]) -> Option<(Self, u16)> {
-        if tree.is_empty() { return None; }
-        let mut a = Self { nodes: Vec::new(), free: Vec::new(), lam_i: Vec::new(), intern: FxMap::default() };
+        if tree.is_empty() {
+            return None;
+        }
+        let mut a = Self {
+            nodes: Vec::new(),
+            free: Vec::new(),
+            lam_i: Vec::new(),
+            intern: FxMap::default(),
+        };
         let root = a.build(tree, 0, 0)?;
         Some((a, root))
     }
 
     fn intern_node(&mut self, kind: Nk, mask: u64, li: bool) -> Option<u16> {
-        if let Some(&id) = self.intern.get(&kind) { return Some(id); }
-        if self.nodes.len() >= MAX_ARENA_NODES { return None; }
+        if let Some(&id) = self.intern.get(&kind) {
+            return Some(id);
+        }
+        if self.nodes.len() >= MAX_ARENA_NODES {
+            return None;
+        }
         let id = self.nodes.len() as u16;
-        self.nodes.push(kind); self.free.push(mask); self.lam_i.push(li);
+        self.nodes.push(kind);
+        self.free.push(mask);
+        self.lam_i.push(li);
         self.intern.insert(kind, id);
         Some(id)
     }
@@ -71,11 +92,19 @@ impl Arena {
         let n = *tree.get(idx)?;
         let d_in = depth.checked_add(n.k)?;
         let mut cur = if n.v == APP {
-            let (f, a) = (self.build(tree, idx + 1, d_in)?, self.build(tree, n.right, d_in)?);
-            self.intern_node(Nk::App(f, a), self.free[f as usize] | self.free[a as usize],
-                self.lam_i[f as usize] && self.lam_i[a as usize])?
+            let (f, a) = (
+                self.build(tree, idx + 1, d_in)?,
+                self.build(tree, n.right, d_in)?,
+            );
+            self.intern_node(
+                Nk::App(f, a),
+                self.free[f as usize] | self.free[a as usize],
+                self.lam_i[f as usize] && self.lam_i[a as usize],
+            )?
         } else {
-            let v = u8::try_from(d_in.checked_sub(n.v)?.checked_sub(1)?).ok().filter(|&x| x < 64)?;
+            let v = u8::try_from(d_in.checked_sub(n.v)?.checked_sub(1)?)
+                .ok()
+                .filter(|&x| x < 64)?;
             self.intern_node(Nk::Var(v), 1u64 << v, true)?
         };
         for _ in 0..n.k {
@@ -94,7 +123,9 @@ fn env_get(env: &[u8], i: usize) -> u8 {
 
 #[inline]
 fn pack_env(mask: u64, env: &[u8]) -> Option<u128> {
-    if mask.count_ones() > MAX_FREE_VARS { return None; }
+    if mask.count_ones() > MAX_FREE_VARS {
+        return None;
+    }
     let (mut key, mut rem, mut shift) = (0u128, mask, 0u32);
     while rem != 0 {
         let i = rem.trailing_zeros() as usize;
@@ -122,7 +153,9 @@ struct EvalCtx<'a> {
 impl EvalCtx<'_> {
     fn eval(&mut self, tid: u16, env: &mut Vec<u8>) -> Option<u8> {
         let key = (tid, pack_env(self.arena.free[tid as usize], env)?);
-        if let Some(&v) = self.memo.get(&key) { return Some(v); }
+        if let Some(&v) = self.memo.get(&key) {
+            return Some(v);
+        }
         let out = match self.arena.nodes[tid as usize] {
             Nk::Var(i) => self.down[env_get(env, i as usize) as usize],
             Nk::App(f, u) => {
@@ -155,7 +188,9 @@ impl EvalCtx<'_> {
                     } else {
                         (0..d_lim).all(|d| (bmasks[d] & (1u8 << self.t[f][d])) != 0)
                     };
-                    if ok { acc |= self.down[f]; }
+                    if ok {
+                        acc |= self.down[f];
+                    }
                 }
                 acc
             }
@@ -165,7 +200,14 @@ impl EvalCtx<'_> {
     }
 }
 
-fn verify_model_u8(arena: &Arena, root: u16, m: usize, edges: &[(u8, u8)], table: &[u8], erasing: bool) -> bool {
+fn verify_model_u8(
+    arena: &Arena,
+    root: u16,
+    m: usize,
+    edges: &[(u8, u8)],
+    table: &[u8],
+    erasing: bool,
+) -> bool {
     let n = m + 1;
     if m == 0 || m > MAX_M || table.len() != n * n || (!erasing && !arena.lam_i[root as usize]) {
         return false;
@@ -177,47 +219,79 @@ fn verify_model_u8(arena: &Arena, root: u16, m: usize, edges: &[(u8, u8)], table
         }
     }
     for &(a, b) in edges {
-        if (a as usize) <= m && (b as usize) <= m { leq[a as usize][b as usize] = true; }
+        if (a as usize) <= m && (b as usize) <= m {
+            leq[a as usize][b as usize] = true;
+        }
     }
     let valid_leq = (0..n).all(|a| {
-        leq[a][a] && leq[0][a] && leq[a][m] && (a == m || !leq[m][a])
+        leq[a][a]
+            && leq[0][a]
+            && leq[a][m]
+            && (a == m || !leq[m][a])
             && (0..n).all(|b| !leq[a][b] || (0..n).all(|c| !leq[b][c] || leq[a][c]))
     });
-    if !valid_leq { return false; }
+    if !valid_leq {
+        return false;
+    }
 
     let mut t = [[0usize; MAX_M + 1]; MAX_M + 1];
     for (a, row) in t.iter_mut().enumerate().take(n) {
         for (b, cell) in row.iter_mut().enumerate().take(n) {
             let v = table[a * n + b] as usize;
-            if v > m { return false; }
+            if v > m {
+                return false;
+            }
             *cell = v;
         }
     }
     if (0..n).any(|b| t[m][b] != m || (b < m && t[0][b] != 0) || (!erasing && t[b][m] != m)) {
         return false;
     }
-    let mono = (0..n).all(|a1| (0..n).all(|a2| !leq[a1][a2]
-        || (0..n).all(|b1| (0..n).all(|b2| !leq[b1][b2] || leq[t[a1][b1]][t[a2][b2]]))));
-    if !mono { return false; }
+    let mono = (0..n).all(|a1| {
+        (0..n).all(|a2| {
+            !leq[a1][a2]
+                || (0..n).all(|b1| (0..n).all(|b2| !leq[b1][b2] || leq[t[a1][b1]][t[a2][b2]]))
+        })
+    });
+    if !mono {
+        return false;
+    }
 
     let mut down = [0u8; MAX_M + 1];
     for (v, slot) in down.iter_mut().enumerate().take(n) {
         for (u, row) in leq.iter().enumerate().take(n) {
-            if row[v] { *slot |= 1u8 << u; }
+            if row[v] {
+                *slot |= 1u8 << u;
+            }
         }
     }
     let mut app_mask = [[0u8; MAX_M + 1]; MAX_M + 1];
     for a in 0..n {
-        for b in 0..n { app_mask[a][b] = down[t[a][b]]; }
+        for b in 0..n {
+            app_mask[a][b] = down[t[a][b]];
+        }
     }
-    let mut ctx = EvalCtx { arena, m, erasing, t, down, app_mask, memo: FxMap::default() };
-    ctx.eval(root, &mut Vec::new()).is_some_and(|mk| (mk & (1u8 << m)) != 0)
+    let mut ctx = EvalCtx {
+        arena,
+        m,
+        erasing,
+        t,
+        down,
+        app_mask,
+        memo: FxMap::default(),
+    };
+    ctx.eval(root, &mut Vec::new())
+        .is_some_and(|mk| (mk & (1u8 << m)) != 0)
 }
 
 /// Independently verify a [`PreTrapCert`] (`k == 0`, empty `paths`) on a `Node` tape.
 pub fn verify_pretrap_nodes(tree: &[Node], cert: &PreTrapCert) -> bool {
-    if cert.k != 0 || !cert.paths.is_empty() { return false; }
-    let Some((arena, root)) = Arena::from_nodes(tree) else { return false; };
+    if cert.k != 0 || !cert.paths.is_empty() {
+        return false;
+    }
+    let Some((arena, root)) = Arena::from_nodes(tree) else {
+        return false;
+    };
     let m = cert.m as usize;
     verify_model_u8(&arena, root, m, &cert.edges, &cert.table, false)
         || verify_model_u8(&arena, root, m, &cert.edges, &cert.table, true)
@@ -228,16 +302,28 @@ pub fn verify_pretrap_nodes(tree: &[Node], cert: &PreTrapCert) -> bool {
 // ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Lit { False, True, Var(u32) }
+enum Lit {
+    False,
+    True,
+    Var(u32),
+}
 
 impl Lit {
     #[inline]
     fn not(self) -> Self {
-        match self { Self::False => Self::True, Self::True => Self::False, Self::Var(l) => Self::Var(l ^ 1) }
+        match self {
+            Self::False => Self::True,
+            Self::True => Self::False,
+            Self::Var(l) => Self::Var(l ^ 1),
+        }
     }
     #[inline]
     fn eval(self, model: &[bool]) -> bool {
-        match self { Self::False => false, Self::True => true, Self::Var(l) => model[(l >> 1) as usize] ^ ((l & 1) != 0) }
+        match self {
+            Self::False => false,
+            Self::True => true,
+            Self::Var(l) => model[(l >> 1) as usize] ^ ((l & 1) != 0),
+        }
     }
 }
 
@@ -250,7 +336,9 @@ fn const_oh(c: usize) -> Oh {
 }
 
 #[inline]
-fn const_idx(oh: &Oh, n: usize) -> Option<usize> { (0..n).find(|&i| oh[i] == Lit::True) }
+fn const_idx(oh: &Oh, n: usize) -> Option<usize> {
+    (0..n).find(|&i| oh[i] == Lit::True)
+}
 
 struct Encoder {
     m: usize,
@@ -266,16 +354,25 @@ struct Encoder {
 impl Encoder {
     fn new(m: usize, general: bool) -> Self {
         let mut e = Self {
-            m, general, n_vars: 0, cl_lits: Vec::with_capacity(8192), cl_off: vec![0],
-            unsat: false, leq: [[Lit::False; MAX_M + 1]; MAX_M + 1],
+            m,
+            general,
+            n_vars: 0,
+            cl_lits: Vec::with_capacity(8192),
+            cl_off: vec![0],
+            unsat: false,
+            leq: [[Lit::False; MAX_M + 1]; MAX_M + 1],
             tab: [[const_oh(0); MAX_M + 1]; MAX_M + 1],
         };
         let n = m + 1;
         for a in 0..n {
             for b in 0..n {
-                e.leq[a][b] = if a == 0 || b == m || a == b { Lit::True }
-                    else if !general || a == m || b == 0 { Lit::False }
-                    else { e.fresh_lit() };
+                e.leq[a][b] = if a == 0 || b == m || a == b {
+                    Lit::True
+                } else if !general || a == m || b == 0 {
+                    Lit::False
+                } else {
+                    e.fresh_lit()
+                };
             }
         }
         if general {
@@ -292,15 +389,22 @@ impl Encoder {
         }
         for a in 0..n {
             for b in 0..n {
-                e.tab[a][b] = if a == m || b == m { const_oh(m) }
-                    else if a == 0 { const_oh(0) } else { e.fresh_oh() };
+                e.tab[a][b] = if a == m || b == m {
+                    const_oh(m)
+                } else if a == 0 {
+                    const_oh(0)
+                } else {
+                    e.fresh_oh()
+                };
             }
         }
         if !general {
             for a in 1..m {
                 for b in 1..m {
                     let (t0, tb) = (e.tab[a][0], e.tab[a][b]);
-                    for c in 1..m { e.add_clause(&[t0[c].not(), tb[c], tb[m]]); }
+                    for c in 1..m {
+                        e.add_clause(&[t0[c].not(), tb[c], tb[m]]);
+                    }
                     e.add_clause(&[t0[m].not(), tb[m]]);
                 }
             }
@@ -308,7 +412,10 @@ impl Encoder {
             for a1 in 1..m {
                 for a2 in (1..m).filter(|&x| x != a1) {
                     let cond = e.leq[a1][a2];
-                    for b in 0..m { let (x, y) = (e.tab[a1][b], e.tab[a2][b]); e.add_imp_leq(cond, &x, &y); }
+                    for b in 0..m {
+                        let (x, y) = (e.tab[a1][b], e.tab[a2][b]);
+                        e.add_imp_leq(cond, &x, &y);
+                    }
                 }
             }
             for a in 1..m {
@@ -331,16 +438,24 @@ impl Encoder {
     }
 
     fn add_clause(&mut self, lits: &[Lit]) {
-        if self.unsat { return; }
+        if self.unsat {
+            return;
+        }
         let start = self.cl_lits.len();
         for &l in lits {
             match l {
-                Lit::True => { self.cl_lits.truncate(start); return; }
+                Lit::True => {
+                    self.cl_lits.truncate(start);
+                    return;
+                }
                 Lit::False => {}
                 Lit::Var(raw) => self.cl_lits.push(raw),
             }
         }
-        if self.cl_lits.len() == start { self.unsat = true; return; }
+        if self.cl_lits.len() == start {
+            self.unsat = true;
+            return;
+        }
         self.cl_off.push(self.cl_lits.len());
     }
 
@@ -348,21 +463,29 @@ impl Encoder {
         let n = self.m + 1;
         self.add_clause(&oh[..n]);
         for i in 0..n {
-            for j in (i + 1)..n { self.add_clause(&[oh[i].not(), oh[j].not()]); }
+            for j in (i + 1)..n {
+                self.add_clause(&[oh[i].not(), oh[j].not()]);
+            }
         }
     }
 
     fn fresh_oh(&mut self) -> Oh {
         let mut oh = [Lit::False; MAX_M + 1];
-        for slot in oh.iter_mut().take(self.m + 1) { *slot = self.fresh_lit(); }
+        for slot in oh.iter_mut().take(self.m + 1) {
+            *slot = self.fresh_lit();
+        }
         self.enforce_oh(&oh);
         oh
     }
 
     fn add_imp_leq(&mut self, cond: Lit, x: &Oh, y: &Oh) {
-        if cond == Lit::False { return; }
+        if cond == Lit::False {
+            return;
+        }
         for a in 1..=self.m {
-            if x[a] == Lit::False { continue; }
+            if x[a] == Lit::False {
+                continue;
+            }
             for b in 0..self.m {
                 let le = self.leq[a][b];
                 if y[b] != Lit::False && le != Lit::True {
@@ -375,10 +498,16 @@ impl Encoder {
     fn enc_app(&mut self, x: &Oh, y: &Oh) -> Oh {
         let (m, n) = (self.m, self.m + 1);
         let (xc, yc) = (const_idx(x, n), const_idx(y, n));
-        if let (Some(a), Some(b)) = (xc, yc) { return self.tab[a][b]; }
-        if xc == Some(m) || yc == Some(m) { return const_oh(m); }
+        if let (Some(a), Some(b)) = (xc, yc) {
+            return self.tab[a][b];
+        }
+        if xc == Some(m) || yc == Some(m) {
+            return const_oh(m);
+        }
         if xc == Some(0) {
-            if y[m] == Lit::False { return const_oh(0); }
+            if y[m] == Lit::False {
+                return const_oh(0);
+            }
             let mut out = [Lit::False; MAX_M + 1];
             (out[0], out[m]) = (y[m].not(), y[m]);
             return out;
@@ -390,7 +519,9 @@ impl Encoder {
                 if var[i] != Lit::False {
                     let row = if left { self.tab[k][i] } else { self.tab[i][k] };
                     for c in 0..n {
-                        if row[c] != Lit::False { self.add_clause(&[var[i].not(), row[c].not(), z[c]]); }
+                        if row[c] != Lit::False {
+                            self.add_clause(&[var[i].not(), row[c].not(), z[c]]);
+                        }
                     }
                 }
             }
@@ -400,9 +531,13 @@ impl Encoder {
         self.add_clause(&[y[m].not(), z[m]]);
         self.add_clause(&[x[0].not(), y[m], z[0]]);
         for a in 1..m {
-            if x[a] == Lit::False { continue; }
+            if x[a] == Lit::False {
+                continue;
+            }
             for b in 0..m {
-                if y[b] == Lit::False { continue; }
+                if y[b] == Lit::False {
+                    continue;
+                }
                 let tab = self.tab[a][b];
                 for c in 0..n {
                     if tab[c] != Lit::False {
@@ -417,9 +552,13 @@ impl Encoder {
     /// Zero-intermediate-var `(Lam-Beta)` + `(Lam-Exact-Top)` encoding.
     fn enc_lam(&mut self, bvals: &[Oh]) -> Oh {
         let m = self.m;
-        if bvals[0][m] == Lit::True { return const_oh(m); }
+        if bvals[0][m] == Lit::True {
+            return const_oh(m);
+        }
         let mut lv = [Lit::False; MAX_M + 1];
-        for slot in lv.iter_mut().take(m) { *slot = self.fresh_lit(); }
+        for slot in lv.iter_mut().take(m) {
+            *slot = self.fresh_lit();
+        }
         lv[m] = bvals[0][m];
         self.enforce_oh(&lv);
         for f in 1..m {
@@ -443,14 +582,28 @@ impl Encoder {
         lv
     }
 
-    fn ev(&mut self, arena: &Arena, tid: u16, env: &mut Vec<u8>, memo: &mut FxMap<(u16, u128), Oh>, cap: usize) -> Option<Oh> {
+    fn ev(
+        &mut self,
+        arena: &Arena,
+        tid: u16,
+        env: &mut Vec<u8>,
+        memo: &mut FxMap<(u16, u128), Oh>,
+        cap: usize,
+    ) -> Option<Oh> {
         let key = (tid, pack_env(arena.free[tid as usize], env)?);
-        if let Some(&v) = memo.get(&key) { return Some(v); }
-        if memo.len() >= cap { return None; }
+        if let Some(&v) = memo.get(&key) {
+            return Some(v);
+        }
+        if memo.len() >= cap {
+            return None;
+        }
         let val = match arena.nodes[tid as usize] {
             Nk::Var(i) => const_oh(env_get(env, i as usize) as usize),
             Nk::App(f, a) => {
-                let (vf, va) = (self.ev(arena, f, env, memo, cap)?, self.ev(arena, a, env, memo, cap)?);
+                let (vf, va) = (
+                    self.ev(arena, f, env, memo, cap)?,
+                    self.ev(arena, a, env, memo, cap)?,
+                );
                 self.enc_app(&vf, &va)
             }
             Nk::Lam(body) => {
@@ -469,31 +622,52 @@ impl Encoder {
     }
 
     fn solve(&self, budget: usize) -> Option<PreTrapCert> {
-        if self.unsat { return None; }
+        if self.unsat {
+            return None;
+        }
         let mut sat = Sat::new(self.n_vars, self.n_vars);
-        for w in self.cl_off.windows(2) { sat.add_slice(&self.cl_lits[w[0]..w[1]]); }
+        for w in self.cl_off.windows(2) {
+            sat.add_slice(&self.cl_lits[w[0]..w[1]]);
+        }
         let model = sat.solve(budget)?;
         let n = self.m + 1;
         let mut edges = Vec::new();
         if self.general {
             for (a, row) in self.leq.iter().enumerate().take(self.m).skip(1) {
                 for (b, lit) in row.iter().enumerate().take(self.m).skip(1) {
-                    if a != b && lit.eval(&model) { edges.push((a as u8, b as u8)); }
+                    if a != b && lit.eval(&model) {
+                        edges.push((a as u8, b as u8));
+                    }
                 }
             }
         }
         let mut table = Vec::with_capacity(n * n);
         for a in 0..n {
             for b in 0..n {
-                let v = (0..n).find(|&c| self.tab[a][b][c].eval(&model)).unwrap_or(self.m);
+                let v = (0..n)
+                    .find(|&c| self.tab[a][b][c].eval(&model))
+                    .unwrap_or(self.m);
                 table.push(v as u8);
             }
         }
-        Some(PreTrapCert { k: 0, paths: Vec::new(), m: self.m as u8, edges, table })
+        Some(PreTrapCert {
+            k: 0,
+            paths: Vec::new(),
+            m: self.m as u8,
+            edges,
+            table,
+        })
     }
 }
 
-fn try_stage(arena: &Arena, root: u16, m: usize, general: bool, budget: usize, cap: usize) -> Option<PreTrapCert> {
+fn try_stage(
+    arena: &Arena,
+    root: u16,
+    m: usize,
+    general: bool,
+    budget: usize,
+    cap: usize,
+) -> Option<PreTrapCert> {
     let mut enc = Encoder::new(m, general);
     let root_oh = enc.ev(arena, root, &mut Vec::new(), &mut FxMap::default(), cap)?;
     enc.add_clause(&[root_oh[m]]);
@@ -507,10 +681,15 @@ fn try_stage(arena: &Arena, root: u16, m: usize, general: bool, budget: usize, c
 /// - Deep (`deep == true`): adds `flat m=5` (30,000 confls, `max_states = 1_500`) -> `general m=5` (30,000 confls, `max_states = 800`).
 pub fn find_pretrap_nodes(tree: &[Node], deep: bool) -> Option<PreTrapCert> {
     let (arena, root) = Arena::from_nodes(tree)?;
-    if !arena.lam_i[root as usize] { return None; }
-    let fast: &[(usize, bool, usize, usize)] = &[(3, false, 2_000, 1_000), (4, false, 15_000, 1_000)];
-    let deep_st: &[(usize, bool, usize, usize)] = &[(5, false, 30_000, 1_500), (5, true, 30_000, 800)];
-    fast.iter().chain(if deep { deep_st } else { &[] })
+    if !arena.lam_i[root as usize] {
+        return None;
+    }
+    let fast: &[(usize, bool, usize, usize)] =
+        &[(3, false, 2_000, 1_000), (4, false, 15_000, 1_000)];
+    let deep_st: &[(usize, bool, usize, usize)] =
+        &[(5, false, 30_000, 1_500), (5, true, 30_000, 800)];
+    fast.iter()
+        .chain(if deep { deep_st } else { &[] })
         .find_map(|&(m, gen, budget, cap)| try_stage(&arena, root, m, gen, budget, cap))
 }
 

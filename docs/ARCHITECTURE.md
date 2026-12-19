@@ -1,4 +1,4 @@
-# Architecture Overview (`v1.2.0`)
+# Architecture Overview (`v1.2.0-rc3`)
 
 `Limb-TILC` is organized as an **acyclic** 6-crate pure-core Rust workspace plus `limb-cli` (`limb rpc` NDJSON server and `limb extract-ir`), two excluded standalone bridges (`crates/limb-py` PyO3 extension and `crates/limb-blind` pure-$\beta$ `Blind` accelerator), an independent Python reference oracle (`python/limb/oracle.py`), pure-Python algebraic DSL (`python/limb/expr.py`), stdlib `mmap` class reader (`python/limb/classes.py`), optional SAT table synthesizer (`tools/synth_tables.py`), and a self-contained Lean 4.37.0 formal verification kernel and theory suite (`lean/`).
 
@@ -16,8 +16,8 @@
               ▼
           limb-prove   (Divergence: CSR FastTable 461+2000, TriSigns Queue, Routes, Patterns, Rates, Unitaries, CDCL synth_safe,
                         Schemes, Memory, IndSchemes, CounterMarks, IndexedMarks, Towers2, Peel, LambdaI, Ctl [ext], Relay,
-                        IsolatedPump, TauMarks, HoleReturn, WordMachines, BohmLoop [BBL], ExponentStack, PreTrap, CounterLoop;
-                        Normalization: SimpleTypes [BT], IterateClasses [BE], EndoClasses v3 [BEndo], DemandNorm [BDem], SystemF [BSF])
+                        IsolatedPump, TauMarks, HoleReturn, WordMachines, BohmLoop [BBL: IF/IF2/RB1A/RB1B/PL/MPL], PreTrap [BPT], CounterLoop [BCL: S1/S2];
+                        Normalization: SimpleTypes [BT], IterateClasses [BE], ExponentStack [BExp], EndoClasses v3 [BEndo], DemandNorm [BDem], SystemF [BSF])
           (+ lean/)    (Independent Lean 4.37.0 kernel: limb_verify.exe + BlcVerify/BlcVerifyExt/BlcParallel + OmegaVerify + Theory/*)
              / \
             ▼   ▼
@@ -37,14 +37,14 @@
 
 ## 2. Lean 4.37.0 Theory Families & TCB Boundary
 
-All Lean verification modules compile with zero Mathlib dependencies, zero warnings (`-DwarningAsError=true`), zero `sorry`/`axiom`/`partial`/`unsafe`/`native_decide`, and depend strictly on Lean's standard kernel axioms `[propext, Classical.choice, Quot.sound]`.
+All **68 / 68** Lean verification modules (`16` root + `52` `Theory/*`, `345 / 345` audited theorems, `31` BLC certificate tags) compile with zero Mathlib dependencies, zero warnings (`-DwarningAsError=true`), zero `sorry`/`axiom`/`partial`/`unsafe`/`native_decide`, and depend strictly on Lean's standard kernel axioms `[propext, Classical.choice, Quot.sound]`.
 
 | Family | Lean Modules (`lean/` & `lean/Theory/`) | Wire Tags / Role |
 |---|---|---|
-| **Core Kernel & Bridge** | `Trap`, `Confluence`, `Verify`, `Links`, `Routes`, `BlcVerify`, `BlcVerifyExt`, `BlcParallel`, `Audit`, `Main` | `B`, `BN`, `BH`, `BR`, parallel `limb_verify blc --jobs N`, axiom & soundness audit |
-| **Normalization Theory** | `SimpleTypes` (`BT`), `DecoratedChurch` (`BE`), `EndoClassesCore` + `EndoClasses` (`BEndo`), `DemandNormCore` + `DemandNorm` (`BDem`), `SystemF` (`BSF`) | STLC, Decorated Church, `EndoClasses` v3 (`ClsTop`/`ClsInter`/`S^(m)`), closure-interned demand normalization, Girard–Tait System F / $F_\omega$ (`CR` over `Prop` & higher kinds) |
-| **Divergence Theory** | `Schemes`, `Patterns`, `Rates`, `Unitaries`, `Intersections`, `IndSchemes`, `CounterMarks`, `IndexedMarks`, `Towers2`, `LambdaI`, `NonErasing`, `Ctl`, `Relay`, `IsolatedPump`, `TauMarks`, `HoleReturn`, `WordMachines*` (7 mods), `BohmLoop`, `BohmLoopWeak`, `ExponentStack`, `PreTrap`, `CounterLoop`, `Memory`, `SelfIter` | `BS`, `BP`, `BA`, `BU`, `BI`, `BInd`, `BC`, `BIx`, `BT2`, `BW`, `BLI`, `BCTL`, `BRy`, `BIP`, `BTM`, `BHR`, `BWM`, `BBL`, `BExp`, `BPT`, `BCL` |
-| **AIT & Chaitin's $\Omega_\lambda$** | `OmegaTree`, `OmegaNormVerify`, `OmegaDivVerify`, `OmegaVerify` | Exact `Q0.128` certified interval for $\Omega_\lambda$ (`max_bits = 43`, 1 ULP `K_closed`) |
+| **Core Kernel & Bridge** | `Trap`, `Confluence`, `Verify`, `Omega`, `Links`, `Recurrence`, `Height`, `Routes`, `BlcVerify`, `BlcVerifyExt`, `BlcParallel`, `Audit` | `B`, `BN`, `BH`, `BR`, parallel `limb_verify blc --jobs N`, axiom & soundness audit |
+| **Normalization Theory** | `SimpleTypes` (`BT`), `DecoratedChurch` (`BE`), `ExponentStack` (`BExp`), `EndoClassesCore` + `EndoClasses` (`BEndo`), `DemandNormCore` + `DemandNorm` (`BDem`), `SystemF` (`BSF`) | STLC, Decorated Church, ExponentStack, `EndoClasses` v3 (`ClsTop`/`ClsInter`/`S^(m)`), closure-interned demand normalization, Girard–Tait System F / $F_\omega$ (`CR` over `Prop` & higher kinds) |
+| **Divergence Theory** | `Schemes`, `Patterns`, `Rates`, `Unitaries`, `Intersections`, `IndSchemes`, `CounterMarks`, `IndexedMarks`, `Towers2`, `LambdaI`, `NonErasing`, `Ctl`, `Relay`, `IsolatedPump`, `TauMarks`, `HoleReturn`, `WordMachines*` (8 mods), `BohmLoopWeak` + `BohmLoopMulti` + `BohmLoop`, `PreTrap`, `CounterLoopCore` + `CounterLoop`, `Memory`, `SelfIter` | `BS`, `BP`, `BA`, `BU`, `BNR`, `BI`, `BInd`, `BC`, `BIx`, `BT2`, `BW`, `BLI`, `BCTL`, `BRy`, `BIP`, `BTM`, `BHR`, `BWM`, `BBL`, `BPT`, `BCL` |
+| **AIT & Chaitin's $\Omega_\lambda$** | `OmegaCore`, `OmegaNormVerify`, `OmegaDivVerify`, `OmegaVerify` | Exact `Q0.128` certified interval for $\Omega_\lambda$ (`max_bits = 43`, 1 ULP `K_closed`) |
 
 ### Trusted Computing Base (TCB) Boundary
 - **Inside TCB:** Lean 4.37.0 kernel, the operational definition of pure-$\beta$ reduction (`Beta`, `Steps`, `HasNormalForm`, `parseBlc`), and the soundness theorems in `lean/` + `lean/Theory/`.
@@ -60,7 +60,7 @@ All Lean verification modules compile with zero Mathlib dependencies, zero warni
 | `crates/limb-codec` | Bijective `nuevo-lambda` codec, `dag_to_nodes`, BLC, `.lam`, pure-$\beta$ prelude, β-edges | `decode`, `encode_bounded`, `blc`, `lambda`, `prelude` |
 | `crates/limb-arith` | Exact affine progression rules + compressed paths & multi-step compiler | `catalog_with_paths`, `shortcut_with_path`, `Compiler` |
 | `crates/limb-eval` | 4 strong β-evaluators (`Machine`, `Need`, `Dag`, `Grammar`), symbolic rules, `ScanSeed` | `Engine`, `Prepared`, `dag`, `grammar`, `self_iter` |
-| `crates/limb-prove` | All divergence & normalization certifiers (incl. `bohm_loop`, `demand_norm`, `endo_classes`, `system_f`, `pre_trap`, `counter_loop`) & `TreeProver` | `Queue`, `TreeProver`, `prove_tree`, `prove_system_f_blc`, `extract_counter_ir_nodes` |
+| `crates/limb-prove` | All divergence & normalization certifiers (incl. `bohm_loop`, `bohm_loop_multi`, `demand_norm`, `endo_classes`, `system_f`, `pretrap`, `counter_loop`) & `TreeProver` | `Queue`, `TreeProver`, `prove_tree`, `prove_system_f_blc`, `extract_counter_ir_nodes` |
 | `crates/limb-ait` | Exhaustive BLC census (`4..=46`), `BBλ(40..43)`, `Q0.128` $\Omega(43)$, Solomonoff/Levin | `enum_blc`, `census_range`, `bb_range`, `certify_omega` |
 | `crates/limb-index` | Inverse β-index, DP extraction, synthesis, `NL-classes-1`, `OMIT` forest, certified pure-β `golf` | `InverseIndex`, `synthesis`, `golf`, `classes` |
 | `crates/limb-cli` | Unified `limb` binary (`eval`, `codec`, `golf`, `census`, `prove`, 3-tier `close`, `extract-ir`, `ait`, `classes`, `index`, `rpc`, `bench`) | `main.rs`, `cmd_close.rs`, `cmd_prove.rs`, `cmd_rpc.rs` |

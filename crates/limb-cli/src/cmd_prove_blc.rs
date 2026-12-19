@@ -9,10 +9,14 @@
 use limb_ait::certs::{write_blc_pool, BlcCert};
 use limb_codec::{blc, Node};
 use limb_prove::bohm_loop;
+use limb_prove::counter_loop;
 use limb_prove::ctl;
 use limb_prove::demand_norm;
 use limb_prove::endo_classes;
 use limb_prove::exponent_stack;
+use limb_prove::peel;
+use limb_prove::pretrap;
+use limb_prove::system_f;
 use limb_prove::tables::{self, Table};
 use limb_prove::trap::ProofKind;
 use limb_prove::tree::{TableCatalog, TreeCert, TreeProof, TreeProveOpts, TreeProver};
@@ -108,7 +112,33 @@ fn certify_normal(
     if let Some(st) = typed::prove_simple_type_nodes(tree, dev_rounds.max(4)) {
         return Some(st.format_blc(bits));
     }
-    demand_norm::prove_demand_norm_nodes(tree, true).map(|dn| dn.format_blc(bits))
+    if let Some(dn) = demand_norm::prove_demand_norm_nodes(tree, true) {
+        return Some(dn.format_blc(bits));
+    }
+    system_f::prove_system_f_nodes(tree).map(|sf| sf.format_blc(bits))
+}
+
+fn try_bw_rc3_div(tree: &[Node], deep: bool) -> Option<TreeCert> {
+    let max_pre = if deep { 2 } else { 1 };
+    for (pre_paths, req_path, sub) in peel::find_required_closed_subterms(tree, max_pre)
+        .into_iter()
+        .take(8)
+    {
+        if pre_paths.is_empty() && req_path == "r" {
+            continue;
+        }
+        let inner = counter_loop::find_counter_loop_nodes(&sub)
+            .map(TreeCert::CounterLoop)
+            .or_else(|| pretrap::find_pretrap_nodes(&sub, false).map(TreeCert::PreTrap))
+            .or_else(|| bohm_loop::find_bohm_loop_nodes(&sub).map(TreeCert::BohmLoop));
+        if let Some(cert) = inner {
+            let sub_blc = blc::format_blc(&sub)?;
+            if let Some(wrapped) = TreeCert::try_req_wrap(pre_paths, req_path, sub_blc, cert) {
+                return Some(wrapped);
+            }
+        }
+    }
+    None
 }
 
 enum BlcOutcome {
@@ -155,6 +185,15 @@ fn prove_one_blc(
             if let Some(c) = bohm_loop::find_bohm_loop_nodes(tree) {
                 return BlcOutcome::Divergent(Box::new(TreeCert::BohmLoop(c)));
             }
+            if let Some(c) = counter_loop::find_counter_loop_nodes(tree) {
+                return BlcOutcome::Divergent(Box::new(TreeCert::CounterLoop(c)));
+            }
+            if let Some(c) = pretrap::find_pretrap_nodes(tree, opts.deep) {
+                return BlcOutcome::Divergent(Box::new(TreeCert::PreTrap(c)));
+            }
+            if let Some(wrapped) = try_bw_rc3_div(tree, opts.deep) {
+                return BlcOutcome::Divergent(Box::new(wrapped));
+            }
             if opts.deep {
                 if let Some(c) = ctl::find_ctl_extended_nodes(tree) {
                     return BlcOutcome::Divergent(Box::new(TreeCert::Ctl(c)));
@@ -165,6 +204,9 @@ fn prove_one_blc(
             }
             if let Some(dn) = demand_norm::prove_demand_norm_nodes(tree, opts.deep) {
                 return BlcOutcome::Normal(need_certs.then(|| dn.format_blc(bits)));
+            }
+            if let Some(sf) = system_f::prove_system_f_nodes(tree) {
+                return BlcOutcome::Normal(need_certs.then(|| sf.format_blc(bits)));
             }
             BlcOutcome::Open
         }

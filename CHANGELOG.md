@@ -2,6 +2,32 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.2.0-rc3] - 2026-12-19
+
+### Added
+- **Four New Pure-β Lean 4.37.0 Provers & Extensions (`31` BLC Certificate Tags, `68 / 68` Lean Modules / `345 / 345` Theorems):**
+  - **Finite-Preorder Semantic Traps (`BPT` / `PreTrap`):** `lean/Theory/PreTrap.lean` + `crates/limb-prove/src/pretrap.rs` (finite preordered applicative models $D = \{0,\dots,m\}$ with `m ≤ 9`, SAT-synthesized via zero-intermediate-var `(Lam-Beta)` on `cdcl::Sat` and gated by independent `u8`-bitmask verification; closes `H_nf H_nf`, `T_AA`, `[0, 1B)` LID `523137321` + 1 extra 1B LID, `BLC 45` `o45#8/15/16`, and `BLC 46` `o46#11/28/32/57`).
+  - **Multi-Hole `PairLoop(K)` (`BBL MPL`) & Sound Erasing `GenIterF2` (`BBL IF2`):** `lean/Theory/BohmLoopMulti.lean`, updated `lean/Theory/BohmLoop.lean`, `crates/limb-prove/src/bohm_loop_multi.rs`, and `crates/limb-prove/src/bohm_loop.rs` (100% 1-way pure-β `Plus` + `Subterm` multi-hole pair loop closing `LID 545200425` / `B46_55`, `W_67`, `A L(L(m) m) B`, plus sound erasing `K(b (K c))` `GenIterF2` closing `[0, 1B)` LIDs `977225505` & `977225553` in `< 1 ms`).
+  - **General Parametric Unary Counter Loops (`BCL`: `S1` + `S2`):** `lean/Theory/CounterLoopCore.lean`, `lean/Theory/CounterLoop.lean`, and `crates/limb-prove/src/counter_loop/{mod,s2}.rs` (1-stack `S1` & multi-phase 2-stack symmetric-peel `S2` over `W^(k*n+d) base`; closes `[0, 1B)` LIDs `699505641` & `905624505`, `4` `BLC 45` targets, and `9` `BLC 46` targets incl. `B46_21` via `BW ... BCL S2` at `~7.9 ms/term`).
+  - **Girard–Tait System F / $F_\omega$ Normalization (`BSF`):** `lean/Theory/SystemF.lean` + `crates/limb-prove/src/system_f/{mod,synth}.rs` (Reducibility Candidates `CR` over `Prop` with higher kinds `Kind ::= * | k1 -> k2`, certifying pure-β strong normalization of polymorphic & CPS/$T^7$ terms incl. `Fc2_Fc2_36b`, `Fc2_40b`, and `LID 421127865`).
+  - **Unified `BlcVerifyExt.lean` / `BlcVerify.lean` & CLI Wiring:** Wired `BPT`, `BCL` (including `BW`/`BLI L` wrappers), `BBL MPL`/`IF2`, and `BSF` into `BlcVerifyExt.lean`, `BlcVerify.lean` (`31` BLC tags), `TreeCert`, `cmd_close_v12.rs`, `cmd_close.rs`, and `cmd_prove_blc.rs`.
+- **Documentation (`docs/HOLDOUT_44.md`, refreshed `README.md`, `docs/ARCHITECTURE.md`, `docs/DEAD_ENDS.md`):** Added complete technical dossier on sole `BLC 44` open term `LID 273275001` (`4.832 × 10^28` megas / `L60`) and refreshed architecture & dead-end references.
+
+### Fixed
+- Fixed `TreeProver` `BW` guard in `crates/limb-prove/src/tree.rs` (`if pre_paths.is_empty() && req_path == "r"`), immediately closing `B46_28` via `BW + BIx`.
+- Added `OmegaCore` to `scripts/verify_lean.ps1` native linker list for `Theory/PreTrap` (`55`-module native `target/lean/limb_verify.exe`).
+- Bumped workspace, `limb-py`, `limb-blind` (`1.2.0-rc2 → 1.2.0-rc3`), and `pyproject.toml` (`1.2.0rc3`).
+
+### Verified
+- **`BLC 44` (`frontier44.csv`):** `13 / 14` rows closed in `18.81 s` → **`1` open (`273275001`)**, **`13 / 13` (`100 %`) verified live in Lean 4.37.0** (`7.28 s`, `EXIT=0`).
+- **`BLC 45` (`open45.csv`, `61` open):** closed **`41 / 61` (`67.2 %`)** in `43.05 s` → **`20` open** (`27 → 20`), **`41 / 41` (`100 %`) verified live in Lean** (`0.67 s`, `EXIT=0`: `BEndo:12, B:5, BC:5, BHR:4, BIx:4, BCL:4, BPT:3, BCTL:2, BLI:1, BBL:1`).
+- **`BLC 46` (`open46.csv`, `162` open):** closed **`114 / 162` (`70.4 %`)** in `191.45 s` → **`48` open** (`62 → 48`), **`114 / 114` (`100 %`) verified live in Lean** (`29.83 s`, `EXIT=0`: `BEndo:46, BIx:16, B:10, BC:9, BCL:8, BCTL:5, BP:4, BInd:3, BI:3, BW:3, BPT:2, BHR:2, BBL:1, BLI:1, BDem:1`).
+- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):**
+  - Default (`43.81 s`): closed **`120 / 197` (`60.91 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 24`**, **`[0, 1B): 77` (`83 → 77`, `99.9999923 %`)**, **`120 / 120` (`100 %`) verified live in Lean** (`8.14 s`, `EXIT=0`).
+  - `--fast` (`8.88 s`): closed **`80 / 197` (`40.61 %`)** → `117` open (`[0, 500M): 36`), **`80 / 80` (`100 %`) verified live in Lean** (`0.19 s`, `EXIT=0`).
+- **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `68 / 68` modules (`16` root + `52` Theory), `345 / 345` theorems (`117` root + `228` theory), `0` warnings, `0` forbidden keywords, standard axioms only (`30.6 s`); 55-module native `target/lean/limb_verify.exe` rebuilt.
+- **Full quality gate (`scripts/fast_check.ps1`, `LIMB_REQUIRE_LEAN=1`):** `35/35` Python tests, `290/290` Rust tests (`285` workspace + `5` `limb-blind`), `fmt`/`clippy -D warnings`/`wasm32` clean, `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
+
 ## [1.2.0-rc2] - 2026-12-19
 
 ### Added
