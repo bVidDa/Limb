@@ -154,6 +154,7 @@ def State.Sound (vals : Array ValSpec) (st : State) : Prop :=
 inductive EvalWit where
   | wVar (i : Nat)
   | wNum (id : Nat)
+  | wTop (id : Nat)
   | wConst (id : Nat) (bodyWit : EvalWit)
   | wLam (id : Nat)
   | wEarly (id : Nat) (capWits : List EvalWit)
@@ -164,6 +165,7 @@ mutual
 def checkEval (vals : Array ValSpec) (st : State) (env : List Nat) : Term → EvalWit → Option Nat
   | var i, .wVar j => if i == j then env[i]? else none
   | t, .wNum id => if isPosChurch t && vals[id]? == some .num then some id else none
+  | _, .wTop id => if vals[id]? == some .top then some id else none
   | lam b, .wConst id bw =>
     match vals[id]? with
     | some (.const inner) =>
@@ -219,6 +221,11 @@ theorem checkEval_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st : 
       simp only [Option.some.injEq] at h; subst h
       obtain ⟨n, hn, rfl⟩ := isPosChurch_sound hc.1
       intro σ _; rw [psub_num, sem, hc.2]; exact ⟨n, hn, .refl _⟩
+    · cases h
+  | wTop tid =>
+    simp only [checkEval] at h; split at h
+    · rename_i ht; simp only [beq_iff_eq] at ht; simp only [Option.some.injEq] at h; subst h
+      intro σ _; rw [sem_top vals ht]; trivial
     · cases h
   | wConst cid bw =>
     cases t with
@@ -368,14 +375,19 @@ inductive Step where
   | normBase (v : Nat)
   | normConst (v b : Nat)
   | normLam (v s y : Nat)
+  | normInterL (v a : Nat)
   | subRefl (v : Nat)
   | subTrans (u v w : Nat)
   | subToAny (v a : Nat)
+  | subToTop (v t : Nat)
   | subSinkArr (s arrId d s' : Nat)
   | subArrCongr (u v d1 c1 d2 c2 : Nat)
   | subLamIter (u v : Nat)
   | subSinkCollapse (v a s : Nat)
   | subArrIntro (v arrId d c r s : Nat)
+  | subInterL (u a b : Nat)
+  | subInterR (u a b : Nat)
+  | subInterIntro (u v a b : Nat)
   | appSink (s x : Nat)
   | appNumNum (n : Nat)
   | appNumIter (n x p : Nat)
@@ -387,15 +399,16 @@ inductive Step where
   | appLam (f x y : Nat) (wit : EvalWit)
 
 def hasVar0Val (vals : Array ValSpec) (st : State) (s d : Nat) : Bool :=
-  (vals[d]? == some .sink) || (vals[d]? == some .any) ||
+  (vals[d]? == some .sink) || (vals[d]? == some .any) || (vals[d]? == some .top) ||
     ((vals[s]? == some .sink) && st.sub.contains (s, d))
 
 theorem hasVar0Val_sound (vals : Array ValSpec) (st : State) (hst : st.Sound vals) {s d : Nat}
     (h : hasVar0Val vals st s d = true) : sem vals d (var 0) := by
   unfold hasVar0Val at h; simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-  rcases h with (hs | ha) | ⟨hs, hsub⟩
+  rcases h with ((hs | ha) | ht) | ⟨hs, hsub⟩
   · rw [sem, hs]; exact var_in_ClsS 0
   · rw [sem, ha]; exact (var_in_ClsS 0).1
+  · rw [sem, ht]; trivial
   · exact hst.2.1 s d hsub (var 0) (by rw [sem, hs]; exact var_in_ClsS 0)
 
 def setNorm (st : State) (v : Nat) : State := { st with norm := st.norm.insert v () }
@@ -406,14 +419,19 @@ def checkStep (vals : Array ValSpec) (st : State) : Step → Option State
   | .normBase v => match vals[v]? with | some .num | some .sink | some .any | some (.arr _ _) => some (setNorm st v) | _ => none
   | .normConst v b => if vals[v]? == some (.const b) && st.norm.contains b then some (setNorm st v) else none
   | .normLam v s y => if isLamSpec vals v && vals[s]? == some .sink && st.app[(v, s)]? == some y && st.norm.contains y then some (setNorm st v) else none
+  | .normInterL v a => match vals[v]? with | some (.inter a' _) => if a == a' && st.norm.contains a then some (setNorm st v) else none | _ => none
   | .subRefl v => some (addSub st v v)
   | .subTrans u v w => if st.sub.contains (u, v) && st.sub.contains (v, w) then some (addSub st u w) else none
   | .subToAny v a => if vals[a]? == some .any && st.norm.contains v then some (addSub st v a) else none
+  | .subToTop v t => if vals[t]? == some .top then some (addSub st v t) else none
   | .subSinkArr s arrId d s' => if vals[s]? == some .sink && vals[arrId]? == some (.arr d s') && vals[s']? == some .sink && st.norm.contains d then some (addSub st s arrId) else none
   | .subArrCongr u v d1 c1 d2 c2 => if vals[u]? == some (.arr d1 c1) && vals[v]? == some (.arr d2 c2) && st.sub.contains (d2, d1) && st.sub.contains (c1, c2) then some (addSub st u v) else none
   | .subLamIter u v => if isLamSpec vals u && vals[v]? == some (.iter u) then some (addSub st u v) else none
   | .subSinkCollapse v a s => if isLamSpec vals v && vals[a]? == some .any && vals[s]? == some .sink && st.app[(v, a)]? == some s then some (addSub st v s) else none
   | .subArrIntro v arrId d c r s => if isLamSpec vals v && vals[arrId]? == some (.arr d c) && hasVar0Val vals st s d && st.norm.contains c && st.app[(v, d)]? == some r && st.sub.contains (r, c) then some (addSub st v arrId) else none
+  | .subInterL u a b => if vals[u]? == some (.inter a b) then some (addSub st u a) else none
+  | .subInterR u a b => if vals[u]? == some (.inter a b) then some (addSub st u b) else none
+  | .subInterIntro u v a b => if vals[v]? == some (.inter a b) && st.sub.contains (u, a) && st.sub.contains (u, b) then some (addSub st u v) else none
   | .appSink s x => if vals[s]? == some .sink && st.norm.contains x then some (addApp st s x s) else none
   | .appNumNum n => if vals[n]? == some .num then some (addApp st n n n) else none
   | .appNumIter n x p => if vals[n]? == some .num && vals[p]? == some (.iter x) then some (addApp st n x p) else none
@@ -472,6 +490,17 @@ theorem checkStep_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st st
       have hApp := hst.2.2 v s y happ; rw [sem_sink vals hs] at hApp
       exact setNorm_sound hst (cls_norm_lam_var0 (isLam_of_spec vals hwf hL) hApp (hst.1 y hny))
     · cases h
+  | normInterL v a =>
+    simp only [checkStep] at h; cases hg : vals[v]? with | none => simp [hg] at h | some vs =>
+      cases vs with
+      | inter a' b' =>
+        simp only [hg] at h; split at h
+        · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; rcases hc with ⟨rfl, hna⟩
+          simp only [Option.some.injEq] at h; subst h
+          have hw := wf_of_get vals hwf hg; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+          exact setNorm_sound hst (by rw [sem_inter vals hg hw]; exact norm_inter_l (hst.1 a hna))
+        · cases h
+      | _ => simp [hg] at h
   | subRefl v => simp only [checkStep, Option.some.injEq] at h; subst h; exact addSub_sound hst (fun _ ht => ht)
   | subTrans u v w =>
     simp only [checkStep] at h; split at h
@@ -482,6 +511,11 @@ theorem checkStep_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st st
     simp only [checkStep] at h; split at h
     · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; simp only [Option.some.injEq] at h; subst h
       exact addSub_sound hst (by rw [sem_any vals hc.1]; exact hst.1 v hc.2)
+    · cases h
+  | subToTop v t =>
+    simp only [checkStep] at h; split at h
+    · rename_i ht; simp only [beq_iff_eq] at ht; simp only [Option.some.injEq] at h; subst h
+      exact addSub_sound hst (by rw [sem_top vals ht]; exact sub_to_top _)
     · cases h
   | subSinkArr s arrId d s' =>
     simp only [checkStep] at h; split at h
@@ -521,6 +555,25 @@ theorem checkStep_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st st
       refine addSub_sound hst ?_; rw [sem_arr vals ha hw.1]
       exact arr_intro (isLam_of_spec vals hwf hL) (hasVar0Val_sound vals st hst hv0)
         (hst.1 c hnc) (fun f x hf hx => hst.2.1 r c hsub _ (hst.2.2 v d r happ f x hf hx))
+    · cases h
+  | subInterL u a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hu; simp only [beq_iff_eq] at hu; simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact addSub_sound hst (by rw [sem_inter vals hu hw]; exact sub_inter_l _ _)
+    · cases h
+  | subInterR u a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hu; simp only [beq_iff_eq] at hu; simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact addSub_sound hst (by rw [sem_inter vals hu hw]; exact sub_inter_r _ _)
+    · cases h
+  | subInterIntro u v a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨hv, hua⟩, hub⟩ := hc
+      simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hv; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact addSub_sound hst (by rw [sem_inter vals hv hw]; exact sub_inter_intro (hst.2.1 u a hua) (hst.2.1 u b hub))
     · cases h
   | appSink s x =>
     simp only [checkStep] at h; split at h
@@ -675,7 +728,9 @@ def parseValSpec : List String → Option (ValSpec × List String)
   | "N" :: r => some (.num, r)
   | "S" :: r => some (.sink, r)
   | "A" :: r => some (.any, r)
+  | "T" :: r => some (.top, r)
   | "R" :: ds :: cs :: r => do return (.arr (← ds.toNat?) (← cs.toNat?), r)
+  | "&" :: a :: b :: r => do return (.inter (← a.toNat?) (← b.toNat?), r)
   | "C" :: bs :: r => do return (.const (← bs.toNat?), r)
   | "L" :: bodyBits :: ks :: r => do
     let b ← parseOpenBlc bodyBits; let k ← ks.toNat?
@@ -692,6 +747,7 @@ def parseEvalWit : Nat → List String → Option (EvalWit × List String)
   | 0, _ => none
   | _ + 1, "v" :: is :: r => do return (.wVar (← is.toNat?), r)
   | _ + 1, "n" :: id :: r => do return (.wNum (← id.toNat?), r)
+  | _ + 1, "t" :: id :: r => do return (.wTop (← id.toNat?), r)
   | fuel + 1, "c" :: id :: r => do
     let (bw, r1) ← parseEvalWit fuel r; return (.wConst (← id.toNat?) bw, r1)
   | _ + 1, "l" :: id :: r => do return (.wLam (← id.toNat?), r)
@@ -715,9 +771,11 @@ def parseStep (fuel : Nat) : List String → Option (Step × List String)
   | "nb" :: a :: r => do return (.normBase (← a.toNat?), r)
   | "nc" :: a :: b :: r => do return (.normConst (← a.toNat?) (← b.toNat?), r)
   | "nl" :: a :: b :: c :: r => do return (.normLam (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
+  | "ni" :: a :: b :: r => do return (.normInterL (← a.toNat?) (← b.toNat?), r)
   | "sr" :: a :: r => do return (.subRefl (← a.toNat?), r)
   | "st" :: a :: b :: c :: r => do return (.subTrans (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "sa" :: a :: b :: r => do return (.subToAny (← a.toNat?) (← b.toNat?), r)
+  | "sp" :: a :: b :: r => do return (.subToTop (← a.toNat?) (← b.toNat?), r)
   | "ss" :: a :: b :: c :: d :: r => do return (.subSinkArr (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?), r)
   | "sg" :: a :: b :: c :: d :: e :: f :: r => do
     return (.subArrCongr (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?) (← e.toNat?) (← f.toNat?), r)
@@ -725,6 +783,9 @@ def parseStep (fuel : Nat) : List String → Option (Step × List String)
   | "sc" :: a :: b :: c :: r => do return (.subSinkCollapse (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "sn" :: a :: b :: c :: d :: e :: f :: r => do
     return (.subArrIntro (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?) (← e.toNat?) (← f.toNat?), r)
+  | "il" :: a :: b :: c :: r => do return (.subInterL (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
+  | "ir" :: a :: b :: c :: r => do return (.subInterR (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
+  | "ii" :: a :: b :: c :: d :: r => do return (.subInterIntro (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?), r)
   | "as" :: a :: b :: r => do return (.appSink (← a.toNat?) (← b.toNat?), r)
   | "an" :: a :: r => do return (.appNumNum (← a.toNat?), r)
   | "ai" :: a :: b :: c :: r => do return (.appNumIter (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
@@ -829,5 +890,18 @@ def verifyBlcEndoStr (line : String) : Bool :=
   "BEndo 000110000111010 5 N S A L 0111010 1 2 L 0110000111010 0 5 nb 1 nb 2 al 4 2 1 a 1 v 0 l 3 sc 4 2 1 nl 4 1 1 4 l 4" = false
 #guard verifyBlcEndoStr
   "BEndo 01000110000111010000110000111010 4 N S A L 0110000111010 0 4 nb 1 nb 2 sc 3 2 1 as 1 1 1 a 1 s 1 l 3 s 1 l 3" = false
+-- 6. v3 Positive `#guard`s: LID 451099473 (`wTop`+`Const`), open46#2, `ClsInter` (`&`), `S^(2)`
+#guard verifyBlcEndoStr
+  "BEndo 01000101011010101000000111001110010111000110110 20 S A T L 01010110101010 0 L 000111001110010111000110110 0 L 0111001111001011111000110111110 4 4 4 4 4 C 1 C 4 L 0111001111001011111000110111110 4 7 7 7 7 L 0111001111001011111000110111110 4 5 5 5 5 C 5 C 7 L 0111001111001011111000110111110 4 11 11 11 11 L 0111001111001011111000110111110 4 8 8 8 8 C 9 L 0111001111001011111000110111110 4 14 14 14 14 L 0111001111001011111000110111110 4 9 9 9 9 L 0111001111001011111000110111110 4 16 16 16 16 C 0 L 0111001111001011111000110111110 4 0 0 0 0 45 al 4 16 17 e 17 4 v 0 v 0 v 0 v 0 al 4 9 16 e 16 4 v 0 v 0 v 0 v 0 ac 14 9 2 al 15 4 9 a 9 v 1 t 2 al 4 14 15 e 15 4 v 0 v 0 v 0 v 0 al 5 9 17 a 17 v 1 a 16 v 2 a 9 a 15 v 3 c 14 v 0 v 4 al 4 5 9 e 9 4 v 0 v 0 v 0 v 0 al 4 4 5 e 5 4 v 0 v 0 v 0 v 0 ac 7 4 2 al 8 4 4 a 4 v 1 t 2 al 4 7 8 e 8 4 v 0 v 0 v 0 v 0 al 5 4 9 a 9 v 1 a 5 v 2 a 4 a 8 v 3 c 7 v 0 v 4 al 8 13 4 a 4 v 1 t 2 al 4 8 13 e 13 4 v 0 v 0 v 0 v 0 al 8 10 4 a 4 v 1 t 2 al 13 5 4 a 4 v 1 a 4 v 2 a 13 a 4 v 3 c 10 v 0 v 4 ac 11 7 2 al 12 4 7 a 7 v 1 t 2 al 4 11 12 e 12 4 v 0 v 0 v 0 v 0 al 5 7 13 a 13 v 1 a 8 v 2 a 7 a 12 v 3 c 11 v 0 v 4 al 9 4 17 a 17 v 1 a 9 v 2 a 4 a 13 v 3 c 7 v 0 v 4 al 3 4 17 a 17 a 9 a 5 v 0 v 0 v 0 v 0 nb 0 as 0 0 nb 1 nc 6 1 as 0 6 al 19 1 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 c 6 v 0 v 4 sc 19 1 0 al 4 0 0 s 0 e 19 4 v 0 v 0 v 0 v 0 nl 4 0 0 as 0 4 ac 18 0 1 sc 18 1 0 al 5 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 18 v 0 v 4 nl 5 0 0 as 0 5 al 9 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 18 v 0 v 4 nl 9 0 0 as 0 9 al 16 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 18 v 0 v 4 nl 16 0 0 as 0 16 al 17 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 18 v 0 v 4 nl 17 0 0 17 a 17 e 3 0 e 4 0" = true
+#guard verifyBlcEndoStr
+  "BEndo 0100010101101010100000011100111001011100011010 19 S A T L 01010110101010 0 L 00011100111001011100011010 0 L 011100111100101111100011010 3 4 4 4 C 1 C 4 L 011100111100101111100011010 3 7 7 7 L 011100111100101111100011010 3 5 5 5 C 7 L 011100111100101111100011010 3 10 10 10 L 011100111100101111100011010 3 8 8 8 C 9 L 011100111100101111100011010 3 13 13 13 L 011100111100101111100011010 3 9 9 9 L 011100111100101111100011010 3 15 15 15 C 0 L 011100111100101111100011010 3 0 0 0 38 al 4 15 16 e 16 3 v 0 v 0 v 0 al 4 9 15 e 15 3 v 0 v 0 v 0 ac 13 9 2 al 14 9 9 a 9 v 1 t 2 al 4 13 14 e 14 3 v 0 v 0 v 0 al 5 9 16 a 16 v 1 a 15 v 2 a 9 a 14 v 3 c 13 v 0 v 0 al 4 5 9 e 9 3 v 0 v 0 v 0 al 4 4 5 e 5 3 v 0 v 0 v 0 ac 7 4 2 al 8 4 4 a 4 v 1 t 2 al 4 7 8 e 8 3 v 0 v 0 v 0 al 5 4 9 a 9 v 1 a 5 v 2 a 4 a 8 v 3 c 7 v 0 v 0 al 8 5 4 a 4 v 1 t 2 al 8 7 4 a 4 v 1 t 2 al 12 4 4 a 4 v 1 a 4 v 2 a 5 a 4 v 3 c 7 v 0 v 0 al 4 8 12 e 12 3 v 0 v 0 v 0 ac 10 7 2 al 11 7 7 a 7 v 1 t 2 al 4 10 11 e 11 3 v 0 v 0 v 0 al 5 7 12 a 12 v 1 a 8 v 2 a 7 a 11 v 3 c 10 v 0 v 0 al 9 4 16 a 16 v 1 a 9 v 2 a 4 a 12 v 3 c 7 v 0 v 0 al 3 4 16 a 16 a 9 a 5 v 0 v 0 v 0 v 0 nb 0 as 0 0 nb 1 as 0 1 nc 6 1 as 0 6 al 18 1 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 c 6 v 0 v 0 sc 18 1 0 al 4 0 0 s 0 e 18 3 v 0 v 0 v 0 ac 17 0 1 sc 17 1 0 al 5 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 17 v 0 v 0 al 9 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 17 v 0 v 0 al 15 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 17 v 0 v 0 al 16 0 0 a 0 v 1 a 0 v 2 a 0 a 0 v 3 s 0 c 17 v 0 v 0 nl 16 0 0 16 a 16 e 3 0 e 4 0" = true
+#guard verifyBlcEndoStr
+  "BEndo 0010 5 S R 0 0 R 1 1 & 1 2 L 10 0 11 nb 0 nb 1 ss 0 1 0 0 al 4 0 0 v 0 sr 0 sn 4 1 0 0 0 0 al 4 1 1 v 0 sr 1 sn 4 2 1 1 1 0 ii 4 3 1 2 ni 3 1 3 s 3 l 4" = true
+#guard verifyBlcEndoStr
+  "BEndo 00000111010 5 S R 0 0 R 0 1 L 000111010 0 L 0111010 1 0 9 nb 0 nb 1 nb 2 as 0 0 al 4 0 0 a 0 v 1 v 0 sr 0 sn 4 1 0 0 0 0 al 3 0 4 l 4 sn 3 2 0 1 4 0 2 s 2 l 3" = true
+-- 7. v3 Negative `#guard`s: `ClsTop` is NOT `ClsNorm` (Omega), and `W_22` rejected
+#guard verifyBlcEndoStr "BEndo 010001101000011010 1 T 1 nb 0 0 t 0" = false
+#guard verifyBlcEndoStr
+  "BEndo 0001010000000111100111010010100000001111001110100000000111100111100001111100111100111010010100000001111001110100000000111100111100001111100111100111010010000000111100111010010100000001111001110100000000111100111100001111100111100111010010100000001111001110100000000111100111100001111100111100111010010000000111100111010100000000111100111010 2 S T 2 nb 0 sp 0 1 1 t 1" = false
 
 end Limb.Theory.EndoClasses
