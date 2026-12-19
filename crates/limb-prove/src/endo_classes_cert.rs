@@ -11,9 +11,129 @@ use std::fmt::Write;
 pub(crate) const VAL_N: u32 = 0;
 pub(crate) const VAL_S: u32 = 1;
 pub(crate) const VAL_ANY: u32 = 2;
-pub(crate) const VAL_E: u32 = 3;
-pub(crate) const VAL_F: u32 = 4;
-pub(crate) const VAL_E2: u32 = 5;
+pub(crate) const VAL_TOP: u32 = 3;
+pub(crate) const VAL_E: u32 = 4;
+pub(crate) const VAL_S2: u32 = 5;
+pub(crate) const VAL_S3: u32 = 6;
+pub(crate) const VAL_F: u32 = 7;
+pub(crate) const VAL_E2: u32 = 8;
+pub(crate) const VAL_F2: u32 = 9;
+pub(crate) const VAL_E3: u32 = 10;
+pub(crate) const VAL_E12: u32 = 11;
+
+pub(crate) fn init_base_state() -> (Vec<Val>, HashMap<Val, u32>, HashMap<u32, NormRule>) {
+    let nodes = vec![
+        Val::Number,
+        Val::Sink,
+        Val::Any,
+        Val::Top,
+        Val::Arr(VAL_S, VAL_S),
+        Val::Arr(VAL_S, VAL_E),
+        Val::Arr(VAL_S, VAL_S2),
+        Val::Arr(VAL_E, VAL_S),
+        Val::Arr(VAL_E, VAL_E),
+        Val::Arr(VAL_E2, VAL_S),
+        Val::Arr(VAL_E2, VAL_E2),
+        Val::Inter(VAL_E, VAL_E2),
+    ];
+    let ids = nodes.iter().enumerate().map(|(i, v)| (v.clone(), i as u32)).collect();
+    let mut norm: HashMap<u32, NormRule> = [
+        VAL_N, VAL_S, VAL_ANY, VAL_E, VAL_S2, VAL_S3, VAL_F, VAL_E2, VAL_F2, VAL_E3,
+    ]
+    .into_iter()
+    .map(|b| (b, NormRule::Base))
+    .collect();
+    norm.insert(VAL_E12, NormRule::InterL(VAL_E));
+    (nodes, ids, norm)
+}
+
+pub(crate) fn record_fast_sub(
+    subs: &mut HashMap<(u32, u32), SubRule>,
+    sub: u32,
+    sup: u32,
+) -> bool {
+    let mut put = |u, v, r| {
+        subs.entry((u, v)).or_insert(r);
+    };
+    if sub == sup {
+        put(sub, sup, SubRule::Refl);
+        return true;
+    }
+    if sup == VAL_TOP {
+        put(sub, VAL_TOP, SubRule::ToTop);
+        return true;
+    }
+    if sub == VAL_TOP {
+        return false;
+    }
+    match (sub, sup) {
+        (
+            VAL_N | VAL_S | VAL_ANY | VAL_E | VAL_S2 | VAL_S3 | VAL_F | VAL_E2 | VAL_F2 | VAL_E3
+            | VAL_E12,
+            VAL_ANY,
+        ) => put(sub, VAL_ANY, SubRule::ToAny),
+        (VAL_S, VAL_E) => put(VAL_S, VAL_E, SubRule::SinkArr(VAL_S)),
+        (VAL_E, VAL_S2) => {
+            put(VAL_S, VAL_S, SubRule::Refl);
+            put(VAL_S, VAL_E, SubRule::SinkArr(VAL_S));
+            put(VAL_E, VAL_S2, SubRule::ArrCongr(VAL_S, VAL_S, VAL_S, VAL_E));
+        }
+        (VAL_S, VAL_S2) => {
+            record_fast_sub(subs, VAL_S, VAL_E);
+            record_fast_sub(subs, VAL_E, VAL_S2);
+            subs.entry((VAL_S, VAL_S2)).or_insert(SubRule::Trans(VAL_E));
+        }
+        (VAL_S2, VAL_S3) => {
+            record_fast_sub(subs, VAL_E, VAL_S2);
+            subs.entry((VAL_S, VAL_S)).or_insert(SubRule::Refl);
+            subs.entry((VAL_S2, VAL_S3))
+                .or_insert(SubRule::ArrCongr(VAL_S, VAL_E, VAL_S, VAL_S2));
+        }
+        (VAL_S, VAL_S3) => {
+            record_fast_sub(subs, VAL_S, VAL_S2);
+            record_fast_sub(subs, VAL_S2, VAL_S3);
+            subs.entry((VAL_S, VAL_S3)).or_insert(SubRule::Trans(VAL_S2));
+        }
+        (VAL_S, VAL_F) => put(VAL_S, VAL_F, SubRule::SinkArr(VAL_E)),
+        (VAL_F, VAL_E) => {
+            put(VAL_S, VAL_E, SubRule::SinkArr(VAL_S));
+            put(VAL_S, VAL_S, SubRule::Refl);
+            put(VAL_F, VAL_E, SubRule::ArrCongr(VAL_E, VAL_S, VAL_S, VAL_S));
+        }
+        (VAL_F, VAL_E2) => {
+            put(VAL_E, VAL_E, SubRule::Refl);
+            put(VAL_S, VAL_E, SubRule::SinkArr(VAL_S));
+            put(VAL_F, VAL_E2, SubRule::ArrCongr(VAL_E, VAL_S, VAL_E, VAL_E));
+        }
+        (VAL_S, VAL_E2) => {
+            record_fast_sub(subs, VAL_S, VAL_F);
+            record_fast_sub(subs, VAL_F, VAL_E2);
+            subs.entry((VAL_S, VAL_E2)).or_insert(SubRule::Trans(VAL_F));
+        }
+        (VAL_S, VAL_F2) => put(VAL_S, VAL_F2, SubRule::SinkArr(VAL_E2)),
+        (VAL_F2, VAL_E3) => {
+            record_fast_sub(subs, VAL_S, VAL_E2);
+            subs.entry((VAL_E2, VAL_E2)).or_insert(SubRule::Refl);
+            subs.entry((VAL_F2, VAL_E3))
+                .or_insert(SubRule::ArrCongr(VAL_E2, VAL_S, VAL_E2, VAL_E2));
+        }
+        (VAL_S, VAL_E3) => {
+            record_fast_sub(subs, VAL_S, VAL_F2);
+            record_fast_sub(subs, VAL_F2, VAL_E3);
+            subs.entry((VAL_S, VAL_E3)).or_insert(SubRule::Trans(VAL_F2));
+        }
+        (VAL_E12, VAL_E) => put(VAL_E12, VAL_E, SubRule::InterL(VAL_E, VAL_E2)),
+        (VAL_E12, VAL_E2) => put(VAL_E12, VAL_E2, SubRule::InterR(VAL_E, VAL_E2)),
+        (VAL_S, VAL_E12) | (VAL_F, VAL_E12) => {
+            record_fast_sub(subs, sub, VAL_E);
+            record_fast_sub(subs, sub, VAL_E2);
+            subs.entry((sub, VAL_E12))
+                .or_insert(SubRule::InterIntro(VAL_E, VAL_E2));
+        }
+        _ => return false,
+    }
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Expr {
@@ -198,9 +318,9 @@ pub(crate) enum Val {
     Number,
     Sink,
     Any,
-    Endo,
-    FEndo,
-    E2,
+    Top,
+    Arr(u32, u32),
+    Inter(u32, u32),
     Constant(u32),
     Lambda(u32, Box<[u32]>),
     Iterate(u32),
@@ -210,6 +330,7 @@ pub(crate) enum Val {
 pub(crate) enum EvalWit {
     Var(u32),
     Num(u32),
+    Top(u32),
     Const(u32, Box<EvalWit>),
     Lam(u32),
     Early(u32, Vec<EvalWit>),
@@ -222,6 +343,7 @@ pub(crate) enum NormRule {
     Base,
     Const(u32),
     Lam(u32),
+    InterL(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,11 +351,15 @@ pub(crate) enum SubRule {
     Refl,
     Trans(u32),
     ToAny,
+    ToTop,
     SinkArr(u32),
     ArrCongr(u32, u32, u32, u32),
     LamIter,
     SinkCollapse,
     ArrIntro(u32, u32, u32),
+    InterL(u32, u32),
+    InterR(u32, u32),
+    InterIntro(u32, u32),
 }
 
 #[derive(Clone, Debug)]
@@ -244,6 +370,7 @@ pub(crate) enum AppRule {
     NumIterSelf,
     Const(u32),
     Arr(u32, u32),
+    Sub(u32, u32, u32),
     Lam(EvalWit),
     Iter(u32, u32, u32),
 }
@@ -278,13 +405,11 @@ fn mark_val(nodes: &[Val], used: &mut HashSet<u32>, root: u32) {
             continue;
         }
         match &nodes[v as usize] {
-            Val::Number | Val::Sink | Val::Any => {}
-            Val::Endo => stack.push(VAL_S),
-            Val::FEndo => {
-                stack.push(VAL_E);
-                stack.push(VAL_S);
+            Val::Number | Val::Sink | Val::Any | Val::Top => {}
+            Val::Arr(d, c) | Val::Inter(d, c) => {
+                stack.push(*d);
+                stack.push(*c);
             }
-            Val::E2 => stack.push(VAL_E),
             Val::Constant(b) | Val::Iterate(b) => stack.push(*b),
             Val::Lambda(_, env) => stack.extend_from_slice(env),
         }
@@ -304,7 +429,7 @@ fn collect_wit(
             mark_val(nodes, used, v);
             v
         }
-        EvalWit::Num(id) | EvalWit::Lam(id) => {
+        EvalWit::Num(id) | EvalWit::Top(id) | EvalWit::Lam(id) => {
             mark_val(nodes, used, *id);
             *id
         }
@@ -336,35 +461,25 @@ fn collect_wit(
     }
 }
 
-fn write_wit(w: &EvalWit, remap: &HashMap<u32, usize>, out: &mut String) {
+fn write_wit(w: &EvalWit, r: &HashMap<u32, usize>, out: &mut String) {
     match w {
-        EvalWit::Var(i) => {
-            let _ = write!(out, " v {i}");
-        }
-        EvalWit::Num(id) => {
-            let _ = write!(out, " n {}", remap[id]);
-        }
-        EvalWit::Const(id, bw) => {
-            let _ = write!(out, " c {}", remap[id]);
-            write_wit(bw, remap, out);
-        }
-        EvalWit::Lam(id) => {
-            let _ = write!(out, " l {}", remap[id]);
-        }
+        EvalWit::Var(i) => { let _ = write!(out, " v {i}"); }
+        EvalWit::Num(id) => { let _ = write!(out, " n {}", r[id]); }
+        EvalWit::Top(id) => { let _ = write!(out, " t {}", r[id]); }
+        EvalWit::Const(id, bw) => { let _ = write!(out, " c {}", r[id]); write_wit(bw, r, out); }
+        EvalWit::Lam(id) => { let _ = write!(out, " l {}", r[id]); }
         EvalWit::Early(id, caps) => {
-            let _ = write!(out, " e {} {}", remap[id], caps.len());
-            for c in caps {
-                write_wit(c, remap, out);
-            }
+            let _ = write!(out, " e {} {}", r[id], caps.len());
+            for c in caps { write_wit(c, r, out); }
         }
         EvalWit::App(fw, aw, res) => {
-            let _ = write!(out, " a {}", remap[res]);
-            write_wit(fw, remap, out);
-            write_wit(aw, remap, out);
+            let _ = write!(out, " a {}", r[res]);
+            write_wit(fw, r, out);
+            write_wit(aw, r, out);
         }
         EvalWit::Sub(inner, to_id) => {
-            let _ = write!(out, " s {}", remap[to_id]);
-            write_wit(inner, remap, out);
+            let _ = write!(out, " s {}", r[to_id]);
+            write_wit(inner, r, out);
         }
     }
 }
@@ -402,7 +517,7 @@ pub(crate) fn build_endo_cert(
                 tasks.push(Visit::Emit(RawStep::Norm(v, rule)));
                 match rule {
                     NormRule::Base => {}
-                    NormRule::Const(b) => tasks.push(Visit::Norm(b)),
+                    NormRule::Const(b) | NormRule::InterL(b) => tasks.push(Visit::Norm(b)),
                     NormRule::Lam(y) => {
                         mark_val(nodes, &mut used, VAL_S);
                         tasks.push(Visit::Norm(y));
@@ -419,7 +534,11 @@ pub(crate) fn build_endo_cert(
                 let rule = sub_proofs[&(u, v)];
                 tasks.push(Visit::Emit(RawStep::Sub(u, v, rule)));
                 match rule {
-                    SubRule::Refl | SubRule::LamIter => {}
+                    SubRule::Refl
+                    | SubRule::LamIter
+                    | SubRule::ToTop
+                    | SubRule::InterL(..)
+                    | SubRule::InterR(..) => {}
                     SubRule::Trans(m) => {
                         tasks.push(Visit::Sub(m, v));
                         tasks.push(Visit::Sub(u, m));
@@ -440,12 +559,16 @@ pub(crate) fn build_endo_cert(
                     }
                     SubRule::ArrIntro(d, c, r) => {
                         mark_val(nodes, &mut used, VAL_S);
-                        if d != VAL_S && d != VAL_ANY {
+                        if d != VAL_S && d != VAL_ANY && d != VAL_TOP {
                             tasks.push(Visit::Sub(VAL_S, d));
                         }
                         tasks.push(Visit::Norm(c));
                         tasks.push(Visit::App(u, d));
                         tasks.push(Visit::Sub(r, c));
+                    }
+                    SubRule::InterIntro(a, b) => {
+                        tasks.push(Visit::Sub(u, b));
+                        tasks.push(Visit::Sub(u, a));
                     }
                 }
             }
@@ -465,6 +588,12 @@ pub(crate) fn build_endo_cert(
                     | AppRule::NumIterSelf
                     | AppRule::Const(_) => {}
                     AppRule::Arr(d, _) => tasks.push(Visit::Sub(x, d)),
+                    AppRule::Sub(f2, x2, y2) => {
+                        tasks.push(Visit::Sub(y2, y));
+                        tasks.push(Visit::App(f2, x2));
+                        tasks.push(Visit::Sub(x, x2));
+                        tasks.push(Visit::Sub(f, f2));
+                    }
                     AppRule::Lam(ref wit) => {
                         if let Val::Lambda(_, env) = &nodes[f as usize] {
                             let mut ext = Vec::with_capacity(1 + env.len());
@@ -495,105 +624,57 @@ pub(crate) fn build_endo_cert(
             Val::Number => wire.push_str(" N"),
             Val::Sink => wire.push_str(" S"),
             Val::Any => wire.push_str(" A"),
-            Val::Endo => {
-                let s = r[&VAL_S];
-                let _ = write!(wire, " R {s} {s}");
-            }
-            Val::FEndo => {
-                let _ = write!(wire, " R {} {}", r[&VAL_E], r[&VAL_S]);
-            }
-            Val::E2 => {
-                let e = r[&VAL_E];
-                let _ = write!(wire, " R {e} {e}");
-            }
-            Val::Constant(b) => {
-                let _ = write!(wire, " C {}", r[b]);
-            }
+            Val::Top => wire.push_str(" T"),
+            Val::Arr(d, c) => { let _ = write!(wire, " R {} {}", r[d], r[c]); }
+            Val::Inter(a, b) => { let _ = write!(wire, " & {} {}", r[a], r[b]); }
+            Val::Constant(b) => { let _ = write!(wire, " C {}", r[b]); }
             Val::Lambda(body, env) => {
                 wire.push_str(" L ");
                 arena.format_open_blc(*body, &mut wire);
                 let _ = write!(wire, " {}", env.len());
-                for e in env.iter() {
-                    let _ = write!(wire, " {}", r[e]);
-                }
+                for e in env.iter() { let _ = write!(wire, " {}", r[e]); }
             }
-            Val::Iterate(g) => {
-                let _ = write!(wire, " I {}", r[g]);
-            }
+            Val::Iterate(g) => { let _ = write!(wire, " I {}", r[g]); }
         }
     }
     let _ = write!(wire, " {}", steps.len());
     for step in &steps {
         match step {
-            RawStep::Norm(v, NormRule::Base) => {
-                let _ = write!(wire, " nb {}", r[v]);
-            }
-            RawStep::Norm(v, NormRule::Const(b)) => {
-                let _ = write!(wire, " nc {} {}", r[v], r[b]);
-            }
-            RawStep::Norm(v, NormRule::Lam(y)) => {
-                let _ = write!(wire, " nl {} {} {}", r[v], r[&VAL_S], r[y]);
-            }
-            RawStep::Sub(u, _, SubRule::Refl) => {
-                let _ = write!(wire, " sr {}", r[u]);
-            }
-            RawStep::Sub(u, v, SubRule::Trans(m)) => {
-                let _ = write!(wire, " st {} {} {}", r[u], r[m], r[v]);
-            }
-            RawStep::Sub(u, v, SubRule::ToAny) => {
-                let _ = write!(wire, " sa {} {}", r[u], r[v]);
-            }
-            RawStep::Sub(u, v, SubRule::SinkArr(d)) => {
-                let _ = write!(wire, " ss {} {} {} {}", r[u], r[v], r[d], r[&VAL_S]);
-            }
+            RawStep::Norm(v, NormRule::Base) => { let _ = write!(wire, " nb {}", r[v]); }
+            RawStep::Norm(v, NormRule::Const(b)) => { let _ = write!(wire, " nc {} {}", r[v], r[b]); }
+            RawStep::Norm(v, NormRule::Lam(y)) => { let _ = write!(wire, " nl {} {} {}", r[v], r[&VAL_S], r[y]); }
+            RawStep::Norm(v, NormRule::InterL(a)) => { let _ = write!(wire, " ni {} {}", r[v], r[a]); }
+            RawStep::Sub(u, _, SubRule::Refl) => { let _ = write!(wire, " sr {}", r[u]); }
+            RawStep::Sub(u, v, SubRule::Trans(m)) => { let _ = write!(wire, " st {} {} {}", r[u], r[m], r[v]); }
+            RawStep::Sub(u, v, SubRule::ToAny) => { let _ = write!(wire, " sa {} {}", r[u], r[v]); }
+            RawStep::Sub(u, v, SubRule::ToTop) => { let _ = write!(wire, " sp {} {}", r[u], r[v]); }
+            RawStep::Sub(u, v, SubRule::SinkArr(d)) => { let _ = write!(wire, " ss {} {} {} {}", r[u], r[v], r[d], r[&VAL_S]); }
             RawStep::Sub(u, v, SubRule::ArrCongr(d1, c1, d2, c2)) => {
-                let _ = write!(
-                    wire,
-                    " sg {} {} {} {} {} {}",
-                    r[u], r[v], r[d1], r[c1], r[d2], r[c2]
-                );
+                let _ = write!(wire, " sg {} {} {} {} {} {}", r[u], r[v], r[d1], r[c1], r[d2], r[c2]);
             }
-            RawStep::Sub(u, v, SubRule::LamIter) => {
-                let _ = write!(wire, " si {} {}", r[u], r[v]);
-            }
-            RawStep::Sub(u, v, SubRule::SinkCollapse) => {
-                let _ = write!(wire, " sc {} {} {}", r[u], r[&VAL_ANY], r[v]);
-            }
+            RawStep::Sub(u, v, SubRule::LamIter) => { let _ = write!(wire, " si {} {}", r[u], r[v]); }
+            RawStep::Sub(u, v, SubRule::SinkCollapse) => { let _ = write!(wire, " sc {} {} {}", r[u], r[&VAL_ANY], r[v]); }
             RawStep::Sub(u, v, SubRule::ArrIntro(d, c, res)) => {
-                let _ = write!(
-                    wire,
-                    " sn {} {} {} {} {} {}",
-                    r[u], r[v], r[d], r[c], r[res], r[&VAL_S]
-                );
+                let _ = write!(wire, " sn {} {} {} {} {} {}", r[u], r[v], r[d], r[c], r[res], r[&VAL_S]);
             }
-            RawStep::App(f, x, _, AppRule::Sink) => {
-                let _ = write!(wire, " as {} {}", r[f], r[x]);
-            }
-            RawStep::App(f, _, _, AppRule::NumNum) => {
-                let _ = write!(wire, " an {}", r[f]);
-            }
-            RawStep::App(f, x, y, AppRule::NumIter) => {
-                let _ = write!(wire, " ai {} {} {}", r[f], r[x], r[y]);
-            }
-            RawStep::App(f, x, _, AppRule::NumIterSelf) => {
-                let _ = write!(wire, " ap {} {}", r[f], r[x]);
-            }
-            RawStep::App(f, x, _, AppRule::Const(b)) => {
-                let _ = write!(wire, " ac {} {} {}", r[f], r[b], r[x]);
-            }
-            RawStep::App(f, x, _, AppRule::Arr(d, c)) => {
-                let _ = write!(wire, " ar {} {} {} {}", r[f], r[d], r[c], r[x]);
+            RawStep::Sub(u, _, SubRule::InterL(a, b)) => { let _ = write!(wire, " il {} {} {}", r[u], r[a], r[b]); }
+            RawStep::Sub(u, _, SubRule::InterR(a, b)) => { let _ = write!(wire, " ir {} {} {}", r[u], r[a], r[b]); }
+            RawStep::Sub(u, v, SubRule::InterIntro(a, b)) => { let _ = write!(wire, " ii {} {} {} {}", r[u], r[v], r[a], r[b]); }
+            RawStep::App(f, x, _, AppRule::Sink) => { let _ = write!(wire, " as {} {}", r[f], r[x]); }
+            RawStep::App(f, _, _, AppRule::NumNum) => { let _ = write!(wire, " an {}", r[f]); }
+            RawStep::App(f, x, y, AppRule::NumIter) => { let _ = write!(wire, " ai {} {} {}", r[f], r[x], r[y]); }
+            RawStep::App(f, x, _, AppRule::NumIterSelf) => { let _ = write!(wire, " ap {} {}", r[f], r[x]); }
+            RawStep::App(f, x, _, AppRule::Const(b)) => { let _ = write!(wire, " ac {} {} {}", r[f], r[b], r[x]); }
+            RawStep::App(f, x, _, AppRule::Arr(d, c)) => { let _ = write!(wire, " ar {} {} {} {}", r[f], r[d], r[c], r[x]); }
+            RawStep::App(f, x, y, AppRule::Sub(f2, x2, y2)) => {
+                let _ = write!(wire, " au {} {} {} {} {} {}", r[f], r[x], r[f2], r[x2], r[y2], r[y]);
             }
             RawStep::App(f, x, y, AppRule::Lam(wit)) => {
                 let _ = write!(wire, " al {} {} {}", r[f], r[x], r[y]);
                 write_wit(wit, &r, &mut wire);
             }
             RawStep::App(f, x, y, AppRule::Iter(g, y0, gz)) => {
-                let _ = write!(
-                    wire,
-                    " at {} {} {} {} {} {}",
-                    r[f], r[g], r[x], r[y0], r[y], r[gz]
-                );
+                let _ = write!(wire, " at {} {} {} {} {} {}", r[f], r[g], r[x], r[y0], r[y], r[gz]);
             }
         }
     }
