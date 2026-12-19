@@ -549,52 +549,40 @@ fn prove_tree_inner(
         };
     }
     if let Some(cert) = counter_marks::find_counter_mark_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::CounterMark(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::CounterMark(cert) };
     }
     if let Some(cert) = towers2::find_towers2_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::Towers2(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::Towers2(cert) };
     }
     if let Some(cert) = relay::find_relay_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::Relay(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::Relay(cert) };
     }
     if let Some(cert) = lambda_i::find_lambda_i_nodes(tree, false) {
-        return TreeProof::Divergent {
-            cert: TreeCert::LambdaI(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::LambdaI(cert) };
     }
     if let Some(cert) = ctl::find_ctl_nodes(tree, false) {
-        return TreeProof::Divergent {
-            cert: TreeCert::Ctl(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::Ctl(cert) };
     }
     if let Some(cert) = word_machines::find_word_machine_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::WordMachine(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::WordMachine(cert) };
     }
     if let Some(cert) = tau_marks::prove_tau_marks_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::TauMarks(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::TauMarks(cert) };
     }
     if let Some(cert) = isolated_pump::prove_isolated_pump_fast(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::IsoPump(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::IsoPump(cert) };
+    }
+    if let Some(cert) = (!fast_peel)
+        .then(|| crate::bohm_loop::find_bohm_loop_fast_nodes(tree))
+        .flatten()
+    {
+        return TreeProof::Divergent { cert: TreeCert::BohmLoop(cert) };
     }
     if let Some(cert) = (!fast_peel)
         .then(|| hole_return::find_hole_return_nodes(tree))
         .flatten()
     {
-        return TreeProof::Divergent {
-            cert: TreeCert::HoleReturn(cert),
-        };
+        return TreeProof::Divergent { cert: TreeCert::HoleReturn(cert) };
     }
     let im_hit = if fast_peel {
         indexed_marks::find_indexed_mark_fast_nodes(tree)
@@ -713,9 +701,10 @@ fn prove_tree_inner(
             }
         }
         if let Some(cert) = hole_return::find_hole_return_nodes_deep(tree) {
-            return TreeProof::Divergent {
-                cert: TreeCert::HoleReturn(cert),
-            };
+            return TreeProof::Divergent { cert: TreeCert::HoleReturn(cert) };
+        }
+        if let Some(cert) = crate::bohm_loop::find_bohm_loop_nodes(tree) {
+            return TreeProof::Divergent { cert: TreeCert::BohmLoop(cert) };
         }
         if depth == 0 {
             let sub_opts = TreeProveOpts {
@@ -728,7 +717,7 @@ fn prove_tree_inner(
                 .into_iter()
                 .take(16)
             {
-                if req_path == "r" {
+                if pre_paths.is_empty() && req_path == "r" {
                     continue;
                 }
                 if let TreeProof::Divergent { cert } = prove_tree_inner(
