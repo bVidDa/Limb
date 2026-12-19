@@ -1,87 +1,40 @@
 # Dead Ends & Verified Walls
 
-This document records technical approaches that were investigated, measured against exact walls, and intentionally abandoned so future work does not repeat them without new leverage.
+This document records technical approaches that were investigated, measured against exact walls, and intentionally abandoned so future work does not repeat them without new leverage. For full quantitative evidence on the sole open 44-bit term (`LID 273275001`), see [`docs/HOLDOUT_44.md`](HOLDOUT_44.md).
 
 ---
 
-## 1. Pushing Chaitin's `Ω_λ` Certified Upper Bound Below `129/1024` (`9 → 12` Binary Digits) via Static `Trap.Safe` / Affine Grammars (`R_v8`) or `43..45`-Bit Census
+## 1. Pushing Chaitin's `Ω_λ` Upper Bound Below `129/1024` via Static `Trap.Safe` / Affine Grammars (`R_v8`) or `43..45`-Bit Census
+- **Attempt:** Certify `Ω_λ < 129/1024 = 0.1259765625` (`9 → 12` binary digits) by extending `R_v7` with static `Trap.Safe` / erasing-affine rules or pushing exhaustive census to `43..45` bits.
+- **Exact wall:** Boltzmann sampling (`M = 80,000`, `n ∈ [43, 200]`) puts true `div_tail(>42) = 10.597 ± 0.484 × 10^-6` (`Ω_λ ≈ 0.12597427`, `~4.7σ` below `129/1024`), requiring `div_tail(>42) >= 8.304396 × 10^-6` (`78.4 %`). However, `100 %` of `rDivRows` saturates at `6.820 × 10^-6` (`64.4 %`), an oracle combining `rDivRows` + top-60 tables + all erasing/affine (`<= 1` occ) redexes caps at `8.242 × 10^-6` (`77.8 %`), concrete Lean-sound `R_v8` adds only `0.12–0.17 × 10^-6`, and each extra census bit adds `~0.10 × 10^-6` at `~2×` cost.
+- **Condition to reopen:** Certify a **duplicating complete-development (`dev1`/`dev2`)** divergent grammar in `OmegaDivVerify.lean` (whose measured ceiling crosses the threshold at `8.464 × 10^-6`, `79.9 %`).
 
-### Attempt
-Certify `Ω_λ < 129/1024 = 0.1259765625` (advancing certified binary digits from `9` to `12`, `0.001000000011..._2`) by extending the `v0.8.0` `R_v7` divergent tail grammar with static `Trap.Safe` / erasing-affine (`R_v8`) rules, or by pushing the exhaustive BLC census from `42` bits to `43..45` bits.
+## 2. Declaring `blind-*` as an `optional = true` Path Dependency in the Root `Limb` Workspace
+- **Attempt:** Integrate `Blind` via `optional = true` path dependencies (`default = []`) in root `Cargo.toml`.
+- **Exact wall:** Cargo unconditionally resolves every `[dependencies]` path entry during metadata/lockfile resolution even when disabled, breaking standalone checkouts without `../Blind` and injecting `Blind`'s transitive dependencies into root `Cargo.lock` (violating `Limb`'s 5-dep core rule).
+- **Resolution / reopen:** Keep `crates/limb-blind` as an excluded standalone workspace (`exclude = ["crates/limb-py", "crates/limb-blind"]`); reopen only if `blind-*` crates are published with zero transitive impact and core policy changes.
 
-### Why it looked promising
-- At `max_bits = 42` (`0` open), `v0.8.0` certified `Ω_λ ∈ [0.12573846597, 0.12597943533]`, leaving a gap of only `2.872822 × 10^-6` above `129/1024 = 0.1259765625`.
-- Exact-distribution Boltzmann sampling (`M = 80,000` samples over `n ∈ [43, 200]`, `477` proven divergent, `0` unknown) confirmed that the true value lies safely below the threshold: `div_tail(>42) = 10.597 ± 0.484 × 10^-6`, corresponding to `Ω_λ ≈ 0.12597427 ± 0.00000048` (`~4.7σ` below `129/1024`).
-- In `v0.8.0`, tightening `R_v7` (`136` `Trap.Safe` rows) and extending the census from `40` to `42` bits had already tightened the interval by `12.9 %`, suggesting one more static grammar pass (`R_v8`) or `1..3` extra census bits might cross `129/1024`.
+## 3. Closing `273275001` via Finite `SELF-COVER` or a Fixed-Arity 1-Parameter `W^[k]` Wrapper
+- **Attempt:** Prove `LID 273275001` diverges via finite Böhm/Krivine `SELF-COVER` or a constant-arity (`arity = 11`) 1-parameter wrapper `W^[k]` across rigid-variable scales `fv = 1, 2, 3, ...`.
+- **Exact wall:** Pushing the raw-Krivine-verified macro-clock to **`4.832 × 10^28` megas (`> 7.924 × 10^34` shortcut depths ≈ `3.7 × 10^36` greedy depths, `L60`)** yields `HIT_LEAF = 0`, `self_covers = 0`, bit-for-bit frozen `ch[0..3]` across `44/44` checkpoints, stable `FRESH = 537` (`2256/2256` identical `OutNode`s between Scale 2 and Scale 3), and a verified **`11 → 11 → 19` arity jump** caused by the `[T13, T13] → [T14, T14]` slot flip (`M_S3 / M_S2` is `76.5×` larger than `M_S2 / M_S1`). See [`docs/HOLDOUT_44.md`](HOLDOUT_44.md).
+- **Condition to reopen:** Formulate a **2-parameter growing-arity `(scale k, arity m)`** inductive invariant in Lean 4.
 
-### Why it failed — exact wall
-Crossing `129/1024` requires certifying `div_tail(>42) >= 8.304396 × 10^-6` (`78.4 %` of the true divergent tail, i.e., `+2.872822 × 10^-6` over `R_v7`'s `5.431574 × 10^-6`). Static `0`-step / affine grammars and small census extensions hit a hard structural ceiling below `78.4 %`:
-- Capturing `100 %` of `rDivRows` (`136` rows, `0` β-steps) saturates at `6.820 × 10^-6` (`64.4 %` of the tail).
-- Even an upper-bound oracle combining `rDivRows` + the top-60 curated safe tables + **all** erasing/affine (`<= 1` variable occurrence) β-redexes anywhere in a term tops out at `8.242 × 10^-6` (`77.8 %`), still short of `8.304396 × 10^-6`.
-- Concrete Lean-sound `R_v8` extensions (`E1 + E2_sound + E3`) yield only `~0.12–0.17 × 10^-6`.
-- Extending the exhaustive BLC census adds only `~0.10 × 10^-6` per bit across `43..45` bits while roughly doubling census runtime and verification volume at every bit.
+## 4. Sensible $\lambda$-Models ($D_\infty$, $T^\omega$, $D_A$, $D_n$) on Solvable $\lambda I$ Divergers
+- **Attempt:** Refute `273275001`, `F @ H`, `44#12`, `44#13`, `H H`, `W_22`, `A L(A A) B`, or `(A A) @ (A A)` using finite projections of Scott's $D_\infty$, Plotkin's $T^\omega$, Engeler's $D_A$, or sensible filter models.
+- **Exact wall:** Exact Krivine HNF reduction confirms all of these terms are **solvable** (`273275001` reaches HNF at `1,002,616` transitions, `129,098` outer lambdas, arity `15`). By Wadsworth's Theorem, $\llbracket M \rrbracket \neq \bot$ in **every** sensible $\lambda$-model, making refutation mathematically impossible in this model class (see [`docs/HOLDOUT_44.md`](HOLDOUT_44.md#3-exact-impossibility--obstruction-theorems)).
+- **Condition to reopen:** None for solvable targets — use strict full-$\beta$ $\lambda I$ semantics (`PreTrap`, non-idempotent `Rel`, or `BohmLoop`).
 
-### Reproducible evidence
-- Boltzmann exact-distribution estimate (`M = 80,000`, `n ∈ [43, 200]`, `477` proven divergent, `0` unknown):
-  - True `div_tail(>42) = 10.597 ± 0.484 × 10^-6`
-  - True `Ω_λ ≈ 0.12597427 ± 0.00000048` (`~4.7σ` below `129/1024 = 0.1259765625`)
-- Required threshold vs. achieved ceilings (`div_tail(>42)` in units of `10^-6`):
-  - `R_v7` certified (`v0.8.0`): `5.431574` (`51.3 %`)
-  - Concrete sound `R_v8` (`E1 + E2_sound + E3`): `+0.12..0.17`
-  - Exhaustive census `43b..45b`: `~+0.10` per bit (`~2×` runtime per bit)
-  - `100 %` of `rDivRows` (`136` rows, `0` β-steps): `6.820` (`64.4 %`)
-  - `rDivRows + top-60 curated tables` + all erasing/affine (`<= 1` occ) β-redexes everywhere: `8.242` (`77.8 %`)
-  - **Threshold to cross `129/1024`:** `8.304396` (`78.4 %`, `+2.872822` over `R_v7`)
-  - Duplicating complete-development (`dev1`/`dev2`) ceiling: `8.464` (`79.9 %`) — first regime that crosses the wall.
+## 5. RFC Match-Bounds on Non-Right-Linear Copying `R_SN`
+- **Attempt:** Apply right-hand-side forward closures (RFC Match-Bounds) to prove strong normalization of the 8-rule pure-$\beta$ observer TRS `R_SN` (which is exact for pure-$\beta$ SN on `{F, H, B}` terms).
+- **Exact wall:** Rule `(R_F)` `app(F, x) -> app(x, app(x, app(H, x)))` is **non-right-linear** (duplicates `x` three times), violating the right-linearity soundness condition of RFC Match-Bounds. Empirically, the known diverger `G_1 G_1` stays bounded at match-height `3` across `2,500` nodes in `R_SN`, confirming unsoundness.
+- **Condition to reopen:** Only via match-bound extensions explicitly proved sound for copying/non-right-linear TRSs (or after linearizing `R_F` under semantic labeling).
 
-### Condition to reopen
-Design and formally certify in Lean 4 (`OmegaDivVerify.lean` / `OmegaVerify.lean`) a multi-step **duplicating complete-development** (`dev1`/`dev2`) divergent grammar that safely tracks `>= 2`-occurrence substitutions in the generating-function lower bound (where the measured tail contribution crosses the `8.304396 × 10^-6` wall at `8.464 × 10^-6`, `79.9 %`).
+## 6. Proving Pure-$\beta$ Normalization of `273275001` via Weak 3-Rule TRS `R_FHB` Termination
+- **Attempt:** Reduce pure-$\beta$ normalization of `F F` (`273275001`) to termination of the orthogonal, non-erasing 3-rule combinator TRS `R_FHB` (`B x y z -> x (y z)`, `H x y -> x (B y)`, `F x -> x (x (H x))`).
+- **Exact wall:** Weak `R_FHB` **terminates in 12 WHNF (51 DAG) steps on `F F`**, AND **terminates in 2 WHNF steps on the known pure-$\beta$ diverger `G G = (H F) (H F)`** (16 WHNF steps even on `G G x0..x5`). Meanwhile, weak `R_FHB` diverges on `F (B F) F` (`> 50,000` WHNF steps), ruling out global termination proofs as well. Strong reduction under partial applications of `B` and `H` (captured by the 8-rule `R_SN`) is strictly required (see [`docs/HOLDOUT_44.md`](HOLDOUT_44.md)).
+- **Condition to reopen:** Work exclusively in the exact 2-way strong observer TRS `R_SN` (or defunctionalized `R_AB` with observer feedback `E(w) -> act#(w, X)`).
 
----
-
-## 2. Putting `blind-*` as an `optional = true` Path Dependency Inside the Root `Limb` Cargo Workspace
-
-### Attempt
-Integrate `Blind` acceleration directly into the root `Limb` Cargo workspace by declaring `blind-bigint`, `blind-codec`, `blind-ir`, and `blind-core` as `optional = true` path dependencies (`../../../Blind/crates/...`) behind a non-default Cargo feature (`default = []`).
-
-### Why it looked promising
-- Keeping the bridge inside the main workspace would allow a single `cargo build --features blind` invocation from the repository root without a separate `--manifest-path`.
-- On the surface, `optional = true` with `default = []` appears to isolate standalone users from `Blind` crates unless the feature is explicitly enabled.
-
-### Why it failed — exact wall
-Cargo unconditionally resolves and parses the `Cargo.toml` of **every** declared `[dependencies]` path entry during workspace metadata and lockfile resolution — even when the dependency is marked `optional = true` and disabled by `default = []`.
-- On standalone `Limb-TILC` checkouts where the sibling `../Blind` repository is absent, every `cargo` command (`cargo check`, `cargo test`, `cargo clippy`) fails immediately at manifest resolution.
-- Even when `../Blind` is present, declaring optional `blind-*` dependencies in the root workspace pollutes root `Cargo.lock` with `Blind`'s transitive dependency tree (`serde`, `syn`, `rustc-hash`, etc.), violating `Limb`'s minimal 5-external-dependency core workspace (`num-bigint`, `num-integer`, `num-traits`, `rayon`, `smallvec`).
-
-### Reproducible evidence
-- Adding `blind-core = { path = "../../Blind/crates/blind-core", optional = true }` under `[dependencies]` with `default = []` immediately causes `cargo metadata` / `cargo check` to fail when `../Blind` is missing and injects `blind-*`, `serde`, `syn`, and `rustc-hash` into root `Cargo.lock`.
-- Solution adopted in `v0.9.0`: place the bridge in an excluded standalone crate `crates/limb-blind` (with its own `[workspace]` table and lockfile, listed in root `Cargo.toml`'s `exclude = ["crates/limb-py", "crates/limb-blind"]`), mirroring `crates/limb-py`. Root `Cargo.lock` remains untouched and `Limb` builds standalone without `../Blind`.
-
-### Condition to reopen
-Only if `blind-*` crates are published to a registry (e.g., crates.io) with zero unwanted transitive dependency impact on the core workspace — or if Cargo adds genuine lazy resolution for disabled optional path dependencies — AND `Limb`'s core dependency/lockfile policy is explicitly relaxed.
-
----
-
-## 3. Closing `273275001` (Sole `BLC 44` Open Survivor) via Finite `SELF-COVER` or a Fixed-Arity 1-Parameter `W^[k]` Wrapper
-
-### Attempt
-Prove non-normalization of the sole remaining `BLC 44` open term `LID 273275001` (`(\a. a a) (\a b. a (\c. b (\d. c (a d (b c)))))` — non-erasing `lambda-I` `H (H J)`) either by finding a finite `SELF-COVER` cycle in a memoized Böhm-tree / Krivine evaluator or by proving a fixed-arity (`arity = 11`) 1-parameter telescopic wrapper invariant `W^[k]` across rigid-variable scales `fv = 1, 2, 3, ...` in Lean 4 (`ParamHoleReturn`).
-
-### Why it looked promising
-- `273275001` is non-erasing (`lambda-I`), so any infinite reduction or subterm self-embedding immediately refutes `HasNormalForm` (`Limb.Theory.LambdaI.lambdaI_no_chain`).
-- Between Scale 1 (`fv = 1`, `L0#70`, `M = 134`) and Scale 2 (`fv = 2`, `L0#172`, `M = 23,241,225,338`), the rigid-variable spine grew cleanly from `x182(8) -> fv0(11)` to `x182(8) -> fv0(11) -> fv1(11)` with identical `out = 2,256` and `FRESH: 538 -> 537`, suggesting either a finite fuel countdown (`FRESH` hitting `0`) or a fixed-arity `arity = 11` 1-parameter wrapper `W^[k]` repeating every `~1.734 × 10^8` megas.
-- Across all of `L0..L19` (`516,560,652` megas = `1.30 × 10^15` depths), an entire `L19` block reads only `141..205` `EnvNode`s (`< 0.5%` of `ch[4]`) while all four bedrock hashes `ch[0..3]` (`21,054` nodes) remain bit-for-bit frozen.
-
-### Why it failed — exact wall
-Pushing the exact zero-MRU trajectory `900,000×` past Scale 2 across Scale 3 (`fv = 3`) to **`M = 1,667,551,249,908,057,523,618,508` megas (`1.668 × 10^24` megas, ~`L51`)** and **`d = 4,025,739,872,330,741,046,712,050,027,921` verified shortcut Böhm-tree depths (`4.026 × 10^30`, `~1.89 × 10^32` greedy depths)** falsified **both** finite `SELF-COVER` and fixed-arity 1-parameter `W^[k]`:
-- **Zero leaves and zero finite `SELF-COVER`:** `HIT_LEAF = 0`, `self_covers = 0`, `head = x182`, `old_fv = 2,300`, and bedrock hashes `ch[0..3]` stayed bit-for-bit identical from `M = 140` to `M = 1.60 × 10^24`.
-- **`FRESH` stabilizes (NOT a depleting fuel countdown):** At Scale 3 `L0#416` (`M = 308,336,671,225,935,873,206`), `dd = 6549`, `out = 2,256`, **`FRESH = 537`**, with **`2,256 / 2,256` (zero diffs) OutNodes structurally identical to Scale 2 `L0#172`**. Neighbor `L0#414` (`FRESH = 536`) differs only at `out[13]` due to `pick[15]` (`beta = 16`) vs `pick[14]` (`beta = 15`), and the entire Scale-3 base-3 carry ladder (`L0#426..#510`, `M = 2.57 × 10^21 .. 1.65 × 10^24`) preserves exact `out` (`1232..2271`) and `FRESH` (`294..542`) with zero loss.
-- **Growing rigid-variable arity (`11 -> 11 -> 19`) falsifies fixed-arity 1-parameter `W^[k]`:** Contrary to the constant-arity prediction (`pat = 267`, `reads = 112`, `fv[2]` arity `11`), Scale 3 `fv[2] = x60960319` jumps to **arity `19` (`11 + 8`)**, yielding `pat = 281 (+77)`, `reads = 116 (+25)` at `L0#414/#416`, and scale ratio `M_S3 / M_S2 = 1.327 × 10^10` (**`76.5×` larger** than `M_S2 / M_S1 = 1.734 × 10^8`).
-
-### Reproducible evidence
-- Zero-MRU exact-order trajectory (`L0#70 -> L0#172 -> L0#414/#416`, `M = 1.668 × 10^24`, `d = 4.026 × 10^30`): `100%` alpha-exact raw Krivine replay verification (`mac == raw == learned: true`) on every logged `fv = 3` rule.
-- Independent MRU-24 shortcut run reaching `L0#400..#410` (`fv = 3`, `fv2` arity `19`, `M = 1.009 × 10^20 .. 5.909 × 10^20`, `d = 1.250 × 10^27`): `11/11` `fv = 3` rules raw-Krivine verified and `304/304` MRU multi-match divergences verified alpha-exact against sub-rule trees.
-- Live-skeleton census across `L0..L19`: `~530` distinct used rules across Scale 1 (`~120–160` with inductive trit-carry factoring); Lean 4.37.0 `ParamHoleReturn` PoC (`PlusSub.trans` + `O(1)` `base3_carry_block` for `3^17` transitions) kernel-checked cleanly with zero `sorry` and standard axioms only, confirming the obstruction is specifically the **2-parameter growing-arity invariant**, not Lean proof size.
-
-### Condition to reopen
-Formulate and verify in Lean 4 a **2-parameter (fast-growing-hierarchy) `ParamHoleReturn` invariant** parameterized jointly by `(scale k, rigid-variable arity / counter-width m)` that accounts for the `11 -> 11 -> 19` arity jump and growing scale ratio (validating the framework first on simpler constant-arity `lambda-I` telescopic siblings in `[0, 1B)` such as `LID 547191081` / `BLC45#26`).
+## 7. Root-Only GAL Sharing-Graph Cycle Hashes on $\lambda K$ Nets
+- **Attempt:** Detect non-termination across the `153` unique `v1.2.0-rc2` survivors (`115` $\lambda K$, `38` $\lambda I$) by hashing the root-reachable component of an eager Gonthier–Abadi–Lévy sharing graph (`canonical_graph_signature`, `cycle_every = 10`).
+- **Exact wall:** All `17 / 17` reported `EXACT_GRAPH_CYCLE` hits were **false positives on $\lambda K$ terms** (`beta: k → k+1`). On $\lambda K$ nets, `Era` nodes disconnect garbage components; while eager GAL reduces active pairs inside disconnected garbage, the root-reachable component stays unchanged across ticks, triggering a spurious cycle match. Re-running all `17` with `cycle_every = 0` showed continued active reduction (`beta = 211 .. 97,919`).
+- **Condition to reopen:** Restrict root-only graph-isomorphism cycle checks strictly to $\lambda I$ nets (zero `Era`), or explicitly garbage-collect unreachable components / hash all live components before comparing states.
