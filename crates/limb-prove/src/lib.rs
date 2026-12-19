@@ -88,3 +88,4 @@ pub mod relay;
 pub mod tau_marks;
 pub mod towers2;
 pub mod typed;
+pub mod word_machines;
