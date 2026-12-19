@@ -900,14 +900,7 @@ fn try_rate_on(
     me: usize,
 ) -> Option<IndexedMarkCert> {
     const POLS: [Policy2; 8] = [
-        PlainSub,
-        MidClamp,
-        MidClamp2,
-        ParityClamp,
-        SumShift(0),
-        SumShift(1),
-        SumShift(2),
-        Sum1_2,
+        PlainSub, MidClamp, MidClamp2, ParityClamp, SumShift(0), SumShift(1), SumShift(2), Sum1_2,
     ];
     try_strip(lid, cur, pre, ml, me, |ce, _, _| {
         POLS.iter()
@@ -916,7 +909,7 @@ fn try_rate_on(
     })
 }
 
-fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
+fn find_im(lid: u64, root: SchemeTerm, deep: bool) -> Option<IndexedMarkCert> {
     let mut chain = vec![(Vec::new(), root.clone())];
     {
         let (mut cur, mut pre) = (root.clone(), Vec::new());
@@ -924,9 +917,7 @@ fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
             if let Some(c) = try_rate_on(lid, &cur, &pre, 4, 4) {
                 return Some(c);
             }
-            let Some((p, nxt)) = leftmost_step(&cur) else {
-                break;
-            };
+            let Some((p, nxt)) = leftmost_step(&cur) else { break };
             pre.push(p);
             cur = nxt;
             chain.push((pre.clone(), cur.clone()));
@@ -940,9 +931,19 @@ fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
             return Some(c);
         }
     }
-    for f in [synth_finite_fast, synth_finite_deep, synth_peel_gfp] {
-        for idx in [1usize, 0, 2] {
+    type SynthFn = fn(&SchemeTerm, usize, usize) -> Option<IndexedMarkKind>;
+    let engines: &[SynthFn] = if deep {
+        &[synth_finite_fast, synth_finite_deep, synth_peel_gfp]
+    } else {
+        &[synth_finite_fast]
+    };
+    let idxs = [1usize, 0, 2];
+    for &f in engines {
+        for (k, &idx) in idxs.iter().enumerate() {
             if let Some((pre, cur)) = chain.get(idx) {
+                if idxs[..k].iter().any(|&j| chain.get(j).is_some_and(|(_, p)| p == cur)) {
+                    continue;
+                }
                 if let Some(c) = try_strip(lid, cur, pre, 1, 0, f) {
                     return Some(c);
                 }
@@ -956,9 +957,7 @@ fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
         (HashSet::from([root.clone()]), Vec::new(), String::from("r"));
     collect_redexes(&root, &mut buf, &mut paths);
     for p in paths.into_iter().take(12) {
-        let Some(next) = contract(&root, &p).filter(|n| n.fits_budget(256)) else {
-            continue;
-        };
+        let Some(next) = contract(&root, &p).filter(|n| n.fits_budget(256)) else { continue };
         if vis.insert(next.clone()) {
             if let Some(c) = try_rate_on(lid, &next, &[p], 3, 3) {
                 return Some(c);
@@ -970,10 +969,20 @@ fn find_im(lid: u64, root: SchemeTerm) -> Option<IndexedMarkCert> {
 
 /// Search for a `Tag R` or `Tag I` indexed-mark divergence certificate on a closed `Node` slice.
 pub fn find_indexed_mark_nodes(tree: &[Node]) -> Option<IndexedMarkCert> {
-    find_im(0, nodes_to_term(tree)?)
+    find_im(0, nodes_to_term(tree)?, true)
+}
+
+/// Fast `Tag R` or `Tag I` search on `&[Node]` (rate-guard + templates + `synth_finite_fast`).
+pub fn find_indexed_mark_fast_nodes(tree: &[Node]) -> Option<IndexedMarkCert> {
+    find_im(0, nodes_to_term(tree)?, false)
 }
 
 /// Search for a `Tag R` or `Tag I` indexed-mark divergence certificate for closed natural rank `lid`.
 pub fn find_indexed_mark(lid: u64) -> Option<IndexedMarkCert> {
-    find_im(lid, decode_term(lid)?)
+    find_im(lid, decode_term(lid)?, true)
+}
+
+/// Fast `Tag R` or `Tag I` search for closed natural rank `lid` (skips deep GFP and peel GFP).
+pub fn find_indexed_mark_fast(lid: u64) -> Option<IndexedMarkCert> {
+    find_im(lid, decode_term(lid)?, false)
 }

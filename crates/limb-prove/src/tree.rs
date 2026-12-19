@@ -80,9 +80,13 @@ impl TreeProver {
         }
     }
 
-    /// Run the 8-stage normalization and divergence proving cascade on `input` (`context = 0`),
-    /// matching [`prove_tree`] 1:1 while reusing warm internal state.
-    pub fn prove(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof {
+    fn prove_mode(
+        &mut self,
+        input: &[Node],
+        opts: &TreeProveOpts,
+        run_sat: bool,
+        fast_peel: bool,
+    ) -> TreeProof {
         prove_tree_inner(
             &mut self.engine,
             &mut self.scratch,
@@ -92,23 +96,26 @@ impl TreeProver {
             input,
             opts,
             0,
-            true,
+            run_sat,
+            fast_peel,
         )
+    }
+
+    /// Run the 8-stage normalization and divergence proving cascade on `input` (`context = 0`),
+    /// matching [`prove_tree`] 1:1 while reusing warm internal state.
+    pub fn prove(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof {
+        self.prove_mode(input, opts, true, false)
     }
 
     /// Run [`Self::prove`] without Stage-7 CDCL SAT synthesis (for fast subterm peeling).
     pub fn prove_no_sat(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof {
-        prove_tree_inner(
-            &mut self.engine,
-            &mut self.scratch,
-            &mut self.curated_arena,
-            Some(&self.curated_plan),
-            Some(&mut self.arena_calls),
-            input,
-            opts,
-            0,
-            false,
-        )
+        self.prove_mode(input, opts, false, false)
+    }
+
+    /// Fast peel prover for non-root subterms: skips SAT, deep `indexed_marks`,
+    /// `extended_plan(4, 2000)`, and `schemes` while preserving all fast Stage-0..5 provers.
+    pub fn prove_fast_peel(&mut self, input: &[Node], opts: &TreeProveOpts) -> TreeProof {
+        self.prove_mode(input, opts, false, true)
     }
 }
 
@@ -282,6 +289,7 @@ pub fn prove_tree(tree: &[Node], opts: &TreeProveOpts) -> TreeProof {
         opts,
         0,
         true,
+        false,
     )
 }
 
@@ -390,6 +398,7 @@ fn prove_tree_inner(
     opts: &TreeProveOpts,
     depth: u8,
     run_sat: bool,
+    fast_peel: bool,
 ) -> TreeProof {
     // Entry: peel dead outer lambdas and lift the inner proof back cleanly.
     let dead = peel::dead_outer_lams(tree);
@@ -405,6 +414,7 @@ fn prove_tree_inner(
             opts,
             depth,
             run_sat,
+            fast_peel,
         );
         return lift_dead_lams_proof(&peeled, dead, inner);
     }
@@ -458,7 +468,7 @@ fn prove_tree_inner(
         return TreeProof::NormalSymbolic { symbol, work };
     }
 
-    // Stage 3: Curated RouteArena (`HeadLinear`, `LightLinear`, `BestFirst`).
+    // Stage 3: Curated RouteArena (`HeadLinear`, `LightLinear`, plus `BestFirst` on full runs).
     if let Some(calls) = arena_calls.as_deref_mut() {
         *calls += 1;
         if *calls > ARENA_RESET_CALLS {
@@ -467,20 +477,21 @@ fn prove_tree_inner(
         }
     }
     if let Some(root) = curated_arena.load_nodes(tree) {
-        let chain = [
+        const FULL_CHAIN: &[(RouteMode, usize, usize)] = &[
             (RouteMode::HeadLinear, 256, 2048),
             (RouteMode::LightLinear, 256, 2048),
             (RouteMode::BestFirst, 96, 1024),
         ];
-        if let Some(out) = curated_arena.find_chain(0, root, &chain, tables::catalog()) {
+        let chain = if fast_peel { &FULL_CHAIN[..2] } else { FULL_CHAIN };
+        if let Some(out) = curated_arena.find_chain(0, root, chain, tables::catalog()) {
             return TreeProof::Divergent {
                 cert: route_outcome_to_cert(out, TableCatalog::Curated),
             };
         }
     }
 
-    // Stage 4: Cheap compact tree grammar normalization.
-    let cheap_work = 16_384.min(opts.grammar_work);
+    // Stage 4: Cheap compact tree grammar normalization (skipped in `fast_peel` divergence probe).
+    let cheap_work = if fast_peel { 0 } else { 16_384.min(opts.grammar_work) };
     if cheap_work > 0 {
         let cheap_budget = Budget {
             work: cheap_work,
@@ -492,7 +503,7 @@ fn prove_tree_inner(
     }
 
     // Stage 4.5: Pure-beta ExponentStack (`BExp`) and fast EndoClasses (`BEndo`) after exact-size grammar.
-    if opts.grammar_work > 0 {
+    if !fast_peel && opts.grammar_work > 0 {
         if let Some(es) = exponent_stack::prove_exponent_stack_nodes(tree) {
             return TreeProof::NormalCompact {
                 method: "exponent_stack",
@@ -569,58 +580,68 @@ fn prove_tree_inner(
             cert: TreeCert::IsoPump(cert),
         };
     }
-    if let Some(cert) = hole_return::find_hole_return_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::HoleReturn(cert),
-        };
+    if let Some(cert) = (!fast_peel)
+        .then(|| hole_return::find_hole_return_nodes(tree))
+        .flatten()
+    {
+        return TreeProof::Divergent { cert: TreeCert::HoleReturn(cert) };
     }
-    if let Some(cert) = indexed_marks::find_indexed_mark_nodes(tree) {
-        return TreeProof::Divergent {
-            cert: TreeCert::IndexedMark(cert),
-        };
+    let im_hit = if fast_peel {
+        indexed_marks::find_indexed_mark_fast_nodes(tree)
+    } else {
+        indexed_marks::find_indexed_mark_nodes(tree)
+    };
+    if let Some(cert) = im_hit {
+        return TreeProof::Divergent { cert: TreeCert::IndexedMark(cert) };
     }
-    if let Some(cert) = patterns::find_pattern_nodes(tree, opts.deep) {
-        return TreeProof::Divergent {
-            cert: TreeCert::Pattern(cert),
-        };
+    if let Some(cert) = (!fast_peel)
+        .then(|| patterns::find_pattern_nodes(tree, opts.deep))
+        .flatten()
+    {
+        return TreeProof::Divergent { cert: TreeCert::Pattern(cert) };
     }
 
     // Stage 6: Tier-3 extended 2,000 tables (+ fresh RouteArena on `--deep`).
-    let ext_rounds = opts.dev_rounds.max(4);
-    if let Some(tp) = scratch.find_nodes(tree, &extended_plan(ext_rounds, 2000), false) {
-        return table_div(TableCatalog::Extended, tp.rounds, tp.kind);
-    }
-    if opts.deep {
-        if let Some(cert) = wide_table_search(
-            tree,
-            &extended_fast_catalog()[..320],
-            TableCatalog::Extended,
-            ext_rounds,
-        ) {
-            return TreeProof::Divergent { cert };
+    if !fast_peel {
+        let ext_rounds = opts.dev_rounds.max(4);
+        if let Some(tp) = scratch.find_nodes(tree, &extended_plan(ext_rounds, 2000), false) {
+            return table_div(TableCatalog::Extended, tp.rounds, tp.kind);
         }
-        // Fresh RouteArena prevents memo-cache aliasing between curated and extended catalogs.
-        let mut ext_arena = RouteArena::default();
-        if let Some(root) = ext_arena.load_nodes(tree) {
-            let ext_chain = [
-                (RouteMode::BestFirst, 96, 2048),
-                (RouteMode::FullStrategies, 128, 2048),
-            ];
-            if let Some(out) = ext_arena.find_chain(0, root, &ext_chain, &extended_tables()[..320])
-            {
-                return TreeProof::Divergent {
-                    cert: route_outcome_to_cert(out, TableCatalog::Extended),
-                };
+        if opts.deep {
+            if let Some(cert) = wide_table_search(
+                tree,
+                &extended_fast_catalog()[..320],
+                TableCatalog::Extended,
+                ext_rounds,
+            ) {
+                return TreeProof::Divergent { cert };
+            }
+            // Fresh RouteArena prevents memo-cache aliasing between curated and extended catalogs.
+            let mut ext_arena = RouteArena::default();
+            if let Some(root) = ext_arena.load_nodes(tree) {
+                let ext_chain = [
+                    (RouteMode::BestFirst, 96, 2048),
+                    (RouteMode::FullStrategies, 128, 2048),
+                ];
+                if let Some(out) =
+                    ext_arena.find_chain(0, root, &ext_chain, &extended_tables()[..320])
+                {
+                    return TreeProof::Divergent {
+                        cert: route_outcome_to_cert(out, TableCatalog::Extended),
+                    };
+                }
             }
         }
     }
 
     // Stage 7: Parametric schemes, deep CDCL SAT, deep LambdaI/CTL, and required-subterm `BW` wrap.
-    let (limit, cap) = if opts.deep { (128, 4096) } else { (64, 2048) };
-    if let Some(cert) = schemes::find_scheme_nodes(tree, limit, cap, opts.deep) {
-        return TreeProof::Divergent {
-            cert: TreeCert::Scheme(cert),
-        };
+    if !fast_peel {
+        let (limit, cap) = if opts.deep { (128, 4096) } else { (64, 2048) };
+        if let Some(cert) = schemes::find_scheme_nodes(tree, limit, cap, opts.deep) {
+            return TreeProof::Divergent {
+                cert: TreeCert::Scheme(cert),
+            };
+        }
     }
     if opts.deep {
         if let Some(cert) = ind_schemes::find_ind_scheme_nodes(tree) {
@@ -706,6 +727,7 @@ fn prove_tree_inner(
                     &sub_opts,
                     depth + 1,
                     false,
+                    true,
                 ) {
                     if let Some(inner_blc) = blc::format_blc(&sub) {
                         if let Some(wrapped) =
@@ -744,6 +766,9 @@ fn prove_tree_inner(
     }
 
     // Stage 8: Full compact tree grammar, deep demand normalizer, and strictly-last STLC typing.
+    if fast_peel {
+        return TreeProof::Unknown;
+    }
     if opts.grammar_work > cheap_work {
         if let Some(form) = engine.normalize_compact_tree(tree, 0, full_budget) {
             return compact_proof(form);

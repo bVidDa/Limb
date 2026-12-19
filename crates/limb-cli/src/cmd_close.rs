@@ -5,7 +5,7 @@ use limb_codec::{edges, lid, Node, Rank};
 use limb_prove::cert::{format_route_batch, DivergenceCert};
 use limb_prove::counter_ir::{extract_counter_ir_lid, ExtractOpts, TraceProfile};
 use limb_prove::counter_marks::{find_counter_mark, format_counter_mark_batch, CounterMarkCert};
-use limb_prove::counter_marks_synth::synth_counter_mark;
+use limb_prove::counter_marks_synth::{synth_counter_mark, synth_counter_mark_fast_nodes};
 use limb_prove::demand_pos::{
     demand_eval_eager_nodes, demand_status, prove_normal_demand, DemandStatus,
 };
@@ -14,8 +14,10 @@ use limb_prove::extended_tables::{
 };
 use limb_prove::fast::{fast_catalog, Scratch};
 use limb_prove::ind_schemes::{find_ind_scheme, format_ind_scheme_batch, IndSchemeCert};
-use limb_prove::indexed_marks::sat::synth_tag_i;
-use limb_prove::indexed_marks::{find_indexed_mark, format_indexed_mark_batch, IndexedMarkCert};
+use limb_prove::indexed_marks::sat::{synth_tag_i, synth_tag_i_fast_nodes};
+use limb_prove::indexed_marks::{
+    find_indexed_mark, find_indexed_mark_fast, format_indexed_mark_batch, IndexedMarkCert,
+};
 use limb_prove::memory::DivergenceMemory;
 use limb_prove::patterns::{
     find_pattern, find_pattern_demand_guided, format_pattern_batch, PatternCert,
@@ -37,10 +39,18 @@ use std::path::Path;
 use std::time::Instant;
 
 const DEMAND_TRIAGE_WORK: usize = 50_000;
+const DEMAND_TRIAGE_WORK_FAST: usize = 10_000;
 const DEMAND_VAR_WORK: usize = 3_000_000;
 const BRIDGE_MAX_DEPTH: usize = 3;
 const BRIDGE_MAX_STATES: usize = 48;
 const BRIDGE_MAX_NODES: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseMode {
+    Fast,
+    Default,
+    Deep,
+}
 
 struct CloseOpts<'a> {
     input_path: &'a str,
@@ -48,7 +58,7 @@ struct CloseOpts<'a> {
     signs_path: Option<&'a str>,
     known_path: Option<&'a str>,
     limit: Option<u64>,
-    deep_patterns: bool,
+    mode: CloseMode,
 }
 
 #[derive(Default)]
@@ -87,7 +97,7 @@ fn parse_args(args: &[String]) -> Result<CloseOpts<'_>, String> {
     let mut signs_path: Option<&str> = None;
     let mut known_path: Option<&str> = None;
     let mut limit: Option<u64> = None;
-    let mut deep_patterns = true;
+    let mut mode = CloseMode::Default;
 
     let mut i = 0;
     while i < args.len() {
@@ -113,8 +123,8 @@ fn parse_args(args: &[String]) -> Result<CloseOpts<'_>, String> {
                         .map_err(|_| "invalid --limit")?,
                 );
             }
-            "--fast" => deep_patterns = false,
-            "--deep" => deep_patterns = true,
+            "--fast" => mode = CloseMode::Fast,
+            "--deep" => mode = CloseMode::Deep,
             flag if flag.starts_with('-') => return Err(format!("unknown close flag: {flag}")),
             pos => {
                 if input_path.is_some() {
@@ -132,7 +142,7 @@ fn parse_args(args: &[String]) -> Result<CloseOpts<'_>, String> {
         signs_path,
         known_path,
         limit,
-        deep_patterns,
+        mode,
     })
 }
 
@@ -249,10 +259,14 @@ struct Stage3Out {
 
 /// Stage 3: ALL 2,000 extended tables (`Scratch::find_deep`) + wide-term table fallback +
 /// curated `BestFirst`/`FullStrategies` (`find_fast_chain`) + extended `BestFirst`.
-fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
+fn stage3_extended_and_curated(lids: &[u64], fast: bool) -> Stage3Out {
     const CUR_CHAIN: &[(RouteMode, usize, usize)] = &[
         (RouteMode::BestFirst, 256, 4096),
         (RouteMode::FullStrategies, 256, 4096),
+    ];
+    const CUR_CHAIN_FAST: &[(RouteMode, usize, usize)] = &[
+        (RouteMode::BestFirst, 96, 1024),
+        (RouteMode::FullStrategies, 96, 1024),
     ];
     let all_ext = extended_tables();
     let plan = extended_plan(4, all_ext.len());
@@ -316,9 +330,10 @@ fn stage3_extended_and_curated(lids: &[u64]) -> Stage3Out {
 
     // Curated 461-table BestFirst + FullStrategies via shared RouteArena (`find_fast_chain`).
     let curated = tables::catalog();
+    let cur_chain = if fast { CUR_CHAIN_FAST } else { CUR_CHAIN };
     let cur_hits: Vec<(u64, Option<RouteOutcome>)> = after_wide
         .par_iter()
-        .map(|&lid| (lid, find_fast_chain(lid, CUR_CHAIN, curated)))
+        .map(|&lid| (lid, find_fast_chain(lid, cur_chain, curated)))
         .collect();
     let (mut routes, mut after_cur) = (Vec::new(), Vec::new());
     for (lid, out) in cur_hits {
@@ -497,7 +512,31 @@ struct Stage4Out {
     remaining: Vec<u64>,
 }
 
-/// Stage 4: (a) cheap `demand_status(50k)` triage (`Normal` -> `late_pos`, `HeadLoop`/`NfLoop` ->
+fn partition_hits<T>(
+    hits: Vec<(u64, Option<T>)>,
+    closed: &mut HashSet<u64>,
+    out: &mut Vec<T>,
+) -> Vec<u64> {
+    let mut rem = Vec::new();
+    for (lid, hit) in hits {
+        match hit {
+            Some(c) => {
+                closed.insert(lid);
+                out.push(c);
+            }
+            None => rem.push(lid),
+        }
+    }
+    rem
+}
+
+fn with_lid_nodes<T>(lid: u64, f: impl FnOnce(&[Node]) -> Option<T>) -> Option<T> {
+    let mut tree = Vec::new();
+    lid::decode(lid, 0, &mut tree)?;
+    f(&tree)
+}
+
+/// Stage 4: (a) cheap `demand_status` triage (`10k` in `--fast`, `50k` + eager in default),
 /// `find_pattern_demand_guided`), (b) `find_counter_mark` + `find_ind_scheme` + `find_scheme_multiphase`,
 /// (c) `synth_counter_mark` (merged into `countermarks.txt`), (d) trimmed `synth_safe_deep`,
 /// (e) `DivergenceMemory` + bitset bridges, (f) `prove_normal_demand(3M)` on `TraceProfile::Variable`.
@@ -506,19 +545,26 @@ fn stage4_synth_schemes_bridges_demand(
     closed_so_far: &HashSet<u64>,
     opts: &CloseOpts<'_>,
 ) -> Result<Stage4Out, String> {
-    let deep = opts.deep_patterns;
+    let mode = opts.mode;
+    let deep = mode == CloseMode::Deep;
+    let fast = mode == CloseMode::Fast;
     let mut closed_now = closed_so_far.clone();
 
-    // (a) Cheap demand_status(50_000) triage + demand-guided exact patterns for detected loopers.
+    // (a) Cheap demand_status triage (`10k` in `--fast`, `50k` + eager retry in default/deep).
     enum TriageHit {
         Normal,
         Pattern(PatternCert),
         Open,
     }
+    let tri_work = if fast {
+        DEMAND_TRIAGE_WORK_FAST
+    } else {
+        DEMAND_TRIAGE_WORK
+    };
     let tri_hits: Vec<(u64, TriageHit)> = lids
         .par_iter()
         .map(|&lid| {
-            let hit = match demand_status(lid, DEMAND_TRIAGE_WORK) {
+            let hit = match demand_status(lid, tri_work) {
                 DemandStatus::Normal(_) => TriageHit::Normal,
                 DemandStatus::HeadLoop(w) | DemandStatus::NfLoop(w) => {
                     match find_pattern_demand_guided(lid, w) {
@@ -526,7 +572,7 @@ fn stage4_synth_schemes_bridges_demand(
                         None => TriageHit::Open,
                     }
                 }
-                DemandStatus::BudgetExhausted => {
+                DemandStatus::BudgetExhausted if !fast => {
                     let mut tree = Vec::new();
                     if lid::decode(lid, 0, &mut tree).is_some()
                         && matches!(
@@ -539,6 +585,7 @@ fn stage4_synth_schemes_bridges_demand(
                         TriageHit::Open
                     }
                 }
+                DemandStatus::BudgetExhausted => TriageHit::Open,
             };
             (lid, hit)
         })
@@ -558,161 +605,123 @@ fn stage4_synth_schemes_bridges_demand(
         }
     }
 
-    // (b) Fast counter-mark automata (`Tag G`/`Tag P`), inductive schemes, and multi-phase schemes.
-    let cm_hits: Vec<(u64, Option<CounterMarkCert>)> = rem
-        .par_iter()
-        .map(|&lid| (lid, find_counter_mark(lid)))
-        .collect();
-    let (mut counter_marks, mut after_cm) = (Vec::new(), Vec::new());
-    for (lid, hit) in cm_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                counter_marks.push(c);
-            }
-            None => after_cm.push(lid),
-        }
-    }
+    // (b) Fast counter-mark automata (`Tag G`/`Tag P`), indexed marks, towers2, inductive & multi-phase schemes.
+    let (mut counter_marks, mut indexed_marks, mut towers2, mut ind_schemes, mut schemes) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let cm_hits: Vec<_> = rem.par_iter().map(|&lid| (lid, find_counter_mark(lid))).collect();
+    let after_cm = partition_hits(cm_hits, &mut closed_now, &mut counter_marks);
 
-    let im_hits: Vec<(u64, Option<IndexedMarkCert>)> = after_cm
+    let im_hits: Vec<_> = after_cm
         .par_iter()
-        .map(|&lid| (lid, find_indexed_mark(lid)))
+        .map(|&lid| (lid, if deep { find_indexed_mark(lid) } else { find_indexed_mark_fast(lid) }))
         .collect();
-    let (mut indexed_marks, mut after_im) = (Vec::new(), Vec::new());
-    for (lid, hit) in im_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                indexed_marks.push(c);
-            }
-            None => after_im.push(lid),
-        }
-    }
-    indexed_marks.sort_by_key(|c| c.lid);
+    let after_im = partition_hits(im_hits, &mut closed_now, &mut indexed_marks);
 
-    let t2_hits: Vec<(u64, Option<Towers2Cert>)> = after_im
-        .par_iter()
-        .map(|&lid| (lid, find_towers2(lid)))
-        .collect();
-    let (mut towers2, mut after_t2) = (Vec::new(), Vec::new());
-    for (lid, hit) in t2_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                towers2.push(c);
-            }
-            None => after_t2.push(lid),
-        }
-    }
+    let t2_hits: Vec<_> = after_im.par_iter().map(|&lid| (lid, find_towers2(lid))).collect();
+    let after_t2 = partition_hits(t2_hits, &mut closed_now, &mut towers2);
     towers2.sort_by_key(|c| c.lid);
 
-    let ind_hits: Vec<(u64, Option<IndSchemeCert>)> = after_t2
-        .par_iter()
-        .map(|&lid| (lid, find_ind_scheme(lid)))
-        .collect();
-    let (mut ind_schemes, mut after_ind) = (Vec::new(), Vec::new());
-    for (lid, hit) in ind_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                ind_schemes.push(c);
-            }
-            None => after_ind.push(lid),
-        }
-    }
+    let ind_hits: Vec<_> = after_t2.par_iter().map(|&lid| (lid, find_ind_scheme(lid))).collect();
+    let after_ind = partition_hits(ind_hits, &mut closed_now, &mut ind_schemes);
     ind_schemes.sort_by_key(|c| c.lid);
 
-    let sc_hits: Vec<(u64, Option<SchemeCert>)> = after_ind
-        .par_iter()
-        .map(|&lid| (lid, find_scheme_multiphase(lid, 96, 2048)))
-        .collect();
-    let (mut schemes, mut after_sc) = (Vec::new(), Vec::new());
-    for (lid, hit) in sc_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                schemes.push(c);
-            }
-            None => after_sc.push(lid),
+    let after_sc = match mode {
+        CloseMode::Fast => after_ind,
+        CloseMode::Default | CloseMode::Deep => {
+            let (lim, cap) = if deep { (96, 2048) } else { (32, 1024) };
+            let sc_hits: Vec<_> = after_ind
+                .par_iter()
+                .map(|&lid| (lid, find_scheme_multiphase(lid, lim, cap)))
+                .collect();
+            let rem_sc = partition_hits(sc_hits, &mut closed_now, &mut schemes);
+            schemes.sort_by_key(|c| c.lid);
+            rem_sc
         }
-    }
-    schemes.sort_by_key(|c| c.lid);
+    };
 
-    // (c) CDCL SAT `Tag P` counter-mark synthesizer (merged into `countermarks.txt`).
-    let cms_hits: Vec<(u64, Option<CounterMarkCert>)> = after_sc
+    // (c) CDCL SAT `Tag P` counter-mark & `Tag I` synthesizers (fast tiers unless `--deep`).
+    let cms_hits: Vec<_> = after_sc
         .par_iter()
-        .map(|&lid| (lid, synth_counter_mark(lid)))
+        .map(|&lid| {
+            let hit = if deep {
+                synth_counter_mark(lid)
+            } else {
+                with_lid_nodes(lid, synth_counter_mark_fast_nodes).map(|mut c| {
+                    c.lid = lid;
+                    c
+                })
+            };
+            (lid, hit)
+        })
         .collect();
-    let mut after_cms = Vec::new();
-    for (lid, hit) in cms_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                counter_marks.push(c);
-            }
-            None => after_cms.push(lid),
-        }
-    }
+    let after_cms = partition_hits(cms_hits, &mut closed_now, &mut counter_marks);
     counter_marks.sort_by_key(|c| c.lid);
 
-    let ims_hits: Vec<(u64, Option<IndexedMarkCert>)> = after_cms
+    let ims_hits: Vec<_> = after_cms
         .par_iter()
-        .map(|&lid| (lid, synth_tag_i(lid)))
+        .map(|&lid| {
+            let hit = if deep {
+                synth_tag_i(lid)
+            } else {
+                with_lid_nodes(lid, synth_tag_i_fast_nodes).map(|mut c| {
+                    c.lid = lid;
+                    c
+                })
+            };
+            (lid, hit)
+        })
         .collect();
-    let mut after_ims = Vec::new();
-    for (lid, hit) in ims_hits {
-        match hit {
-            Some(c) => {
-                closed_now.insert(c.lid);
-                indexed_marks.push(c);
-            }
-            None => after_ims.push(lid),
-        }
-    }
+    let after_ims = partition_hits(ims_hits, &mut closed_now, &mut indexed_marks);
     indexed_marks.sort_by_key(|c| c.lid);
 
-    // (d) Tier-1 `synth_safe` (`Verify.lean` + `Intersections.lean`, bounded conflict cap).
-    let synth_hits: Vec<(u64, Option<SynthCert>)> = after_ims
-        .par_iter()
-        .map(|&lid| (lid, synth_safe(lid, if deep { 3 } else { 2 })))
-        .collect();
+    // (d) Tier-1 `synth_safe` (`Verify.lean` + `Intersections.lean`, skipped in `--fast`).
     let (mut synth_safe_vec, mut intersections, mut rem) = (Vec::new(), Vec::new(), Vec::new());
-    for (lid, hit) in synth_hits {
-        match hit {
-            Some(SynthCert::Safe { lid, paths, table }) => {
-                closed_now.insert(lid);
-                synth_safe_vec.push((lid, paths, table));
+    if fast {
+        rem = after_ims;
+    } else {
+        let synth_pre = if deep { 3 } else { 1 };
+        let synth_hits: Vec<(u64, Option<SynthCert>)> = after_ims
+            .par_iter()
+            .map(|&lid| (lid, synth_safe(lid, synth_pre)))
+            .collect();
+        for (lid, hit) in synth_hits {
+            match hit {
+                Some(SynthCert::Safe { lid, paths, table }) => {
+                    closed_now.insert(lid);
+                    synth_safe_vec.push((lid, paths, table));
+                }
+                Some(SynthCert::Inter(ic)) => {
+                    closed_now.insert(ic.lid);
+                    intersections.push(ic);
+                }
+                None => rem.push(lid),
             }
-            Some(SynthCert::Inter(ic)) => {
-                closed_now.insert(ic.lid);
-                intersections.push(ic);
-            }
-            None => rem.push(lid),
         }
+        synth_safe_vec.sort_by_key(|c| c.0);
+        intersections.sort_by_key(|c| c.lid);
     }
-    synth_safe_vec.sort_by_key(|c| c.0);
-    intersections.sort_by_key(|c| c.lid);
 
     // (e) Closed-subtree WHNF / non-normalization divergence memory (`memory.txt`) + bitset bridges.
-    let mut mem = DivergenceMemory::new();
-    mem.seed_canonical();
-    for sc in &schemes {
-        mem.seed_scheme(sc);
-    }
-    let mut mem_closed: HashSet<u64> = HashSet::new();
-    for &lid in &rem {
-        if mem.propose(lid, 32, 2048, true).is_some() {
-            mem_closed.insert(lid);
-            closed_now.insert(lid);
+    let (mut memory_count, mut memory_text) = (0usize, String::new());
+    if !fast {
+        let mut mem = DivergenceMemory::new();
+        mem.seed_canonical();
+        for sc in &schemes {
+            mem.seed_scheme(sc);
         }
+        let mut mem_closed: HashSet<u64> = HashSet::new();
+        for &lid in &rem {
+            if mem.propose(lid, 32, 2048, true).is_some() {
+                mem_closed.insert(lid);
+                closed_now.insert(lid);
+            }
+        }
+        memory_count = mem_closed.len();
+        if memory_count > 0 {
+            memory_text = mem.format_lean_for(&mem_closed);
+        }
+        rem.retain(|n| !mem_closed.contains(n));
     }
-    let memory_count = mem_closed.len();
-    let memory_text = if memory_count > 0 {
-        mem.format_lean_for(&mem_closed)
-    } else {
-        String::new()
-    };
-    rem.retain(|n| !mem_closed.contains(n));
 
     let mut bridges_text = String::new();
     let mut bridges_count = 0usize;
@@ -736,26 +745,30 @@ fn stage4_synth_schemes_bridges_demand(
     }
 
     // (f) Late high-work demand normalizer (`3_000_000`) targeted ONLY at `TraceProfile::Variable`.
-    let ir_opts = ExtractOpts {
-        max_events: 1_024,
-        ..ExtractOpts::default()
-    };
-    let pos_hits: Vec<(u64, bool)> = rem
-        .par_iter()
-        .map(|&lid| {
-            let is_var = extract_counter_ir_lid(lid, &ir_opts).is_some_and(|ir| {
-                matches!(ir.profile, TraceProfile::Variable | TraceProfile::Normal)
-            });
-            (lid, is_var && prove_normal_demand(lid, DEMAND_VAR_WORK))
-        })
-        .collect();
     let mut still_open = Vec::new();
-    for (lid, ok) in pos_hits {
-        if ok {
-            late_pos.push(lid);
-        } else {
-            still_open.push(lid);
+    if deep {
+        let ir_opts = ExtractOpts {
+            max_events: 1_024,
+            ..ExtractOpts::default()
+        };
+        let pos_hits: Vec<(u64, bool)> = rem
+            .par_iter()
+            .map(|&lid| {
+                let is_var = extract_counter_ir_lid(lid, &ir_opts).is_some_and(|ir| {
+                    matches!(ir.profile, TraceProfile::Variable | TraceProfile::Normal)
+                });
+                (lid, is_var && prove_normal_demand(lid, DEMAND_VAR_WORK))
+            })
+            .collect();
+        for (lid, ok) in pos_hits {
+            if ok {
+                late_pos.push(lid);
+            } else {
+                still_open.push(lid);
+            }
         }
+    } else {
+        still_open = rem;
     }
     late_pos.sort_unstable();
     Ok(Stage4Out {
@@ -818,7 +831,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     )?;
 
     let (rates, unitaries, mut patterns, rem) =
-        stage2_rates_unitaries_patterns(&rem, opts.deep_patterns);
+        stage2_rates_unitaries_patterns(&rem, opts.mode == CloseMode::Deep);
     closed_so_far.extend(rates.iter().map(|c| c.lid));
     closed_so_far.extend(unitaries.iter().map(|c| c.lid));
     closed_so_far.extend(patterns.iter().map(|c| c.lid));
@@ -827,7 +840,7 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     write_text(out_dir, "rates.txt", &format_rate_batch(&rates))?;
     write_text(out_dir, "unitaries.txt", &format_unitary_batch(&unitaries))?;
 
-    let s3 = stage3_extended_and_curated(&rem);
+    let s3 = stage3_extended_and_curated(&rem, opts.mode == CloseMode::Fast);
     closed_so_far.extend(s3.curated_certs.iter().map(|c| c.lid));
     closed_so_far.extend(s3.ext_certs.iter().map(|c| c.lid));
     closed_so_far.extend(s3.routes.iter().map(|c| c.lid));
@@ -854,8 +867,9 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
 
     // Run fast v1.1.0 + v1.2.0 provers BEFORE heavy Stage-4 CDCL/SAT synthesis so
     // already-closed LIDs skip expensive synthesis and seed `closed_so_far`.
-    let s5 = crate::cmd_close_v11::run_v11_closure(&s3.remaining, out_dir, opts.deep_patterns)?;
-    let s6 = crate::cmd_close_v12::run_v12_closure(&s5.remaining, out_dir, opts.deep_patterns)?;
+    let v11_v12_deep = opts.mode != CloseMode::Fast;
+    let s5 = crate::cmd_close_v11::run_v11_closure(&s3.remaining, out_dir, v11_v12_deep)?;
+    let s6 = crate::cmd_close_v12::run_v12_closure(&s5.remaining, out_dir, v11_v12_deep)?;
     for &lid in &s3.remaining {
         if s6.remaining.binary_search(&lid).is_err() {
             closed_so_far.insert(lid);

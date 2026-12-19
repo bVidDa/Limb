@@ -72,7 +72,7 @@ fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
         if let Some(ec) = endo_classes::prove_endo_fast_nodes(&tree) {
             return Some(PeelHit::Endo(ec.cert.wire));
         }
-        if let TreeProof::Divergent { cert } = prover.prove_no_sat(&peeled, &opts) {
+        if let TreeProof::Divergent { cert } = prover.prove_fast_peel(&peeled, &opts) {
             let peeled_blc = blc::format_blc(&peeled)?;
             let req = format!("r{}", "0".repeat(dead));
             if let Some(wrapped) = TreeCert::try_req_wrap(Vec::new(), req, peeled_blc, cert) {
@@ -88,10 +88,12 @@ fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
         let cert = if req_path == "r" {
             // Skip redundant full-reduct re-proves; only check 2-step Tag-R/I indexed_marks.
             (pre_paths.len() == 2)
-                .then(|| indexed_marks::find_indexed_mark_nodes(&sub).map(TreeCert::IndexedMark))
+                .then(|| {
+                    indexed_marks::find_indexed_mark_fast_nodes(&sub).map(TreeCert::IndexedMark)
+                })
                 .flatten()
         } else {
-            match prover.prove_no_sat(&sub, &opts) {
+            match prover.prove_fast_peel(&sub, &opts) {
                 TreeProof::Divergent { cert } => Some(cert),
                 _ => None,
             }
