@@ -75,6 +75,7 @@ pub use unitaries::{
 };
 
 pub mod bohm_loop;
+pub mod counter_loop;
 pub mod counter_marks;
 pub mod counter_marks_synth;
 pub mod ctl;
