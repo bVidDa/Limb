@@ -4,9 +4,14 @@
 //! deterministic, zero per-LID/BLC hardcoding. Supports all 4 modes verified by
 //! `lean/Theory/BohmLoop.lean` and `lean/Theory/BohmLoopWeak.lean`:
 //! - `IF`   (`GenIterF`: erasing-safe Church-`iterF` K-cancellation via `Height.Stops`)
+//! - `IF2`  (`GenIterF2`: erasing `p = 2, K(b (K c))` K-tower via `Recurrence.endless`)
 //! - `RB1A` (`GenRB-1A`: erasing-safe RigidBranch variant A via `Recurrence.endless`)
 //! - `RB1B` (`GenRB-1B`: erasing-safe RigidBranch variant B via `Recurrence.endless`)
 //! - `PL`   (`PairLoop`: general 1-way pure-beta `lambda-I` self-embedding via `LambdaI.SN`)
+//! - `MPL`  (`MultiHolePairLoop(K)`: multi-hole context `PairLoop` via `BohmLoopMulti`)
+
+#[path = "bohm_loop_multi.rs"]
+mod multi;
 
 use crate::schemes::{nodes_to_scheme_term, SchemeTerm};
 use limb_codec::{blc, lid, Node};
@@ -32,6 +37,11 @@ pub enum BohmLoopCert {
         outer: usize,
         inner: usize,
     },
+    IterF2 {
+        cut: usize,
+        outer: usize,
+        inner: usize,
+    },
     Rb1A {
         nl: usize,
         cut: usize,
@@ -52,16 +62,28 @@ pub enum BohmLoopCert {
         fuel1: usize,
         fuel2: usize,
     },
+    MultiPairLoop {
+        pre_in: bool,
+        pre_steps: usize,
+        sub_path: String,
+        skip_ro: bool,
+        skip_steps: usize,
+        law_in: bool,
+        law_steps: usize,
+        k_bits: String,
+    },
 }
 
 impl BohmLoopCert {
-    /// Wire mode tag (`IF`, `RB1A`, `RB1B`, `PL`).
+    /// Wire mode tag (`IF`, `IF2`, `RB1A`, `RB1B`, `PL`, `MPL`).
     pub fn mode(&self) -> &'static str {
         match self {
             Self::IterF { .. } => "IF",
+            Self::IterF2 { .. } => "IF2",
             Self::Rb1A { .. } => "RB1A",
             Self::Rb1B { .. } => "RB1B",
             Self::PairLoop { .. } => "PL",
+            Self::MultiPairLoop { .. } => "MPL",
         }
     }
 
@@ -69,6 +91,7 @@ impl BohmLoopCert {
     pub fn format_blc(&self, bits: &str) -> String {
         match self {
             Self::IterF { cut, outer, inner } => format!("BBL IF {bits} {cut} {outer} {inner}"),
+            Self::IterF2 { cut, outer, inner } => format!("BBL IF2 {bits} {cut} {outer} {inner}"),
             Self::Rb1A {
                 nl,
                 cut,
@@ -89,16 +112,41 @@ impl BohmLoopCert {
                 fuel1,
                 fuel2,
             } => format!("BBL PL {bits} {lam_idx} {fuel1} {fuel2}"),
+            Self::MultiPairLoop {
+                pre_in,
+                pre_steps,
+                sub_path,
+                skip_ro,
+                skip_steps,
+                law_in,
+                law_steps,
+                k_bits,
+            } => format!(
+                "BBL MPL {bits} {} {pre_steps} {sub_path} {} {skip_steps} {} {law_steps} {k_bits}",
+                usize::from(*pre_in),
+                usize::from(*skip_ro),
+                usize::from(*law_in),
+            ),
         }
     }
 }
 
-/// Search for any `BBL` divergence proof (`IF`, `RB1A`, `RB1B`, `PL`) on a `Node` tape.
+/// Fast `< 0.1 ms` erasing `BBL` search (`IF`, `IF2`, `RB1A`, `RB1B`) safe for `--fast` mode.
+pub fn find_bohm_loop_fast_nodes(nodes: &[Node]) -> Option<BohmLoopCert> {
+    let t = nodes_to_scheme_term(nodes)?;
+    find_iter_f(&t)
+        .or_else(|| find_iter_f2(&t))
+        .or_else(|| find_rb(&t))
+}
+
+/// Search for any `BBL` divergence proof (`IF`, `IF2`, `RB1A`, `RB1B`, `PL`, `MPL`) on a `Node` tape.
 pub fn find_bohm_loop_nodes(nodes: &[Node]) -> Option<BohmLoopCert> {
     let t = nodes_to_scheme_term(nodes)?;
     find_iter_f(&t)
+        .or_else(|| find_iter_f2(&t))
         .or_else(|| find_rb(&t))
         .or_else(|| find_pair_loop(&t))
+        .or_else(|| multi::find_multi_pair_loop(&t))
 }
 
 /// Search for a `BBL` certificate directly from a BLC bitstring.
@@ -315,6 +363,48 @@ fn find_iter_f(t: &SchemeTerm) -> Option<BohmLoopCert> {
                             let (p, tail) = count_app_var0(&rhs);
                             if p >= 3 && *tail == k_var2 {
                                 return Some(BohmLoopCert::IterF { cut, outer, inner });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        u = match head_step(&u) {
+            Some(nu) if term_size_within(&nu, MAX_TERM_SIZE) => nu,
+            _ => break,
+        };
+    }
+    None
+}
+
+fn find_iter_f2(t: &SchemeTerm) -> Option<BohmLoopCert> {
+    let target_rhs = lam(app(
+        Var(1),
+        app(Var(1), lam(app(Var(3), lam(Var(2))))),
+    ));
+    let mut u = t.clone();
+    for cut in 0..=MAX_HEAD_STEPS {
+        let (f, args) = split_apps(&u);
+        let ok_entry = (args.len() == 2 && args[0] == f && args[1] == f)
+            || (args.len() == 1
+                && matches!(args[0], App(f1, f2) if f1.as_ref() == f && f2.as_ref() == f));
+        if closed(0, f) && ok_entry {
+            let mut v = app(f.clone(), Var(0));
+            for outer in 1..=MAX_HEAD_STEPS {
+                v = match head_step(&v) {
+                    Some(nv) if term_size_within(&nv, MAX_TERM_SIZE) => nv,
+                    _ => break,
+                };
+                if let App(v1, h0) = &v {
+                    if **v1 == Var(0) && closed(1, h0) {
+                        let mut w = app(h0.as_ref().clone(), Var(1));
+                        for inner in 1..=MAX_HEAD_STEPS {
+                            w = match head_step(&w) {
+                                Some(nw) if term_size_within(&nw, MAX_TERM_SIZE) => nw,
+                                _ => break,
+                            };
+                            if w == target_rhs {
+                                return Some(BohmLoopCert::IterF2 { cut, outer, inner });
                             }
                         }
                     }
