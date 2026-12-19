@@ -43,9 +43,15 @@ pub enum CompDir {
 
 impl CompDir {
     pub fn as_str(self) -> &'static str {
-        if matches!(self, CompDir::Rev) { "rev" } else { "fwd" }
+        if matches!(self, CompDir::Rev) {
+            "rev"
+        } else {
+            "fwd"
+        }
     }
-    fn is_rev(self) -> bool { matches!(self, CompDir::Rev) }
+    fn is_rev(self) -> bool {
+        matches!(self, CompDir::Rev)
+    }
 }
 
 /// Verified lambda-I tau-marks composition-word cut-loop certificate (`BTM C`).
@@ -61,11 +67,22 @@ pub struct TauMarksCert {
 }
 
 fn join_steps(steps: &[String]) -> String {
-    if steps.is_empty() { "-".into() } else { steps.join(",") }
+    if steps.is_empty() {
+        "-".into()
+    } else {
+        steps.join(",")
+    }
 }
 
 fn join_nats(xs: &[usize]) -> String {
-    if xs.is_empty() { "-".into() } else { xs.iter().map(usize::to_string).collect::<Vec<_>>().join(",") }
+    if xs.is_empty() {
+        "-".into()
+    } else {
+        xs.iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
 }
 
 impl TauMarksCert {
@@ -74,8 +91,13 @@ impl TauMarksCert {
     pub fn format_blc(&self, bits: &str) -> String {
         format!(
             "BTM C {bits} {} {} {} {} {} {} {}",
-            join_steps(&self.pre), self.site, self.dir.as_str(),
-            join_steps(&self.law), self.depth, self.start, join_nats(&self.path),
+            join_steps(&self.pre),
+            self.site,
+            self.dir.as_str(),
+            join_steps(&self.law),
+            self.depth,
+            self.start,
+            join_nats(&self.path),
         )
     }
 }
@@ -147,14 +169,30 @@ struct CompProj {
 
 impl CompProj {
     fn new(rev: bool) -> Self {
-        Self { rev, words: Vec::new(), table: HashMap::new(), mass: Vec::new(), cuts: HashMap::new() }
+        Self {
+            rev,
+            words: Vec::new(),
+            table: HashMap::new(),
+            mass: Vec::new(),
+            cuts: HashMap::new(),
+        }
     }
     fn atom_mass(&self, a: i32) -> usize {
-        if a == A_TOK { 1 } else if a < 0 { 0 } else { self.mass[a as usize] }
+        if a == A_TOK {
+            1
+        } else if a < 0 {
+            0
+        } else {
+            self.mass[a as usize]
+        }
     }
-    fn weight(&self, w: &[i32]) -> usize { w.iter().map(|&a| self.atom_mass(a)).sum() }
+    fn weight(&self, w: &[i32]) -> usize {
+        w.iter().map(|&a| self.atom_mass(a)).sum()
+    }
     fn box_word(&mut self, w: Word) -> i32 {
-        if let Some(&id) = self.table.get(&w) { return id; }
+        if let Some(&id) = self.table.get(&w) {
+            return id;
+        }
         let id = self.words.len() as i32;
         let m = self.weight(&w);
         self.table.insert(w.clone(), id);
@@ -165,8 +203,15 @@ impl CompProj {
     fn double(&mut self, w: &[i32]) -> Word {
         let bw = self.box_word(w.to_vec());
         let mut out = Vec::with_capacity(w.len() * 2 + 2);
-        if self.rev { out.extend_from_slice(&[bw, B_TOK]); out.extend_from_slice(w); out.extend_from_slice(w); }
-        else { out.extend_from_slice(w); out.extend_from_slice(w); out.extend_from_slice(&[bw, B_TOK]); }
+        if self.rev {
+            out.extend_from_slice(&[bw, B_TOK]);
+            out.extend_from_slice(w);
+            out.extend_from_slice(w);
+        } else {
+            out.extend_from_slice(w);
+            out.extend_from_slice(w);
+            out.extend_from_slice(&[bw, B_TOK]);
+        }
         out
     }
     fn act(&mut self, w: &[i32], mut x: Word) -> Option<Word> {
@@ -174,14 +219,23 @@ impl CompProj {
             if a == A_TOK {
                 let j = self.box_word(x);
                 let k = self.box_word(vec![j]);
-                x = if self.rev { vec![k, B_TOK, j, j] } else { vec![j, j, k, B_TOK] };
+                x = if self.rev {
+                    vec![k, B_TOK, j, j]
+                } else {
+                    vec![j, j, k, B_TOK]
+                };
             } else if a == B_TOK {
                 x = vec![self.box_word(x)];
             } else if a >= 0 {
                 let u = &self.words[a as usize];
                 let mut nxt = Vec::with_capacity(x.len() + u.len());
-                if self.rev { nxt.extend_from_slice(&x); nxt.extend_from_slice(u); }
-                else { nxt.extend_from_slice(u); nxt.extend_from_slice(&x); }
+                if self.rev {
+                    nxt.extend_from_slice(&x);
+                    nxt.extend_from_slice(u);
+                } else {
+                    nxt.extend_from_slice(u);
+                    nxt.extend_from_slice(&x);
+                }
                 x = nxt;
             } else {
                 return None;
@@ -198,12 +252,24 @@ impl CompProj {
         self.act(&e, e1)
     }
     fn cut_atom(&mut self, a: i32, depth: usize) -> i32 {
-        if a < 0 { return a; }
-        if depth == 0 { return HOLE_TOK; }
-        if let Some(&res) = self.cuts.get(&(a, depth)) { return res; }
+        if a < 0 {
+            return a;
+        }
+        if depth == 0 {
+            return HOLE_TOK;
+        }
+        if let Some(&res) = self.cuts.get(&(a, depth)) {
+            return res;
+        }
         let src = self.words[a as usize].clone();
-        let mut w: Word = src.into_iter().map(|b| self.cut_atom(b, depth - 1)).collect();
-        if let (Some(i1), Some(i2)) = (w.iter().position(|&t| t == HOLE_TOK), w.iter().rposition(|&t| t == HOLE_TOK)) {
+        let mut w: Word = src
+            .into_iter()
+            .map(|b| self.cut_atom(b, depth - 1))
+            .collect();
+        if let (Some(i1), Some(i2)) = (
+            w.iter().position(|&t| t == HOLE_TOK),
+            w.iter().rposition(|&t| t == HOLE_TOK),
+        ) {
             if i1 < i2 {
                 let mut collapsed = Vec::with_capacity(w.len() - (i2 - i1));
                 collapsed.extend_from_slice(&w[..=i1]);
@@ -216,16 +282,24 @@ impl CompProj {
         id
     }
     fn pieces_into(&self, fuel: usize, w: &[i32], out: &mut Vec<Word>) {
-        if fuel == 0 { return; }
+        if fuel == 0 {
+            return;
+        }
         let mut cur: Word = Vec::new();
         let emit = |v: &mut Word, out: &mut Vec<Word>| {
-            if v.len() > 1 { out.push(v.clone()); }
-            else if v.len() == 1 && v[0] >= 0 { self.pieces_into(fuel - 1, &self.words[v[0] as usize], out); }
+            if v.len() > 1 {
+                out.push(v.clone());
+            } else if v.len() == 1 && v[0] >= 0 {
+                self.pieces_into(fuel - 1, &self.words[v[0] as usize], out);
+            }
             v.clear();
         };
         for &tok in w {
-            if tok == HOLE_TOK { emit(&mut cur, out); }
-            else if tok != B_TOK || !cur.is_empty() { cur.push(tok); }
+            if tok == HOLE_TOK {
+                emit(&mut cur, out);
+            } else if tok != B_TOK || !cur.is_empty() {
+                cur.push(tok);
+            }
         }
         emit(&mut cur, out);
     }
@@ -233,7 +307,12 @@ impl CompProj {
         let raw = self.act(w, vec![HOLE_TOK])?;
         let mut parts = Vec::new();
         self.pieces_into(PIECES_FUEL, &raw, &mut parts);
-        Some(parts.into_iter().map(|p| p.into_iter().map(|a| self.cut_atom(a, depth)).collect()).collect())
+        Some(
+            parts
+                .into_iter()
+                .map(|p| p.into_iter().map(|a| self.cut_atom(a, depth)).collect())
+                .collect(),
+        )
     }
 }
 
@@ -250,9 +329,16 @@ pub fn verify_comp_loop(rev: bool, depth: usize, start: usize, path: &[usize]) -
     let mut target: Option<Word> = None;
     let mut marks = 0usize;
     for (idx, &ch) in path.iter().enumerate() {
-        if idx == start { target = Some(cur.clone()); marks = 0; }
-        let Some(choices) = proj.successors(&cur, depth) else { return false; };
-        let Some(next) = choices.get(ch) else { return false; };
+        if idx == start {
+            target = Some(cur.clone());
+            marks = 0;
+        }
+        let Some(choices) = proj.successors(&cur, depth) else {
+            return false;
+        };
+        let Some(next) = choices.get(ch) else {
+            return false;
+        };
         marks += count_a(&cur);
         cur = next.clone();
     }
@@ -371,14 +457,19 @@ pub fn prove_tau_marks_nodes(nodes: &[Node]) -> Option<TauMarksCert> {
                     if f == a {
                         if let Lam(body) = f.as_ref() {
                             if seen_subs.insert(sub.clone()) && in_scope(0, f) {
-                                if let Some((dir, law)) =
-                                    match_law(body, &rev_target, &fwd_target)
+                                if let Some((dir, law)) = match_law(body, &rev_target, &fwd_target)
                                 {
                                     if let Some((depth, start, path)) =
                                         find_comp_cycle(dir.is_rev())
                                     {
                                         return Some(TauMarksCert {
-                                            pre, site, dir, law, depth, start, path,
+                                            pre,
+                                            site,
+                                            dir,
+                                            law,
+                                            depth,
+                                            start,
+                                            path,
                                         });
                                     }
                                 }

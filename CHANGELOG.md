@@ -2,6 +2,29 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.2.0-rc1] - 2026-12-19
+
+### Added
+- **Six New Pure-β Lean 4.37.0 Provers & Unified `BlcVerifyExt.lean` (`26` BLC Certificate Tags, `59 / 59` Lean Modules / `318 / 318` Theorems):**
+  - **Isolated-Stack Pumps (`BIP`):** `lean/Theory/IsolatedPump.lean` + `crates/limb-prove/src/isolated_pump.rs` (hash-consed weak-head DAG pump certifier; closes BLC 44 Row 5 / LID `239162577` + 1B LIDs `789383673`, `956651505`).
+  - **Explicit-`MTerm` Tau-Marks Calculus (`BTM`):** `lean/Theory/TauMarks.lean` + `crates/limb-prove/src/tau_marks.rs` (`mterm_sn`, `mstep_local_confluence`, `mterm_unique_nf`, composition-word cut-loop verifier; closes BLC 44 Row 12 / LID `262326393`).
+  - **Universal Strong-CBV CEK HoleReturn (`BHR`):** `lean/Theory/HoleReturn.lean` + `crates/limb-prove/src/hole_return.rs` (hash-consed closure meet & coverage certifier; closes BLC 44 Rows 9 & 13 / LID `213555321`, 5 BLC 45 targets, 9 `[0, 1B)` LIDs).
+  - **Weak-Head WordMachines (`BWM`: `DC`/`FC`/`UP`/`TL`/`RS`/`RB`):** 8 Lean modules `lean/Theory/WordMachines*.lean` + `crates/limb-prove/src/word_machines/{mod,dc}.rs` (closes all 7 BLC 44 WordMachines rows + 3 `[0, 1B)` LIDs `274586193`, `358566945`, `358566993`).
+  - **Symbolic ExponentStack Normalization (`BExp`):** `lean/Theory/ExponentStack.lean` + `crates/limb-prove/src/exponent_stack.rs` (closes BLC 44 Row 11 + 2 `[0, 1B)` LIDs).
+  - **EndoClasses Normalization (`BEndo`):** `lean/Theory/EndoClasses{Core,}.lean` + `crates/limb-prove/src/endo_classes{,_cert}.rs` (`Lazy`/`Constant`/`Early` + Sink-Collapse + `E`/`F`/`E2` endomorphisms with pruned topological certificates; upgrades all 10 legacy v1.1.0 `iterate_classes` LIDs + 3 new Sink-Collapse `[0, 1B)` LIDs + 41 BLC 45/46 normalizers to live Lean-verified `BEndo` certs).
+  - **Unified `lean/BlcVerifyExt.lean` & `crates/limb-cli/src/cmd_close_v12.rs`:** Wired all 6 new tags into `BlcVerify.lean` (including `BW`/`BLI L` wrappers and `BlcParallel.lean`), `TreeCert`/`TreeProver`, `limb prove --blc-file`, and `limb close`.
+
+### Changed
+- **24.4× Faster `limb close` & 37× Faster `indexed_marks::gfp`:** Reordered sub-ms provers ahead of `indexed_marks` & SAT in `tree.rs` (moving `ExponentStack`/`EndoClasses` to Stage 4.5 after exact-size compact tree grammar), compiled flat `EvOp` AST with `FxMap` + early-exit saturation in `indexed_marks/gfp.rs`, bounded CDCL conflict budgets in `synth_safe.rs`, upgraded `cmd_close_v11.rs` to Lean-certified `BEndo`, and added `cmd_close_v12.rs` before Stage-4 synthesis (`1,691.8 s → 69.44 s` default, `1,044.8 s → 58.33 s` `--fast`).
+
+### Verified
+- **`BLC 44` (`1,573,331,752` terms):** `frontier44.csv` closed **`12 / 13`** previously open (`13 / 14` rows in `17.23 s`, **`13 / 13` verified live in Lean 4.37.0** in `7.22 s`) → **`1` open (`273275001`, `99.99999994 %`)**.
+- **`BLC 45` (`open45.csv`, `61` open):** closed **`30 / 61` (`49.2 %`)** in `29.85 s` → **`31` open** (`28 / 28` emitted certs verified live in Lean in `0.62 s`).
+- **`BLC 46` (`open46.csv`, `162` open):** closed **`89 / 162` (`54.9 %`)** in `141.89 s` → **`73` open** (`73 / 73` emitted certs verified live in Lean in `28.66 s`).
+- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):** **`69.44 s`** (`24.36×` speedup) closing **`96 / 197` (`48.73 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 32`**, **`[0, 1B): 101` (`99.9999899 %`)**, with **`96 / 96` (`100 %`)** closed LIDs verified live in Lean 4.37.0 (`EXIT=0`); `--fast` closes `70 / 197 → 127` in `58.33 s` (`70 / 70` verified live in Lean).
+- **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `59 / 59` modules (`16` root + `43` Theory), `318 / 318` theorems, `0` warnings, `0` forbidden keywords, standard axioms only; 45-module native `target/lean/limb_verify.exe` built & linked.
+- **Full quality gate (`scripts/fast_check.ps1`, `LIMB_REQUIRE_LEAN=1`):** `35/35` Python tests, `264/264` Rust tests (`259` workspace + `5` `limb-blind`), `clippy -D warnings` clean, `wasm32` clean (6 core crates + `limb-blind`), `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
+
 ## [1.1.0] - 2026-12-17
 
 ### Added

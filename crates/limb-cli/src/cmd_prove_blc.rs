@@ -8,9 +8,12 @@
 
 use limb_ait::certs::{write_blc_pool, BlcCert};
 use limb_codec::{blc, Node};
+use limb_prove::endo_classes;
+use limb_prove::exponent_stack;
 use limb_prove::tables::{self, Table};
 use limb_prove::trap::ProofKind;
 use limb_prove::tree::{TableCatalog, TreeCert, TreeProof, TreeProveOpts, TreeProver};
+use limb_prove::typed;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -169,7 +172,7 @@ pub fn run_prove_blc_file(args: &[String]) -> Result<(), String> {
     let mut open_blc: Vec<String> = Vec::new();
     let mut divergent_count = 0usize;
 
-    for (bits, proof) in bitstrings.into_iter().zip(proofs) {
+    for ((bits, tree), proof) in bitstrings.into_iter().zip(trees).zip(proofs) {
         match proof {
             TreeProof::Normal { cert, .. } => {
                 if certs_out.is_some() {
@@ -179,7 +182,32 @@ pub fn run_prove_blc_file(args: &[String]) -> Result<(), String> {
                 }
                 normal_blc.push(bits);
             }
-            TreeProof::NormalSymbolic { .. } | TreeProof::NormalCompact { .. } => {
+            TreeProof::NormalCompact { method, .. } => {
+                if certs_out.is_some() {
+                    match method {
+                        "exponent_stack" => {
+                            if let Some(es) = exponent_stack::prove_exponent_stack_nodes(&tree) {
+                                extra_certs.push(es.to_wire());
+                            }
+                        }
+                        "endo_classes" | "iterate_classes" => {
+                            if let Some(ec) = endo_classes::prove_endo_nodes(&tree) {
+                                extra_certs.push(ec.cert.wire);
+                            }
+                        }
+                        "simple_type" => {
+                            if let Some(st) =
+                                typed::prove_simple_type_nodes(&tree, opts.dev_rounds.max(4))
+                            {
+                                extra_certs.push(st.format_blc(&bits));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                normal_blc.push(bits);
+            }
+            TreeProof::NormalSymbolic { .. } => {
                 normal_blc.push(bits);
             }
             TreeProof::Divergent { cert } => {

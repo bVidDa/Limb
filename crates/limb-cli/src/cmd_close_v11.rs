@@ -5,8 +5,8 @@
 use limb_ait::certs::write_blc_pool;
 use limb_codec::{blc, lid};
 use limb_prove::ctl::{self, CtlCert};
+use limb_prove::endo_classes;
 use limb_prove::indexed_marks;
-use limb_prove::iterate_classes;
 use limb_prove::lambda_i::{self, LambdaICert};
 use limb_prove::peel;
 use limb_prove::relay::{self, RelayCert};
@@ -48,7 +48,7 @@ fn write_blc_extra_file(dir: &Path, name: &str, lines: &[String]) -> Result<(), 
 
 enum PeelHit {
     Bw(String),
-    IterateClass,
+    Endo(String),
 }
 
 fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
@@ -69,8 +69,8 @@ fn try_peel_lid(lid: u64, prover: &mut TreeProver) -> Option<PeelHit> {
     let dead = peel::dead_outer_lams(&tree);
     if dead > 0 && dead <= 1024 {
         let peeled = peel::peel_dead_lams(&tree, dead);
-        if iterate_classes::prove_iterate_class_nodes(&peeled).is_some() {
-            return Some(PeelHit::IterateClass);
+        if let Some(ec) = endo_classes::prove_endo_fast_nodes(&tree) {
+            return Some(PeelHit::Endo(ec.cert.wire));
         }
         if let TreeProof::Divergent { cert } = prover.prove_no_sat(&peeled, &opts) {
             let peeled_blc = blc::format_blc(&peeled)?;
@@ -117,6 +117,7 @@ pub(crate) fn run_v11_closure(
             "certs_lambdai.txt",
             "certs_ctl.txt",
             "certs_bw.txt",
+            "certs_endo.txt",
             "certs_typed.txt",
         ] {
             write_text(out_dir, name, "")?;
@@ -179,22 +180,22 @@ pub(crate) fn run_v11_closure(
     }
     ctl_certs.sort_by_key(|(id, _)| *id);
 
-    // 4. Fast normalizers FIRST: pure-beta positive IterateClasses + STLC simple typing (`BT`).
-    let ic_hits: Vec<(u64, bool)> = rem
+    // 4. Fast normalizers FIRST: Lean-certified EndoClasses (`BEndo`) + STLC simple typing (`BT`).
+    let ic_hits: Vec<(u64, Option<String>)> = rem
         .par_iter()
         .map(|&id| {
             let mut tree = Vec::new();
-            let ok = lid::decode(id, 0, &mut tree)
-                .is_some_and(|()| iterate_classes::prove_iterate_class_nodes(&tree).is_some());
-            (id, ok)
+            let hit = lid::decode(id, 0, &mut tree)
+                .and_then(|()| endo_classes::prove_endo_fast_nodes(&tree))
+                .map(|p| p.cert.wire);
+            (id, hit)
         })
         .collect();
-    let (mut ic_lids, mut rem_after_ic) = (Vec::new(), Vec::new());
-    for (id, ok) in ic_hits {
-        if ok {
-            ic_lids.push(id);
-        } else {
-            rem_after_ic.push(id);
+    let (mut endo_lines, mut rem_after_ic) = (Vec::new(), Vec::new());
+    for (id, hit) in ic_hits {
+        match hit {
+            Some(line) => endo_lines.push(line),
+            None => rem_after_ic.push(id),
         }
     }
 
@@ -229,7 +230,7 @@ pub(crate) fn run_v11_closure(
     for (id, hit) in peel_hits {
         match hit {
             Some(PeelHit::Bw(line)) => bw_lines.push(line),
-            Some(PeelHit::IterateClass) => ic_lids.push(id),
+            Some(PeelHit::Endo(line)) => endo_lines.push(line),
             None => still_open.push(id),
         }
     }
@@ -250,11 +251,14 @@ pub(crate) fn run_v11_closure(
     typed_lines.sort();
     typed_lines.dedup();
     let typed_txt: String = typed_lines.iter().map(|l| format!("{l}\n")).collect();
+    endo_lines.sort();
+    endo_lines.dedup();
 
     write_text(out_dir, "certs_relay.txt", &relay_txt)?;
     write_text(out_dir, "certs_lambdai.txt", &li_txt)?;
     write_text(out_dir, "certs_ctl.txt", &ctl_txt)?;
     write_text(out_dir, "certs_typed.txt", &typed_txt)?;
+    write_blc_extra_file(out_dir, "certs_endo.txt", &endo_lines)?;
     write_blc_extra_file(out_dir, "certs_bw.txt", &bw_lines)?;
 
     Ok(V11CloseOut {
@@ -262,7 +266,7 @@ pub(crate) fn run_v11_closure(
         lambdai: li_certs.len(),
         ctl: ctl_certs.len(),
         bw: bw_lines.len(),
-        iterate_classes: ic_lids.len(),
+        iterate_classes: endo_lines.len(),
         typed: typed_lines.len(),
         remaining: still_open,
     })

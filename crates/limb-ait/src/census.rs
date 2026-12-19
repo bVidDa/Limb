@@ -487,7 +487,10 @@ fn resolve_survivor_core(
                 .as_ref()
                 .and_then(|k| u64::try_from(k).ok())
                 .unwrap_or(0);
-            let rank = if method == "simple_type" || method == "iterate_classes" {
+            let rank = if matches!(
+                method,
+                "simple_type" | "iterate_classes" | "endo_classes" | "exponent_stack"
+            ) {
                 SizeRank::Unknown
             } else if method == "demand" {
                 if nodes > BigUint::ZERO {

@@ -25,7 +25,8 @@ Wire tag format (`BlcVerifyExt.lean` integration):
 Zero `sorry`, zero `axiom`, zero `partial`, zero `native_decide`, standard Lean axioms only.
 -/
 namespace Limb.Theory.WordMachines
-open Limb.Trap Limb.Verify Limb.BlcVerify
+open Limb.Trap Limb.Verify
+open Limb.Theory.DecoratedChurch (parseBlc)
 
 def verifyWordMachine (mode : String) (t : Term) (params : List String) : Bool :=
   match mode, params with

@@ -1,5 +1,6 @@
 import Std.Data.HashMap
-import BlcVerify
+import Routes
+import Theory.DecoratedChurch
 
 /-!
 Proof-carrying hash-consed DAG verifier for Isolated-Stack Pumps (`BIP`).
@@ -9,7 +10,8 @@ with `rest'.length = growth`, and closes via `Limb.Routes.grows` + `Limb.Trap.ba
 Zero `sorry`, zero extra axioms, zero `unsafe`; all `Prop` invariants erase at runtime.
 -/
 namespace Limb.Theory.IsolatedPump
-open Limb.Trap Limb.Trap.Term Limb.BlcVerify
+open Limb.Trap Limb.Trap.Term
+open Limb.Theory.DecoratedChurch (parseBlc)
 
 def freeDepth : Term → Nat
   | var i => i + 1

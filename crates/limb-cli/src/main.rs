@@ -6,6 +6,7 @@ mod cmd_ait;
 mod cmd_classes;
 mod cmd_close;
 mod cmd_close_v11;
+mod cmd_close_v12;
 mod cmd_extract_certs;
 mod cmd_extract_ir;
 mod cmd_golf;

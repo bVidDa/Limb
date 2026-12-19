@@ -11,11 +11,14 @@ use crate::counter_marks;
 use crate::counter_marks_synth;
 use crate::ctl;
 use crate::demand_pos::{self, DemandStatus};
+use crate::endo_classes;
+use crate::exponent_stack;
 use crate::extended_tables::{extended_fast_catalog, extended_plan, extended_tables};
 use crate::fast::{self, fast_catalog, FastTable, Plan, Scratch, TermOp};
+use crate::hole_return;
 use crate::ind_schemes;
 use crate::indexed_marks;
-use crate::iterate_classes;
+use crate::isolated_pump;
 use crate::lambda_i;
 use crate::patterns;
 use crate::peel;
@@ -25,12 +28,14 @@ use crate::routes::{RouteArena, RouteMode, RouteOutcome};
 use crate::schemes;
 use crate::synth_safe::{self, SynthCert};
 use crate::tables::{self, DEFAULT_TABLE_ORDER};
+use crate::tau_marks;
 use crate::towers2;
 use crate::trap::ProofKind;
 use crate::tree_cert::table_is_unit_from1;
 pub use crate::tree_cert::{TableCatalog, TreeCert};
 use crate::typed;
 use crate::unitaries;
+use crate::word_machines;
 use limb_codec::{blc, edges, Limits, Node, Status, APP};
 use limb_eval::grammar::{Budget, Normal as CompactNormal, Symbol};
 use limb_eval::Engine;
@@ -453,21 +458,6 @@ fn prove_tree_inner(
         return TreeProof::NormalSymbolic { symbol, work };
     }
 
-    // Stage 2.5: Pure-beta positive iterate-class normalization prover.
-    if opts.grammar_work > 0 {
-        if let Some(ic) = iterate_classes::prove_iterate_class_nodes(tree) {
-            return TreeProof::NormalCompact {
-                method: "iterate_classes",
-                rules: ic.invariants,
-                nodes: BigUint::ZERO,
-                binders: BigUint::ZERO,
-                height: BigUint::ZERO,
-                steps: None,
-                work: ic.judgments,
-            };
-        }
-    }
-
     // Stage 3: Curated RouteArena (`HeadLinear`, `LightLinear`, `BestFirst`).
     if let Some(calls) = arena_calls.as_deref_mut() {
         *calls += 1;
@@ -498,6 +488,32 @@ fn prove_tree_inner(
         };
         if let Some(form) = engine.normalize_compact_tree(tree, 0, cheap_budget) {
             return compact_proof(form);
+        }
+    }
+
+    // Stage 4.5: Pure-beta ExponentStack (`BExp`) and fast EndoClasses (`BEndo`) after exact-size grammar.
+    if opts.grammar_work > 0 {
+        if let Some(es) = exponent_stack::prove_exponent_stack_nodes(tree) {
+            return TreeProof::NormalCompact {
+                method: "exponent_stack",
+                rules: es.rounds,
+                nodes: BigUint::ZERO,
+                binders: BigUint::ZERO,
+                height: BigUint::ZERO,
+                steps: Some(BigUint::from(es.cut)),
+                work: es.init_len,
+            };
+        }
+        if let Some(ec) = endo_classes::prove_endo_fast_nodes(tree) {
+            return TreeProof::NormalCompact {
+                method: "endo_classes",
+                rules: ec.invariants,
+                nodes: BigUint::ZERO,
+                binders: BigUint::ZERO,
+                height: BigUint::ZERO,
+                steps: None,
+                work: ec.judgments,
+            };
         }
     }
 
@@ -536,6 +552,26 @@ fn prove_tree_inner(
     if let Some(cert) = ctl::find_ctl_nodes(tree, false) {
         return TreeProof::Divergent {
             cert: TreeCert::Ctl(cert),
+        };
+    }
+    if let Some(cert) = word_machines::find_word_machine_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::WordMachine(cert),
+        };
+    }
+    if let Some(cert) = tau_marks::prove_tau_marks_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::TauMarks(cert),
+        };
+    }
+    if let Some(cert) = isolated_pump::prove_isolated_pump_fast(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::IsoPump(cert),
+        };
+    }
+    if let Some(cert) = hole_return::find_hole_return_nodes(tree) {
+        return TreeProof::Divergent {
+            cert: TreeCert::HoleReturn(cert),
         };
     }
     if let Some(cert) = indexed_marks::find_indexed_mark_nodes(tree) {
@@ -602,6 +638,11 @@ fn prove_tree_inner(
                 cert: TreeCert::Ctl(cert),
             };
         }
+        if let Some(cert) = isolated_pump::prove_isolated_pump_deep(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::IsoPump(cert),
+            };
+        }
         if run_sat {
             if let Some(cert) = counter_marks_synth::synth_counter_mark_nodes(tree) {
                 return TreeProof::Divergent {
@@ -635,6 +676,11 @@ fn prove_tree_inner(
                     cert: TreeCert::Pattern(cert),
                 };
             }
+        }
+        if let Some(cert) = hole_return::find_hole_return_nodes_deep(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::HoleReturn(cert),
+            };
         }
         if depth == 0 {
             let sub_opts = TreeProveOpts {
@@ -704,6 +750,19 @@ fn prove_tree_inner(
         }
     }
     if opts.deep {
+        if opts.grammar_work > 0 {
+            if let Some(ec) = endo_classes::prove_endo_nodes(tree) {
+                return TreeProof::NormalCompact {
+                    method: "endo_classes",
+                    rules: ec.invariants,
+                    nodes: BigUint::ZERO,
+                    binders: BigUint::ZERO,
+                    height: BigUint::ZERO,
+                    steps: None,
+                    work: ec.judgments,
+                };
+            }
+        }
         if let Some(bits) = demand_pos::prove_normal_demand_nodes_with_bits(tree, DEEP_DEMAND_WORK)
         {
             return TreeProof::NormalCompact {

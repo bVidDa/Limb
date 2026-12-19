@@ -24,7 +24,7 @@ use limb_prove::rates::{find_rate, format_rate_batch, RateCert};
 use limb_prove::routes::{find_fast_chain, search_route, RouteCert, RouteMode, RouteOutcome};
 use limb_prove::schemes::{find_scheme_multiphase, format_scheme_batch, SchemeCert};
 use limb_prove::synth_safe::{
-    format_inter_batch, format_synth_safe_batch, synth_safe, synth_safe_deep, InterCert, SynthCert,
+    format_inter_batch, format_synth_safe_batch, synth_safe, InterCert, SynthCert,
 };
 use limb_prove::tables::{self, Table};
 use limb_prove::towers2::{find_towers2, format_towers2_batch, Towers2Cert};
@@ -77,6 +77,7 @@ struct StageCounts {
     bw: usize,
     iterate_classes: usize,
     typed: usize,
+    v12: crate::cmd_close_v12::V12CloseOut,
     remaining: usize,
 }
 
@@ -670,17 +671,10 @@ fn stage4_synth_schemes_bridges_demand(
     }
     indexed_marks.sort_by_key(|c| c.lid);
 
-    // (d) Trimmed `synth_safe` / `synth_safe_deep` (`Verify.lean` + `Intersections.lean`).
+    // (d) Tier-1 `synth_safe` (`Verify.lean` + `Intersections.lean`, bounded conflict cap).
     let synth_hits: Vec<(u64, Option<SynthCert>)> = after_ims
         .par_iter()
-        .map(|&lid| {
-            let hit = if deep {
-                synth_safe_deep(lid, 3)
-            } else {
-                synth_safe(lid, 3)
-            };
-            (lid, hit)
-        })
+        .map(|&lid| (lid, synth_safe(lid, if deep { 3 } else { 2 })))
         .collect();
     let (mut synth_safe_vec, mut intersections, mut rem) = (Vec::new(), Vec::new(), Vec::new());
     for (lid, hit) in synth_hits {
@@ -790,11 +784,13 @@ fn format_summary(c: &StageCounts, elapsed: f64) -> String {
         100.0 * closed as f64 / c.input as f64
     };
     format!(
-        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {},\n    \"relay\": {},\n    \"lambdai\": {},\n    \"ctl\": {},\n    \"bw\": {},\n    \"iterate_classes\": {},\n    \"typed\": {}\n  }}\n}}\n",
+        "{{\n  \"input\": {},\n  \"closed\": {closed},\n  \"remaining\": {},\n  \"closure_pct\": {pct:.2},\n  \"elapsed_secs\": {elapsed:.3},\n  \"stages\": {{\n    \"routes_s1\": {},\n    \"certs_s1\": {},\n    \"rates\": {},\n    \"unitaries\": {},\n    \"patterns\": {},\n    \"certs_ext\": {},\n    \"routes_ext\": {},\n    \"counter_marks\": {},\n    \"indexed_marks\": {},\n    \"towers2\": {},\n    \"certs_synth\": {},\n    \"intersections\": {},\n    \"schemes_ext\": {},\n    \"ind_schemes\": {},\n    \"memory_ext\": {},\n    \"bridges_ext\": {},\n    \"late_pos_ext\": {},\n    \"relay\": {},\n    \"lambdai\": {},\n    \"ctl\": {},\n    \"bw\": {},\n    \"endo_fast\": {},\n    \"typed\": {},\n    \"word_machines\": {},\n    \"exp_stack\": {},\n    \"tau_marks\": {},\n    \"iso_pump\": {},\n    \"hole_return\": {},\n    \"endo_deep\": {},\n    \"bw_v12\": {}\n  }}\n}}\n",
         c.input, c.remaining, c.routes_s1, c.certs_s1, c.rates, c.unitaries, c.patterns,
         c.certs_ext, c.routes_ext, c.counter_marks, c.indexed_marks, c.towers2, c.certs_synth,
         c.intersections, c.schemes_ext, c.ind_schemes, c.memory_ext, c.bridges_ext,
-        c.late_pos_ext, c.relay, c.lambdai, c.ctl, c.bw, c.iterate_classes, c.typed
+        c.late_pos_ext, c.relay, c.lambdai, c.ctl, c.bw, c.iterate_classes, c.typed,
+        c.v12.word_machines, c.v12.exp_stack, c.v12.tau_marks, c.v12.iso_pump,
+        c.v12.hole_return, c.v12.endo_classes, c.v12.bw_v12
     )
 }
 
@@ -856,23 +852,32 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         &format_route_batch(&s3.routes).ok_or("duplicate LID in routes_ext")?,
     )?;
 
-    // Run fast v1.1.0 provers (Relay, LambdaI, CTL, BW peel, IterateClasses, STLC) BEFORE
-    // heavy Stage-4 CDCL/SAT synthesis so already-closed LIDs skip expensive synthesis
-    // and become available as bridge targets in `closed_so_far`.
+    // Run fast v1.1.0 + v1.2.0 provers BEFORE heavy Stage-4 CDCL/SAT synthesis so
+    // already-closed LIDs skip expensive synthesis and seed `closed_so_far`.
     let s5 = crate::cmd_close_v11::run_v11_closure(&s3.remaining, out_dir, opts.deep_patterns)?;
+    let s6 = crate::cmd_close_v12::run_v12_closure(&s5.remaining, out_dir, opts.deep_patterns)?;
     for &lid in &s3.remaining {
-        if s5.remaining.binary_search(&lid).is_err() {
+        if s6.remaining.binary_search(&lid).is_err() {
             closed_so_far.insert(lid);
         }
     }
-    counts.relay = s5.relay;
-    counts.lambdai = s5.lambdai;
-    counts.ctl = s5.ctl;
-    counts.bw = s5.bw;
-    counts.iterate_classes = s5.iterate_classes;
-    counts.typed = s5.typed;
-
-    let s4 = stage4_synth_schemes_bridges_demand(&s5.remaining, &closed_so_far, &opts)?;
+    (
+        counts.relay,
+        counts.lambdai,
+        counts.ctl,
+        counts.bw,
+        counts.iterate_classes,
+        counts.typed,
+    ) = (
+        s5.relay,
+        s5.lambdai,
+        s5.ctl,
+        s5.bw,
+        s5.iterate_classes,
+        s5.typed,
+    );
+    let s4 = stage4_synth_schemes_bridges_demand(&s6.remaining, &closed_so_far, &opts)?;
+    counts.v12 = s6;
     patterns.extend(s4.demand_patterns);
     patterns.sort_by_key(|c| c.lid);
     counts.patterns = patterns.len();
@@ -889,7 +894,6 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
     counts.remaining = s4.remaining.len();
 
     write_text(out_dir, "patterns.txt", &format_pattern_batch(&patterns))?;
-
     write_text(
         out_dir,
         "certs_synth.txt",
@@ -941,13 +945,15 @@ pub fn cmd_close(args: &[String]) -> Result<(), String> {
         100.0 * closed as f64 / counts.input as f64
     };
     println!(
-        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} relay={} lambdai={} ctl={} bw={} ic={} typed={} remaining={} time={elapsed:.2}s out={}",
+        "CLOSED {closed}/{} ({pct:.2}%) routes_s1={} certs_s1={} rates={} unitaries={} patterns={} certs_ext={} routes_ext={} counter_marks={} indexed_marks={} towers2={} certs_synth={} inter={} schemes={} ind_schemes={} memory={} bridges={} late_pos={} relay={} lambdai={} ctl={} bw={} endo_fast={} typed={} wm={} exp={} tm={} ip={} hr={} endo_deep={} bw_v12={} remaining={} time={elapsed:.2}s out={}",
         counts.input, counts.routes_s1, counts.certs_s1, counts.rates, counts.unitaries,
         counts.patterns, counts.certs_ext, counts.routes_ext, counts.counter_marks,
         counts.indexed_marks, counts.towers2, counts.certs_synth, counts.intersections,
         counts.schemes_ext, counts.ind_schemes, counts.memory_ext, counts.bridges_ext,
         counts.late_pos_ext, counts.relay, counts.lambdai, counts.ctl, counts.bw,
-        counts.iterate_classes, counts.typed, counts.remaining, opts.out_dir
+        counts.iterate_classes, counts.typed, counts.v12.word_machines, counts.v12.exp_stack,
+        counts.v12.tau_marks, counts.v12.iso_pump, counts.v12.hole_return,
+        counts.v12.endo_classes, counts.v12.bw_v12, counts.remaining, opts.out_dir
     );
     Ok(())
 }

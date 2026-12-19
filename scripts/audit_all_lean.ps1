@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Full 100% Lean 4 audit across all 44 modules (15 root kernel + 29 Theory) and all theorems.
+Full 100% Lean 4 audit across all 59 modules (16 root kernel + 43 Theory) and all theorems.
 
 .DESCRIPTION
 1. Static scan rejecting sorry/axiom/unsafe/implemented_by/ofReduceBool/trustCompiler/native_decide/partial
-   outside `--` line comments and nested `/- ... -/` block comments across all 44 `.lean` files.
-2. Strict zero-warning parallel DAG compilation of all 44 `.lean` files in exact dependency order.
+   outside `--` line comments and nested `/- ... -/` block comments across all 59 `.lean` files.
+2. Strict zero-warning parallel DAG compilation of all 59 `.lean` files in exact dependency order.
 3. Single `lean --stdin -R lean` `#print axioms` session verifying all kernel and Theory theorems
    depend only on standard Lean axioms.
 #>
@@ -31,9 +31,13 @@ $TheoryModules = @(
     "Families", "Closures", "Passive", "Traces", "Demand", "Separation",
     "Schemes", "Memory", "Patterns", "Rates", "Intersections", "Unitaries",
     "IndSchemes", "CounterMarks", "IndexedMarks", "Towers2",
-    "SimpleTypes", "DecoratedChurch", "LambdaI", "NonErasing", "Ctl", "Relay"
+    "SimpleTypes", "DecoratedChurch", "LambdaI", "NonErasing", "Ctl", "Relay",
+    "IsolatedPump", "TauMarks", "HoleReturn",
+    "WordMachinesCore", "WordMachinesTL", "WordMachinesRS", "WordMachinesUP",
+    "WordMachinesDCBase", "WordMachinesDCProbe", "WordMachinesDC", "WordMachines",
+    "ExponentStack", "EndoClassesCore", "EndoClasses"
 )
-$RootTailModules = @("BlcVerify", "BlcParallel", "Audit")
+$RootTailModules = @("BlcVerifyExt", "BlcVerify", "BlcParallel", "Audit")
 
 $AllModules = @($RootBaseModules) + @($TheoryModules | ForEach-Object { "Theory/$_" }) + @($RootTailModules)
 
@@ -101,7 +105,9 @@ $RootTheorems = @(
     "Limb.BlcVerify.blcSimpleTypeVerified", "Limb.BlcVerify.blcEvenBlockVerified",
     "Limb.BlcVerify.blcLambdaIVerified", "Limb.BlcVerify.blcCtlVerified",
     "Limb.BlcVerify.blcRelayVerified", "Limb.BlcVerify.blcWrapVerified",
-    "Limb.BlcVerify.blcLambdaIWrapVerified", "Limb.BlcVerify.blcLineDivergentVerified"
+    "Limb.BlcVerify.blcLambdaIWrapVerified", "Limb.BlcVerify.blcLineDivergentVerified",
+    # BlcVerifyExt (2)
+    "Limb.BlcVerifyExt.verifyAtomDivV12_sound", "Limb.BlcVerifyExt.verifyNormV12_sound"
 )
 
 $TheoryTheorems = @(
@@ -189,7 +195,25 @@ $TheoryTheorems = @(
     "Limb.Theory.Relay.safeB_Id", "Limb.Theory.Relay.preSafeB_Id",
     "Limb.Theory.Relay.evalIdR_sound", "Limb.Theory.Relay.safeB_D",
     "Limb.Theory.Relay.preSafeB_D", "Limb.Theory.Relay.evalDelayR_sound",
-    "Limb.Theory.Relay.verifyBlcRelayLine_sound"
+    "Limb.Theory.Relay.verifyBlcRelayLine_sound",
+    "Limb.Theory.IsolatedPump.verifyIsoPump_sound", "Limb.Theory.IsolatedPump.verifyBlcIsoPump_sound",
+    "Limb.Theory.TauMarks.mterm_sn", "Limb.Theory.TauMarks.mstep_local_confluence",
+    "Limb.Theory.TauMarks.mterm_unique_nf", "Limb.Theory.TauMarks.HasMNF.dropOne_lt",
+    "Limb.Theory.TauMarks.checkCompLoop_sound", "Limb.Theory.TauMarks.verifyTauComp_sound",
+    "Limb.Theory.TauMarks.verifyBlcTauMarks_sound",
+    "Limb.Theory.HoleReturn.coversVal_sound", "Limb.Theory.HoleReturn.verifyHoleReturnTerm",
+    "Limb.Theory.HoleReturn.verifyBlcHoleReturn_sound", "Limb.Theory.HoleReturn.verifyBlcHoleReturnLine_sound",
+    "Limb.Theory.WordMachines.RB.verifyRB_sound", "Limb.Theory.WordMachines.FC.verifyFC_sound",
+    "Limb.Theory.WordMachines.TL.verifyTL_sound", "Limb.Theory.WordMachines.RS.verifyRS_sound",
+    "Limb.Theory.WordMachines.UP.verifyUP_sound", "Limb.Theory.WordMachines.DC.verifyDC_sound",
+    "Limb.Theory.WordMachines.verifyWordMachine_sound", "Limb.Theory.WordMachines.verifyBlcWordMachine_sound",
+    "Limb.Theory.WordMachines.verifyBlcWordMachineLine_sound",
+    "Limb.Theory.ExponentStack.runStack_sound", "Limb.Theory.ExponentStack.parseStack_sound",
+    "Limb.Theory.ExponentStack.verifyExpStackTerm_sound", "Limb.Theory.ExponentStack.verifyBlcExpStack_sound",
+    "Limb.Theory.ExponentStack.verifyBlcExpStackLine_sound",
+    "Limb.Theory.EndoClasses.sink_collapse", "Limb.Theory.EndoClasses.sink_sub_arr",
+    "Limb.Theory.EndoClasses.checkStep_sound", "Limb.Theory.EndoClasses.verifyEndoCert_sound",
+    "Limb.Theory.EndoClasses.verifyBlcEndo_sound", "Limb.Theory.EndoClasses.verifyBlcEndoLine_sound"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)

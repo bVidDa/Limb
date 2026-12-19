@@ -5,9 +5,7 @@ use limb_prove::endo_classes::{
     prove_endo_blc, prove_endo_fast_nodes, prove_endo_nodes, prove_endo_with_config, EndoConfig,
     EndoPolicy,
 };
-use limb_prove::exponent_stack::{
-    prove_exponent_stack_blc, prove_exponent_stack_nodes, MAX_CUT,
-};
+use limb_prove::exponent_stack::{prove_exponent_stack_blc, prove_exponent_stack_nodes, MAX_CUT};
 
 const ROW11_BLC: &str = "01000110100001100110000001100001011110101110";
 const ROW11_LID: u64 = 421_127_865;
@@ -32,18 +30,54 @@ const NEW_46B_SINK_HIT: &str = "0100010101011010101010000001110000111100111010";
 const EARLY_45B_HIT: &str = "010001011010100000000111100101111001111011010";
 
 const DIVERGENT_44B: &[(&str, &str)] = &[
-    ("r1_rigid_branch", "00010001101000010110000101110001100111010110"),
-    ("r2_unary_pump", "01000101101010000001011000011100111000110110"),
-    ("r3_forcing_L", "01000101101010000110000001111001100111000110"),
-    ("r4_passing_div", "01000101101010000110000110000001111100111010"),
-    ("r5_deep_pump", "01000101101010000110011000000001111100110110"),
-    ("r6_three_layers", "01000110011010000101100000000111110011101010"),
-    ("r7_erase_cycle", "01000110011010000110000001111001100110001110"),
-    ("r8_forcing_R", "01000110011010000110000001111001100111000110"),
-    ("r9_turn_periodL", "01000110100001011000011100000011110011011010"),
-    ("r10_restart", "01000110100001011000011100000011110011101010"),
-    ("r12_box_cycle", "01000110100001100110000111000000111001111010"),
-    ("r13_turn_periodR", "01000110100001100110000111000000111100110110"),
+    (
+        "r1_rigid_branch",
+        "00010001101000010110000101110001100111010110",
+    ),
+    (
+        "r2_unary_pump",
+        "01000101101010000001011000011100111000110110",
+    ),
+    (
+        "r3_forcing_L",
+        "01000101101010000110000001111001100111000110",
+    ),
+    (
+        "r4_passing_div",
+        "01000101101010000110000110000001111100111010",
+    ),
+    (
+        "r5_deep_pump",
+        "01000101101010000110011000000001111100110110",
+    ),
+    (
+        "r6_three_layers",
+        "01000110011010000101100000000111110011101010",
+    ),
+    (
+        "r7_erase_cycle",
+        "01000110011010000110000001111001100110001110",
+    ),
+    (
+        "r8_forcing_R",
+        "01000110011010000110000001111001100111000110",
+    ),
+    (
+        "r9_turn_periodL",
+        "01000110100001011000011100000011110011011010",
+    ),
+    (
+        "r10_restart",
+        "01000110100001011000011100000011110011101010",
+    ),
+    (
+        "r12_box_cycle",
+        "01000110100001100110000111000000111001111010",
+    ),
+    (
+        "r13_turn_periodR",
+        "01000110100001100110000111000000111100110110",
+    ),
 ];
 
 fn decode_lid(id: u64) -> Vec<Node> {
@@ -92,7 +126,10 @@ fn new_45b_and_46b_hits() {
     assert_eq!(p45.policy, EndoPolicy::Early);
 
     let p46 = prove_endo_blc(NEW_46B_SINK_HIT).expect("new 46b Sink-Collapse hit must prove");
-    assert!(p46.cert.wire.starts_with(&format!("BEndo {NEW_46B_SINK_HIT} ")));
+    assert!(p46
+        .cert
+        .wire
+        .starts_with(&format!("BEndo {NEW_46B_SINK_HIT} ")));
     assert!(p46.sink_collapses > 0);
 }
 
@@ -111,7 +148,10 @@ fn early_policy_emits_valid_cert() {
     };
     let p = prove_endo_with_config(&nodes, cfg).expect("early test term must prove");
     assert!(p.cert.wire.starts_with(&format!("BEndo {bits} ")));
-    assert!(p.cert.wire.contains(" e "), "expected wEarly witness in cert");
+    assert!(
+        p.cert.wire.contains(" e "),
+        "expected wEarly witness in cert"
+    );
 
     let p45 = prove_endo_blc(EARLY_45B_HIT).expect("45b early term must prove");
     assert_eq!(p45.policy, EndoPolicy::Early);

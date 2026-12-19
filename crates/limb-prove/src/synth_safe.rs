@@ -777,17 +777,17 @@ const TIER1: &[TierSpec] = &[
 ];
 
 const TIER2: &[TierSpec] = &[
-    // Deep Tier 2: 4 states × 3_000 conflicts, max_clauses = 120_000, marks = 7..9
-    (7, 6, P0, Style::Aux, true, true, true),
+    // Deep Tier 2: 4 states × 2_000 conflicts, max_clauses = 250_000, marks = 7..9
     (7, 6, P0, Style::Free, true, true, false),
+    (7, 6, P0, Style::Aux, true, true, true),
     (7, 4, P23_24_34, Style::Aux, true, true, false),
     (7, 4, P12_23_24, Style::Free, true, true, true),
     (8, 7, P0, Style::Aux, true, true, true),
     (8, 6, P0, Style::Aux, true, false, false),
     (8, 7, P0, Style::Free, true, true, false),
     (8, 5, P0, Style::Absorb, false, true, false),
-    (8, 5, P23_24, Style::Aux, true, true, true),
     (8, 5, P23_24, Style::Absorb, true, true, true),
+    (8, 5, P23_24, Style::Aux, true, true, true),
     (8, 5, P23_24, Style::Absorb, false, false, false),
     (8, 5, P23_24_25_34, Style::Aux, false, true, false),
     (9, 8, P0, Style::Aux, false, false, true),
@@ -878,8 +878,12 @@ fn synth_term(lid: u64, root: &SchemeTerm, max_pre: usize, deep: bool) -> Option
         &by_size[..by_size.len().min(4)],
         &by_size[..by_size.len().min(2)],
     );
-    run_tier(lid, &states, t2, TIER2, (3_000, 120_000, None, 8_000))
-        .or_else(|| run_tier(lid, &states, t3, TIER3, (6_000, 120_000, None, 5_000)))
+    for half in [&TIER2[..8], &TIER2[8..]] {
+        if let Some(c) = run_tier(lid, &states, t2, half, (2_000, 1_000_000, None, 20_000)) {
+            return Some(c);
+        }
+    }
+    run_tier(lid, &states, t3, TIER3, (6_000, 120_000, None, 5_000))
 }
 
 /// Fast Tier-1 synthesis (`<= 6` BFS states) on `&[Node]` (`lid: 0`).

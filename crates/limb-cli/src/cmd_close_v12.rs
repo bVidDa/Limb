@@ -1,0 +1,283 @@
+//! Stage-5b v1.2.0 closure cascade for `limb close`: applies WordMachines (`BWM`),
+//! ExponentStack (`BExp`), TauMarks (`BTM`), IsolatedPump (`BIP`), HoleReturn (`BHR`),
+//! Sink-Collapse / EndoClasses (`BEndo`), and fast 1-step required-subterm `BW` v1.2 peels,
+//! emitting a single Lean-verifiable `certs_v12.txt` batch audited by `limb_verify blc`.
+
+use limb_ait::certs::write_blc_pool;
+use limb_codec::{blc, lid, Node};
+use limb_prove::endo_classes::{self, FULL_CFGS};
+use limb_prove::exponent_stack;
+use limb_prove::hole_return;
+use limb_prove::isolated_pump;
+use limb_prove::peel;
+use limb_prove::tau_marks;
+use limb_prove::tree::TreeCert;
+use limb_prove::word_machines;
+use rayon::prelude::*;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+#[derive(Default)]
+pub(crate) struct V12CloseOut {
+    pub(crate) word_machines: usize,
+    pub(crate) exp_stack: usize,
+    pub(crate) tau_marks: usize,
+    pub(crate) iso_pump: usize,
+    pub(crate) hole_return: usize,
+    pub(crate) endo_classes: usize,
+    pub(crate) bw_v12: usize,
+    pub(crate) remaining: Vec<u64>,
+}
+
+fn write_blc_lines(dir: &Path, name: &str, lines: &[String]) -> Result<(), String> {
+    let path = dir.join(name);
+    if lines.is_empty() {
+        return fs::write(&path, "").map_err(|e| format!("write '{}' failed: {e}", path.display()));
+    }
+    let f = File::create(&path).map_err(|e| format!("create '{}' failed: {e}", path.display()))?;
+    let mut w = BufWriter::new(f);
+    write_blc_pool(&mut w, &[], &[], lines)
+        .map_err(|e| format!("write '{}' failed: {e}", path.display()))?;
+    w.flush()
+        .map_err(|e| format!("flush '{}' failed: {e}", path.display()))
+}
+
+fn try_fast_v12_div_cert(sub: &[Node]) -> Option<TreeCert> {
+    if let Some(c) = word_machines::find_word_machine_nodes(sub) {
+        return Some(TreeCert::WordMachine(c));
+    }
+    if let Some(c) = tau_marks::prove_tau_marks_nodes(sub) {
+        return Some(TreeCert::TauMarks(c));
+    }
+    if let Some(c) = isolated_pump::prove_isolated_pump_fast(sub) {
+        return Some(TreeCert::IsoPump(c));
+    }
+    if let Some(c) = hole_return::find_hole_return_nodes(sub) {
+        return Some(TreeCert::HoleReturn(c));
+    }
+    None
+}
+
+fn try_bw_v12_lid(lid_val: u64) -> Option<String> {
+    let mut tree = Vec::new();
+    lid::decode(lid_val, 0, &mut tree)?;
+    let orig_blc = blc::format_blc(&tree)?;
+
+    let dead = peel::dead_outer_lams(&tree);
+    if dead > 0 && dead <= 1024 {
+        let peeled = peel::peel_dead_lams(&tree, dead);
+        if let Some(cert) = try_fast_v12_div_cert(&peeled) {
+            let inner_blc = blc::format_blc(&peeled)?;
+            let req = format!("r{}", "0".repeat(dead));
+            if let Some(wrapped) = TreeCert::try_req_wrap(Vec::new(), req, inner_blc, cert) {
+                return Some(wrapped.format_blc(&orig_blc));
+            }
+        }
+    }
+
+    for (pre_paths, req_path, sub) in peel::find_required_closed_subterms(&tree, 1)
+        .into_iter()
+        .take(8)
+    {
+        if pre_paths.is_empty() && req_path == "r" {
+            continue;
+        }
+        if let Some(cert) = try_fast_v12_div_cert(&sub) {
+            let sub_blc = blc::format_blc(&sub)?;
+            if let Some(wrapped) = TreeCert::try_req_wrap(pre_paths, req_path, sub_blc, cert) {
+                return Some(wrapped.format_blc(&orig_blc));
+            }
+        }
+    }
+    None
+}
+
+fn prove_endo_tier(tree: &[Node], deep: bool) -> Option<String> {
+    if deep {
+        return endo_classes::prove_endo_nodes(tree).map(|p| p.cert.wire);
+    }
+    // In `--fast` mode, run Sink-Collapse & Endo/E2 tiers (`FULL_CFGS[3..8]`) since
+    // fast tier (`FULL_CFGS[0..3]`) already ran in Stage-5a (`cmd_close_v11`).
+    FULL_CFGS[3..8]
+        .iter()
+        .find_map(|&cfg| endo_classes::prove_endo_with_config(tree, cfg))
+        .map(|p| p.cert.wire)
+}
+
+pub(crate) fn run_v12_closure(
+    remaining: &[u64],
+    out_dir: &Path,
+    deep: bool,
+) -> Result<V12CloseOut, String> {
+    if remaining.is_empty() {
+        write_blc_lines(out_dir, "certs_v12.txt", &[])?;
+        return Ok(V12CloseOut::default());
+    }
+
+    let mut v12_lines: Vec<String> = Vec::new();
+    let mut out = V12CloseOut::default();
+
+    // 1. WordMachines (`BWM`: RB/FC/TL/RS/UP/DC).
+    let wm_hits: Vec<(u64, Option<String>)> = remaining
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                let c = word_machines::find_word_machine_nodes(&tree)?;
+                let bits = blc::format_blc(&tree)?;
+                Some(c.format_blc(&bits))
+            });
+            (id, hit)
+        })
+        .collect();
+    let mut rem = Vec::new();
+    for (id, hit) in wm_hits {
+        match hit {
+            Some(line) => {
+                out.word_machines += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 2. ExponentStack (`BExp`).
+    let exp_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree)
+                .and_then(|()| exponent_stack::prove_exponent_stack_nodes(&tree))
+                .map(|p| p.to_wire());
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in exp_hits {
+        match hit {
+            Some(line) => {
+                out.exp_stack += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 3. TauMarks (`BTM C`).
+    let tm_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                let c = tau_marks::prove_tau_marks_nodes(&tree)?;
+                let bits = blc::format_blc(&tree)?;
+                Some(c.format_blc(&bits))
+            });
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in tm_hits {
+        match hit {
+            Some(line) => {
+                out.tau_marks += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 4. IsolatedPump (`BIP`: fast tier in `--fast`, deep tier by default).
+    let ip_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                let c = if deep {
+                    isolated_pump::prove_isolated_pump_deep(&tree)?
+                } else {
+                    isolated_pump::prove_isolated_pump_fast(&tree)?
+                };
+                let bits = blc::format_blc(&tree)?;
+                Some(c.format_blc(&bits))
+            });
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in ip_hits {
+        match hit {
+            Some(line) => {
+                out.iso_pump += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 5. HoleReturn (`BHR`: fast tier first, deep tier on default).
+    let hr_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                let c = hole_return::find_hole_return_nodes(&tree)
+                    .or_else(|| deep.then(|| hole_return::find_hole_return_nodes_deep(&tree))?)?;
+                let bits = blc::format_blc(&tree)?;
+                Some(c.format_blc(&bits))
+            });
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in hr_hits {
+        match hit {
+            Some(line) => {
+                out.hole_return += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 6. EndoClasses (`BEndo`: Sink-Collapse + Endo/E2 + Deep 40k).
+    let endo_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree).and_then(|()| prove_endo_tier(&tree, deep));
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in endo_hits {
+        match hit {
+            Some(line) => {
+                out.endo_classes += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 7. Fast 1-step weak-head / dead-lambda `BW` wrap for v1.2 engines (`BW ... BHR/BIP/BWM/BTM`).
+    let bw_hits: Vec<(u64, Option<String>)> =
+        rem.par_iter().map(|&id| (id, try_bw_v12_lid(id))).collect();
+    let mut still_open = Vec::new();
+    for (id, hit) in bw_hits {
+        match hit {
+            Some(line) => {
+                out.bw_v12 += 1;
+                v12_lines.push(line);
+            }
+            None => still_open.push(id),
+        }
+    }
+    still_open.sort_unstable();
+    v12_lines.sort();
+    v12_lines.dedup();
+    write_blc_lines(out_dir, "certs_v12.txt", &v12_lines)?;
+    out.remaining = still_open;
+    Ok(out)
+}

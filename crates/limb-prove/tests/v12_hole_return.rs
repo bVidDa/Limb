@@ -17,7 +17,10 @@ const BLC44_ROW13: &str = "01000110100001100110000111000000111100110110";
 const BLC45_TARGETS: &[(&str, &str)] = &[
     ("Row07", "010001010110101010000001100111000011100110110"),
     ("Row10", "010001011001101010000001100111000011100110110"),
-    ("Row34_400090833", "010001100110100001100000011110000111100110110"),
+    (
+        "Row34_400090833",
+        "010001100110100001100000011110000111100110110",
+    ),
     ("Row41", "010001101000010110000001111000011110011011010"),
     ("Row50", "010001101000011000010111000000111001111010110"),
 ];
@@ -39,7 +42,10 @@ fn blc45_fast_targets() {
         let cert = find_hole_return_blc(bits)
             .unwrap_or_else(|| panic!("fast HoleReturn missed BLC45 {name}"));
         let wire = cert.format_blc(bits);
-        assert!(wire.starts_with("BHR "), "bad wire prefix for {name}: {wire}");
+        assert!(
+            wire.starts_with("BHR "),
+            "bad wire prefix for {name}: {wire}"
+        );
         assert!(cert.period >= 1);
         assert!(cert.pat_nodes >= 1);
         println!("BLC45 {name}: {wire}");
@@ -64,16 +70,28 @@ fn one_billion_fast_targets() {
 fn blc44_deep_row09_and_row13() {
     let cert9 = find_hole_return_blc_deep(BLC44_ROW09).expect("deep HoleReturn missed BLC44 Row09");
     assert!(cert9.period >= 1);
-    println!("BLC44 Row09: pre={} period={} pat_nodes={}", cert9.format_pre(), cert9.period, cert9.pat_nodes);
+    println!(
+        "BLC44 Row09: pre={} period={} pat_nodes={}",
+        cert9.format_pre(),
+        cert9.period,
+        cert9.pat_nodes
+    );
 
-    let cert13 = find_hole_return_blc_deep(BLC44_ROW13).expect("deep HoleReturn missed BLC44 Row13");
+    let cert13 =
+        find_hole_return_blc_deep(BLC44_ROW13).expect("deep HoleReturn missed BLC44 Row13");
     assert!(cert13.period >= 1);
-    println!("BLC44 Row13: pre={} period={} pat_nodes={}", cert13.format_pre(), cert13.period, cert13.pat_nodes);
+    println!(
+        "BLC44 Row13: pre={} period={} pat_nodes={}",
+        cert13.format_pre(),
+        cert13.period,
+        cert13.pat_nodes
+    );
 
     // Confirm 1B LID 213555321 decodes to the exact same BLC44 Row13 term.
     let tree_213 = decode_lid(213_555_321);
     assert_eq!(format_blc(&tree_213).as_deref(), Some(BLC44_ROW13));
-    let cert_213 = find_hole_return_nodes_deep(&tree_213).expect("deep HoleReturn missed LID 213555321");
+    let cert_213 =
+        find_hole_return_nodes_deep(&tree_213).expect("deep HoleReturn missed LID 213555321");
     assert_eq!(cert_213.period, cert13.period);
     assert_eq!(cert_213.pre, cert13.pre);
 }

@@ -1,4 +1,6 @@
-import BlcVerify
+import Theory.LambdaI
+import Theory.Schemes
+import Theory.DecoratedChurch
 
 /-!
 Explicit-`MTerm` Tau-Marks Calculus & Composition-Word Cut-Loop Verifier (`BTM`).
@@ -7,7 +9,8 @@ Proves `mterm_sn`, `mstep_local_confluence`, `mterm_unique_nf`, `HasMNF` monoton
 strict drop, and `verifyBlcTauMarks_sound` (`BTM C` composition-word cut-loop).
 -/
 namespace Limb.Theory.TauMarks
-open Limb.Trap Limb.Trap.Term Limb.Theory.LambdaI Limb.BlcVerify
+open Limb.Trap Limb.Trap.Term Limb.Theory.LambdaI
+open Limb.Theory.DecoratedChurch (parseBlc)
 open Limb.Theory.Schemes (inScope parseSteps)
 
 -- 1. Explicit-`tau` AST, parallel renaming/substitution, erasure, and mark counting

@@ -5,9 +5,13 @@
 
 use crate::counter_marks::CounterMarkCert;
 use crate::ctl::CtlCert;
+use crate::endo_classes_cert::EndoCert;
+use crate::exponent_stack::ExpStackProof;
 use crate::extended_tables::extended_tables;
+use crate::hole_return::HoleReturnCert;
 use crate::ind_schemes::{IndMode, IndSchemeCert};
 use crate::indexed_marks::IndexedMarkCert;
+use crate::isolated_pump::IsoPumpCert;
 use crate::lambda_i::LambdaICert;
 use crate::patterns::{PatternCert, PatternKind};
 use crate::rates::RateCert;
@@ -16,9 +20,11 @@ use crate::routes::{RouteCert, RouteKind};
 use crate::schemes::{SchemeCert, SchemeMode};
 use crate::synth_safe::InterCert;
 use crate::tables::{self, format_lean_table, Table};
+use crate::tau_marks::TauMarksCert;
 use crate::towers2::Towers2Cert;
 use crate::trap::ProofKind;
 use crate::unitaries::{UnitaryCert, UnitaryKind};
+use crate::word_machines::WordMachineCert;
 
 /// Safe marking table catalog referenced by a [`TreeCert::TableOrPeriodic`] witness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +69,12 @@ pub enum TreeCert {
     LambdaI(LambdaICert),
     Ctl(CtlCert),
     Relay(RelayCert),
+    IsoPump(IsoPumpCert),
+    TauMarks(TauMarksCert),
+    HoleReturn(HoleReturnCert),
+    WordMachine(WordMachineCert),
+    ExpStack(ExpStackProof),
+    EndoClass(EndoCert),
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -206,6 +218,12 @@ impl TreeCert {
             Self::LambdaI(_) => "lambda_i",
             Self::Ctl(_) => "ctl",
             Self::Relay(_) => "relay",
+            Self::IsoPump(_) => "iso_pump",
+            Self::TauMarks(_) => "tau_marks",
+            Self::HoleReturn(_) => "hole_return",
+            Self::WordMachine(_) => "word_machine",
+            Self::ExpStack(_) => "exp_stack",
+            Self::EndoClass(_) => "endo_class",
         }
     }
 
@@ -355,6 +373,12 @@ impl TreeCert {
             Self::LambdaI(li) => li.format_blc(blc_bits),
             Self::Ctl(c) => c.format_blc(blc_bits),
             Self::Relay(r) => r.format_blc(blc_bits),
+            Self::IsoPump(p) => p.format_blc(blc_bits),
+            Self::TauMarks(tm) => tm.format_blc(blc_bits),
+            Self::HoleReturn(hr) => hr.format_blc(blc_bits),
+            Self::WordMachine(wm) => wm.format_blc(blc_bits),
+            Self::ExpStack(es) => es.to_wire(),
+            Self::EndoClass(ec) => ec.wire.clone(),
         }
     }
 }

@@ -75,9 +75,16 @@ fn ops_to_term(ops: &[TermOp], pos: usize) -> Option<Term> {
 
 fn shift_term(t: &Term, d: i32, cutoff: u32) -> Term {
     match t {
-        Term::Var(i) => Term::Var(if *i >= cutoff { (*i as i32 + d) as u32 } else { *i }),
+        Term::Var(i) => Term::Var(if *i >= cutoff {
+            (*i as i32 + d) as u32
+        } else {
+            *i
+        }),
         Term::Lam(b) => Term::Lam(Box::new(shift_term(b, d, cutoff + 1))),
-        Term::App(f, a) => Term::App(Box::new(shift_term(f, d, cutoff)), Box::new(shift_term(a, d, cutoff))),
+        Term::App(f, a) => Term::App(
+            Box::new(shift_term(f, d, cutoff)),
+            Box::new(shift_term(a, d, cutoff)),
+        ),
     }
 }
 
@@ -87,7 +94,10 @@ fn subst_term(body: &Term, idx: u32, arg: &Term) -> Term {
         Term::Var(i) if *i > idx => Term::Var(*i - 1),
         Term::Var(i) => Term::Var(*i),
         Term::Lam(b) => Term::Lam(Box::new(subst_term(b, idx + 1, &shift_term(arg, 1, 0)))),
-        Term::App(f, a) => Term::App(Box::new(subst_term(f, idx, arg)), Box::new(subst_term(a, idx, arg))),
+        Term::App(f, a) => Term::App(
+            Box::new(subst_term(f, idx, arg)),
+            Box::new(subst_term(a, idx, arg)),
+        ),
     }
 }
 
@@ -138,8 +148,12 @@ fn read_letter(t: &Term, d_term: &Term, dd_term: &Term) -> Option<(Tag, Exp)> {
             return Some((Tag::B, Exp::Lit(depth as u64)));
         }
         let Term::Lam(body) = cur else { return None };
-        let Term::App(left, right) = body.as_ref() else { return None };
-        let Term::App(x1, v0) = left.as_ref() else { return None };
+        let Term::App(left, right) = body.as_ref() else {
+            return None;
+        };
+        let Term::App(x1, v0) = left.as_ref() else {
+            return None;
+        };
         if **v0 != Term::Var(0) || x1 != right || !is_closed_at(x1, 0) {
             return None;
         }
@@ -218,7 +232,12 @@ fn prove_term(term: &Term, bits: String, max_cut: usize) -> Option<ExpStackProof
             }) {
                 let init_len = stack.len();
                 if let Some(rounds) = run_stack(stack) {
-                    return Some(ExpStackProof { bits, cut, rounds, init_len });
+                    return Some(ExpStackProof {
+                        bits,
+                        cut,
+                        rounds,
+                        init_len,
+                    });
                 }
             }
         }
@@ -233,7 +252,10 @@ pub fn prove_exponent_stack_nodes(tree: &[Node]) -> Option<ExpStackProof> {
 }
 
 /// Prove full pure-beta normalization of a closed `Node` tree with custom `max_cut`.
-pub fn prove_exponent_stack_nodes_with_max_cut(tree: &[Node], max_cut: usize) -> Option<ExpStackProof> {
+pub fn prove_exponent_stack_nodes_with_max_cut(
+    tree: &[Node],
+    max_cut: usize,
+) -> Option<ExpStackProof> {
     let mut ops = Vec::new();
     fast::read_term(tree, 0, 0, &mut ops)?;
     prove_term(&ops_to_term(&ops, 0)?, blc::format_blc(tree)?, max_cut)

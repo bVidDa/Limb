@@ -1,7 +1,8 @@
-import BlcVerify
+import Verify
 import Height
 import Recurrence
 import Theory.LambdaI
+import Theory.DecoratedChurch
 
 /-!
 Core weak-head forcing combinators and first two WordMachines sub-verifiers:

@@ -14,6 +14,7 @@ import Theory.DecoratedChurch
 import Theory.NonErasing
 import Theory.Ctl
 import Theory.Relay
+import BlcVerifyExt
 
 /-!
 Independent Lean 4 Binary Lambda Calculus (BLC) parser and certificate verifier.
@@ -26,33 +27,13 @@ open Limb.Trap Limb.Trap.Term Limb.Verify
 namespace Limb.BlcVerify
 
 /-- Count leading `'1'` bits terminated by `'0'`, returning the 0-based De Bruijn index. -/
-def countOnes : List Char → Nat → Option (Nat × List Char)
-  | '1' :: cs, acc => countOnes cs (acc + 1)
-  | '0' :: cs, acc => some (acc, cs)
-  | _, _ => none
+abbrev countOnes := Limb.Theory.DecoratedChurch.countOnes
 
 /-- Fuel-bounded recursive descent parser for BLC terms at binder depth `depth`. -/
-def parseBlcAux : Nat → List Char → Nat → Option (Term × List Char)
-  | 0, _, _ => none
-  | fuel + 1, '0' :: '0' :: cs, depth => do
-    let (b, rest) ← parseBlcAux fuel cs (depth + 1)
-    return (lam b, rest)
-  | fuel + 1, '0' :: '1' :: cs, depth => do
-    let (f, mid) ← parseBlcAux fuel cs depth
-    let (a, rest) ← parseBlcAux fuel mid depth
-    return (app f a, rest)
-  | _ + 1, '1' :: cs, depth => do
-    let (idx, rest) ← countOnes cs 0
-    guard (idx < depth)
-    return (var idx, rest)
-  | _, _, _ => none
+abbrev parseBlcAux := Limb.Theory.DecoratedChurch.parseBlcAux
 
 /-- Parse a closed BLC bitstring (`0`/`1`) into `Limb.Trap.Term` (exact consumption). -/
-def parseBlc (bits : String) : Option Term := do
-  let cs := bits.toList
-  let (t, rest) ← parseBlcAux (cs.length + 1) cs 0
-  guard rest.isEmpty
-  return t
+abbrev parseBlc := Limb.Theory.DecoratedChurch.parseBlc
 
 /-- Core BLC non-termination verifier: `k` complete developments, optional beta `paths`,
 followed by either a safe marking table (`some rows`) or periodic development (`none`, `period`). -/
@@ -638,7 +619,7 @@ def verifyAtomDiv (tables : Array Batch.Table) (tokens : List String) :
     if kind == "L" then none else liftDiv blcBits (verifyBlcLambdaI blcBits (kind :: rest))
   | "BCTL" :: bits :: rest => liftDiv bits (verifyBlcCtl bits rest)
   | "BRy" :: kind :: blcBits :: rest => liftDiv blcBits (verifyBlcRelay blcBits (kind :: rest))
-  | _ => none
+  | _ => Limb.BlcVerifyExt.verifyAtomDivV12 tokens
 
 /-- Verify a 1-layer required-position wrapper (`BW <bits> <pre|-> <req_path> <inner_cert...>`). -/
 def verifyBlcWrap (tables : Array Batch.Table) (bits pre req : String) (inner : List String) :
@@ -710,6 +691,14 @@ def verifyBlcLine (tables : Array Batch.Table) (tokens : List String) : Option L
     if verifyBlcSimpleType ("BT" :: mode :: bits :: rest) then some (.normal bits) else none
   | "BE" :: kind :: bits :: rest =>
     if verifyBlcEvenBlock ("BE" :: kind :: bits :: rest) then some (.normal bits) else none
+  | "BExp" :: _ =>
+    match Limb.BlcVerifyExt.verifyNormV12 tokens with
+    | some ⟨bits, _⟩ => some (.normal bits)
+    | none => none
+  | "BEndo" :: _ =>
+    match Limb.BlcVerifyExt.verifyNormV12 tokens with
+    | some ⟨bits, _⟩ => some (.normal bits)
+    | none => none
   | "BW" :: bits :: pre :: req :: rest =>
     if (verifyBlcWrap tables bits pre req rest).isSome then some (.divergent bits) else none
   | "BLI" :: "L" :: bits :: pre :: site :: ks :: rest =>
@@ -730,6 +719,8 @@ theorem blcLineDivergentVerified {tables tokens bits}
     | some ps =>
       simp only [hp, Option.bind_eq_bind, Option.bind_some] at h
       cases verifyBlcNormal bits' (if target == "-" then none else some target) ps <;> simp at h
+  · split at h <;> cases h
+  · split at h <;> cases h
   · split at h <;> cases h
   · split at h <;> cases h
   · split at h
@@ -816,7 +807,22 @@ theorem blcLineDivergentVerified {tables tokens bits}
   verifyBlcLine tables (s!"BW 0000{omegaBlc} - 0 BW 00{omegaBlc} - 0 B {omegaBlc} 0 -1".splitOn " ") == none &&
   verifyBlcLine tables (s!"BLI L {lamIOmega} - r1 0 B {omegaBlc} 0 0".splitOn " ") ==
     some (.divergent lamIOmega) &&
-  verifyBlcLine tables (s!"BLI L 01000010010001101000011010 - r1 0 B {omegaBlc} 0 0".splitOn " ") == none
+  verifyBlcLine tables (s!"BLI L 01000010010001101000011010 - r1 0 B {omegaBlc} 0 0".splitOn " ") == none &&
+  -- v1.2.0 tags via BlcVerifyExt: BIP, BHR, BWM, BExp, BEndo + BW wrapping BHR
+  verifyBlcLine tables ("BIP 01000101101010000110011000000001111100110110 79458 35698 2087".splitOn " ") ==
+    some (.divergent "01000101101010000110011000000001111100110110") &&
+  verifyBlcLine tables ("BHR 010001101000011000010111000000111001111010110 2 18 0:1:18,16.0".splitOn " ") ==
+    some (.divergent "010001101000011000010111000000111001111010110") &&
+  verifyBlcLine tables ("BW 00010001101000011000010111000000111001111010110 - 0 BHR 010001101000011000010111000000111001111010110 2 18 0:1:18,16.0".splitOn " ") ==
+    some (.divergent "00010001101000011000010111000000111001111010110") &&
+  verifyBlcLine tables ("BWM FC 01000101101010000110000001111001100111000110 L 1 1 2".splitOn " ") ==
+    some (.divergent "01000101101010000110000001111001100111000110") &&
+  verifyBlcLine tables ("BExp 01000110100001100110000001100001011110101110 7".splitOn " ") ==
+    some (.normal "01000110100001100110000001100001011110101110") &&
+  verifyBlcLine tables ("BExp 010001101000011010 7".splitOn " ") == none &&
+  verifyBlcLine tables ("BEndo 0001000111010000111010 8 N S A R 1 1 R 3 1 R 3 3 L 0111010 1 1 L 01000111010000111010 0 15 nb 1 nb 2 nb 3 nb 4 nb 5 ss 1 3 1 1 ss 1 4 3 1 sr 3 sg 4 5 3 1 3 3 as 1 2 al 6 2 1 a 1 v 1 v 0 sc 6 2 1 as 1 1 al 7 1 1 a 1 s 1 l 6 s 1 l 6 nl 7 1 1 7 l 7".splitOn " ") ==
+    some (.normal "0001000111010000111010") &&
+  verifyBlcLine tables ("BEndo 010001101000011010 2 N S 1 nb 1 1 l 1".splitOn " ") == none
 
 /-- Streaming auditor for all 20 BLC certificate tags. Enforces distinct BLC bitstrings
 (using O(1)-RAM strict `prev < bits` when `sorted = true`, or a HashMap otherwise). -/
