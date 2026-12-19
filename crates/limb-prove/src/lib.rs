@@ -77,6 +77,9 @@ pub use unitaries::{
 pub mod counter_marks;
 pub mod counter_marks_synth;
 pub mod ctl;
+pub mod endo_classes;
+pub mod endo_classes_cert;
+pub mod exponent_stack;
 pub mod ind_schemes;
 pub mod indexed_marks;
 pub mod iterate_classes;
