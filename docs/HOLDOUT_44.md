@@ -1,6 +1,6 @@
 # Holdout 44: Technical Dossier on `LID 273275001`
 
-**Target:** BLC `01000110100001100110000111000000111100111010` (`44` bits, `LID 273275001`), the **sole remaining open term** in the exhaustive `BLC 4..=44` pure-$\beta$ census (`1,819,529,156` terms at `4..=43` with `0` open; `1,574,016,668` terms at `44` bits with `1` open, `99.99999994 %` closed).
+**Target:** BLC `01000110100001100110000111000000111100111010` (`44` bits, `LID 273275001`), the **sole remaining open term** in the exhaustive `BLC 4..=44` pure-$\beta$ census (`1,819,529,156` terms at `4..=43` with `0` open; `1,573,331,752` terms at `44` bits with `1` open, `99.99999994 %` closed).
 
 $$\text{273275001} \equiv (\lambda a.\, a\,a)\,(\lambda a.\, a\,(a\,(\lambda b.\, a\,(\lambda c\,d.\, b\,(c\,d))))) = F\,F \to_\beta F\,(F\,H) \to_\beta F\,(H\,(H\,A))$$
 
