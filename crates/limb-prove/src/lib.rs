@@ -85,3 +85,4 @@ pub mod peel;
 pub mod relay;
 pub mod towers2;
 pub mod typed;
+pub mod word_machines;
