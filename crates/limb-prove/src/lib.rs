@@ -89,6 +89,7 @@ pub mod isolated_pump;
 pub mod iterate_classes;
 pub mod lambda_i;
 pub mod peel;
+pub mod pretrap;
 pub mod relay;
 pub mod tau_marks;
 pub mod towers2;
