@@ -5,7 +5,7 @@ import Theory.LambdaI
 import Theory.DecoratedChurch
 
 /-!
-`PreTrap.lean` — Full-β Finite Semantic Preorder Trap Algebra (Limb v1.2.0-rc3, wire tag `BPT`).
+`PreTrap.lean` — Full-β Finite Semantic Preorder Trap Algebra (Limb v1.2.0, wire tag `BPT`).
 Unified pure-`λI` (`erasing = false`) and erasing (`erasing = true`) preorder trap semantics.
 Wire format (`BW`/`BLI L` wrappable via `verifyPreTrapTerm`):
 `BPT <bits> <k> <paths|-> <m> <edges|-> <flat_table_digits>` (`k ≤ 64`, `1 ≤ m ≤ 9`, `a:b` edges).

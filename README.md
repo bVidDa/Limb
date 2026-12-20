@@ -1,8 +1,8 @@
-# Limb-TILC (`v1.2.0-rc3`)
+# Limb-TILC (`v1.2.0`)
 
 `Limb-TILC` (repository: [`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb), Python package: `limb-tilc`) is a pure-$\beta$ untyped $\lambda$-calculus engine without $\eta$-conversion. It defines the exact bijection `nuevo-lambda` ($\mathbb{N} \leftrightarrow \Lambda_{\text{closed}}$) alongside Tromp's Binary Lambda Calculus (BLC), compiles normal-order reductions into exact affine progressions $a + b q \to_\beta c + e q$, and certifies termination, divergence, and Algorithmic Information Theory (AIT) bounds in Lean 4.37.0 with zero floating-point arithmetic in core crates.
 
-## Verified Results (`v1.2.0-rc3`)
+## Verified Results (`v1.2.0`)
 
 | Benchmark / Theorem | Result | Reproducible Command | Formal Verification |
 |---|---|---|---|
@@ -17,18 +17,18 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Pimp-PLIM  (v0.6.0) — Unified .xd language & dual-engine compiler      │
-│  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp-rpc-1          │
-│  FastDag/Tetrate · 0-open census · Compact loops · --opt · 13 Lean mods │
+│  Pimp-PLIM  (v0.7.0) — Unified .xd language & dual-engine compiler      │
+│  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp-rpc-1 (9 ops)  │
+│  FastDag · 10M certified census · 8-target prove · FRACTRAN · 19 Lean   │
 └───────────────────┬─────────────────────────────────┬───────────────────┘
                     │ depends on                      │ depends on
                     ▼                                 ▼
 ┌────────────────────────────────────┐  ┌─────────────────────────────────┐
-│  Blind-TIPL  (v3.1.0)              │  │  Limb-TILC  (v1.2.0)            │
+│  Blind-TIPL  (v3.2.0)              │  │  Limb-TILC  (v1.2.0)            │
 │  github.com/bVidDa/Blind           │  │  github.com/bVidDa/Limb         │
 │  Bijective counter machines (PID)  │  │  Bijective pure-β λ-calc (LID)  │
-│  PhaseAtlas · La Gran Tabla · ITS  │  │  BLC 4..=46 · Ω_λ · BB_λ · Golf │
-│  GF(2)/MCM · MCP · WASM · Lean 4   │  │  limb-rpc-1 · 5 deps · Lean 4   │
+│  PhaseAtlas · 24 ProofAxioms       │  │  BLC 4..=46 · 31 BLC tags       │
+│  FRACTRAN/ITS · MCP · WASM · Lean 4│  │  limb-rpc-1 · 5 deps · 68 Lean  │
 └────────────────────────────────────┘  └────────────────┬────────────────┘
                                                          │ opt-in crate
                                                          │ (crates/limb-blind)

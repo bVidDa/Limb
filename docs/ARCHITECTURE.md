@@ -1,4 +1,4 @@
-# Architecture Overview (`v1.2.0-rc3`)
+# Architecture Overview (`v1.2.0`)
 
 `Limb-TILC` is organized as an **acyclic** 6-crate pure-core Rust workspace plus `limb-cli` (`limb rpc` NDJSON server and `limb extract-ir`), two excluded standalone bridges (`crates/limb-py` PyO3 extension and `crates/limb-blind` pure-$\beta$ `Blind` accelerator), an independent Python reference oracle (`python/limb/oracle.py`), pure-Python algebraic DSL (`python/limb/expr.py`), stdlib `mmap` class reader (`python/limb/classes.py`), optional SAT table synthesizer (`tools/synth_tables.py`), and a self-contained Lean 4.37.0 formal verification kernel and theory suite (`lean/`).
 

@@ -2,79 +2,40 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
-## [1.2.0-rc3] - 2026-12-19
+## [1.2.0] - 2026-12-20
 
 ### Added
-- **Four New Pure-β Lean 4.37.0 Provers & Extensions (`31` BLC Certificate Tags, `68 / 68` Lean Modules / `345 / 345` Theorems):**
-  - **Finite-Preorder Semantic Traps (`BPT` / `PreTrap`):** `lean/Theory/PreTrap.lean` + `crates/limb-prove/src/pretrap.rs` (finite preordered applicative models $D = \{0,\dots,m\}$ with `m ≤ 9`, SAT-synthesized via zero-intermediate-var `(Lam-Beta)` on `cdcl::Sat` and gated by independent `u8`-bitmask verification; closes `H_nf H_nf`, `T_AA`, `[0, 1B)` LID `523137321` + 1 extra 1B LID, `BLC 45` `o45#8/15/16`, and `BLC 46` `o46#11/28/32/57`).
-  - **Multi-Hole `PairLoop(K)` (`BBL MPL`) & Sound Erasing `GenIterF2` (`BBL IF2`):** `lean/Theory/BohmLoopMulti.lean`, updated `lean/Theory/BohmLoop.lean`, `crates/limb-prove/src/bohm_loop_multi.rs`, and `crates/limb-prove/src/bohm_loop.rs` (100% 1-way pure-β `Plus` + `Subterm` multi-hole pair loop closing `LID 545200425` / `B46_55`, `W_67`, `A L(L(m) m) B`, plus sound erasing `K(b (K c))` `GenIterF2` closing `[0, 1B)` LIDs `977225505` & `977225553` in `< 1 ms`).
-  - **General Parametric Unary Counter Loops (`BCL`: `S1` + `S2`):** `lean/Theory/CounterLoopCore.lean`, `lean/Theory/CounterLoop.lean`, and `crates/limb-prove/src/counter_loop/{mod,s2}.rs` (1-stack `S1` & multi-phase 2-stack symmetric-peel `S2` over `W^(k*n+d) base`; closes `[0, 1B)` LIDs `699505641` & `905624505`, `4` `BLC 45` targets, and `9` `BLC 46` targets incl. `B46_21` via `BW ... BCL S2` at `~7.9 ms/term`).
-  - **Girard–Tait System F / $F_\omega$ Normalization (`BSF`):** `lean/Theory/SystemF.lean` + `crates/limb-prove/src/system_f/{mod,synth}.rs` (Reducibility Candidates `CR` over `Prop` with higher kinds `Kind ::= * | k1 -> k2`, certifying pure-β strong normalization of polymorphic & CPS/$T^7$ terms incl. `Fc2_Fc2_36b`, `Fc2_40b`, and `LID 421127865`).
-  - **Unified `BlcVerifyExt.lean` / `BlcVerify.lean` & CLI Wiring:** Wired `BPT`, `BCL` (including `BW`/`BLI L` wrappers), `BBL MPL`/`IF2`, and `BSF` into `BlcVerifyExt.lean`, `BlcVerify.lean` (`31` BLC tags), `TreeCert`, `cmd_close_v12.rs`, `cmd_close.rs`, and `cmd_prove_blc.rs`.
-- **Documentation (`docs/HOLDOUT_44.md`, refreshed `README.md`, `docs/ARCHITECTURE.md`, `docs/DEAD_ENDS.md`):** Added complete technical dossier on sole `BLC 44` open term `LID 273275001` (`4.832 × 10^28` megas / `L60`) and refreshed architecture & dead-end references.
+- **Ten Pure-β Lean 4.37.0 Prover Families & Extensions (`31` BLC Certificate Tags, `68 / 68` Lean Modules / `345 / 345` Theorems):**
+  - **Isolated-Stack Pumps (`BIP`):** `lean/Theory/IsolatedPump.lean` + `crates/limb-prove/src/isolated_pump.rs` (hash-consed weak-head DAG pump certifier; closes `BLC 44` Row 5 / `LID 239162577` + 1B LIDs `789383673`, `956651505`).
+  - **Explicit-`MTerm` Tau-Marks Calculus (`BTM`):** `lean/Theory/TauMarks.lean` + `crates/limb-prove/src/tau_marks.rs` (`mterm_sn`, `mstep_local_confluence`, `mterm_unique_nf`, composition-word cut-loop verifier; closes `BLC 44` Row 12 / `LID 262326393`).
+  - **Universal Strong-CBV CEK HoleReturn (`BHR`):** `lean/Theory/HoleReturn.lean` + `crates/limb-prove/src/hole_return.rs` (hash-consed closure meet & coverage certifier; closes `BLC 44` Rows 9 & 13 / `LID 213555321`, 4 `BLC 45` targets, and `[0, 1B)` LIDs).
+  - **Weak-Head WordMachines (`BWM`: `DC`/`FC`/`UP`/`TL`/`RS`/`RB`):** 8 Lean modules `lean/Theory/WordMachines*.lean` + `crates/limb-prove/src/word_machines/{mod,dc}.rs` (closes all 7 `BLC 44` WordMachines rows + 3 `[0, 1B)` LIDs `274586193`, `358566945`, `358566993`).
+  - **Symbolic ExponentStack Normalization (`BExp`):** `lean/Theory/ExponentStack.lean` + `crates/limb-prove/src/exponent_stack.rs` (closes `BLC 44` Row 11 + 2 `[0, 1B)` LIDs).
+  - **EndoClasses v3 Normalization (`BEndo`):** `lean/Theory/EndoClasses{Core,}.lean` + `crates/limb-prove/src/endo_classes{,_cert}.rs` (`Lazy`/`Constant`/`Early` + Sink-Collapse + `ClsTop`/`Const` short-circuit, `ClsInter`, `S^(2)`/`S^(3)`, `150k` wide tier; upgrades all 10 legacy `v1.1.0` `iterate_classes` LIDs and closes 46+ `BLC 46` / 12 `BLC 45` normalizers).
+  - **Pure-β `BohmLoop` (`BBL`: `IF`/`IF2`/`RB1A`/`RB1B`/`PL`/`MPL`):** `lean/Theory/BohmLoop{Weak,,Multi}.lean` + `crates/limb-prove/src/bohm_loop{,_multi}.rs` (erasing-safe Church `iterF`/`GenIterF2`, rigid-branch recurrence, and 1-way pure-β multi-hole `PairLoop(K)` closing `LID 545200425`/`B46_55`, `W_67`, `A L(L(m) m) B`, `347369505`, `347369553`, `977225505`, `977225553`).
+  - **Pure-β Closure-Interned Demand Normalization (`BDem`):** `lean/Theory/DemandNorm{Core,}.lean` + `crates/limb-prove/src/demand_norm.rs` (~60-byte compute-then-check demand normalization certificates; closes `open46#9` and `LID 710270649`).
+  - **Finite-Preorder Semantic Traps (`BPT` / `PreTrap`):** `lean/Theory/PreTrap.lean` + `crates/limb-prove/src/pretrap.rs` (finite preordered applicative models `m ≤ 9` SAT-synthesized on `cdcl::Sat` with independent `u8`-bitmask verification; closes `H_nf H_nf`, `T_AA`, `[0, 1B)` LID `523137321` + 1 extra 1B LID, `BLC 45` `o45#8/15/16`, `BLC 46` `o46#11/28/32/57`).
+  - **General Parametric Unary Counter Loops (`BCL`: `S1` + `S2`):** `lean/Theory/CounterLoop{Core,}.lean` + `crates/limb-prove/src/counter_loop/{mod,s2}.rs` (1-stack `S1` & multi-phase 2-stack symmetric-peel `S2` over `W^(k*n+d) base`; closes `[0, 1B)` LIDs `699505641` & `905624505`, 4 `BLC 45`, and 9 `BLC 46` targets incl. `B46_21` via `BW ... BCL S2`).
+  - **Girard–Tait System F / $F_\omega$ Normalization (`BSF`):** `lean/Theory/SystemF.lean` + `crates/limb-prove/src/system_f/{mod,synth}.rs` (Reducibility Candidates `CR` over `Prop` with higher kinds certifying pure-β strong normalization incl. `Fc2_Fc2_36b`, `Fc2_40b`, and `LID 421127865`).
+  - **Extended `Stack1` Deep CTL (`BCTL`, `d = 7/8`, `limit = 200k`, `pre 1..=2`):** `find_ctl_extended[_nodes]` in `crates/limb-prove/src/ctl.rs` (zero new Lean code; closes `+11` `[0, 1B)` LIDs, `+2` `BLC 45`, and `+5` `BLC 46`).
+  - **Unified `lean/BlcVerifyExt.lean` & `crates/limb-cli/src/cmd_close_v12.rs`:** Wired all new tags (incl. `BW`/`BLI L` wrappers and `BlcParallel.lean`) into `BlcVerify.lean` (`31` BLC tags), `TreeProver`/`TreeCert`, `limb prove --blc-file`, and `limb close`.
+- **Documentation (`docs/HOLDOUT_44.md`, refreshed `README.md`, `docs/ARCHITECTURE.md`, `docs/BENCHMARKS.md`, `docs/BRIDGE_CONTRACT.md`, `docs/DEAD_ENDS.md`):** Added complete dossier on sole `BLC 44` open term `LID 273275001` (`4.832 × 10^28` megas / `L60`) and aligned ecosystem docs/diagram with **`Blind-TIPL v3.2.0`** and **`Pimp-PLIM v0.7.0`**.
+
+### Changed
+- **38.6× Faster Default / 117.7× Faster `--fast` `limb close` & 37× Faster `indexed_marks::gfp`:** Reordered sub-ms provers ahead of heavy Stage-4 CDCL/SAT synthesis, added `CloseMode::{Fast, Default, Deep}` + `TreeProver::prove_fast_peel` + `find_indexed_mark_fast[_nodes]`, and compiled flat `EvOp` AST with `FxMap` + early-exit saturation (`1,691.8 s → 43.81 s` default, `1,044.8 s → 8.88 s` `--fast`).
+- Updated `scripts/switch_blind_deps.ps1` default `-BlindTag` to **`v3.2.0`** and aligned `docs/BRIDGE_CONTRACT.md`, `Cargo.toml`, `crates/limb-py/Cargo.toml`, `crates/limb-blind/Cargo.toml`, `pyproject.toml`, and `python/limb/__init__.py` to **`1.2.0`**.
 
 ### Fixed
-- Fixed `TreeProver` `BW` guard in `crates/limb-prove/src/tree.rs` (`if pre_paths.is_empty() && req_path == "r"`), immediately closing `B46_28` via `BW + BIx`.
+- Fixed `TreeProver` `BW` guard in `crates/limb-prove/src/tree.rs` (`if pre_paths.is_empty() && req_path == "r"`), closing `B46_28` via `BW + BIx`.
 - Added `OmegaCore` to `scripts/verify_lean.ps1` native linker list for `Theory/PreTrap` (`55`-module native `target/lean/limb_verify.exe`).
-- Bumped workspace, `limb-py`, `limb-blind` (`1.2.0-rc2 → 1.2.0-rc3`), and `pyproject.toml` (`1.2.0rc3`).
 
 ### Verified
-- **`BLC 44` (`frontier44.csv`):** `13 / 14` rows closed in `18.81 s` → **`1` open (`273275001`)**, **`13 / 13` (`100 %`) verified live in Lean 4.37.0** (`7.28 s`, `EXIT=0`).
-- **`BLC 45` (`open45.csv`, `61` open):** closed **`41 / 61` (`67.2 %`)** in `43.05 s` → **`20` open** (`27 → 20`), **`41 / 41` (`100 %`) verified live in Lean** (`0.67 s`, `EXIT=0`: `BEndo:12, B:5, BC:5, BHR:4, BIx:4, BCL:4, BPT:3, BCTL:2, BLI:1, BBL:1`).
-- **`BLC 46` (`open46.csv`, `162` open):** closed **`114 / 162` (`70.4 %`)** in `191.45 s` → **`48` open** (`62 → 48`), **`114 / 114` (`100 %`) verified live in Lean** (`29.83 s`, `EXIT=0`: `BEndo:46, BIx:16, B:10, BC:9, BCL:8, BCTL:5, BP:4, BInd:3, BI:3, BW:3, BPT:2, BHR:2, BBL:1, BLI:1, BDem:1`).
-- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):**
-  - Default (`43.81 s`): closed **`120 / 197` (`60.91 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 24`**, **`[0, 1B): 77` (`83 → 77`, `99.9999923 %`)**, **`120 / 120` (`100 %`) verified live in Lean** (`8.14 s`, `EXIT=0`).
-  - `--fast` (`8.88 s`): closed **`80 / 197` (`40.61 %`)** → `117` open (`[0, 500M): 36`), **`80 / 80` (`100 %`) verified live in Lean** (`0.19 s`, `EXIT=0`).
+- **`BLC 44` (`1,573,331,752` terms, `frontier44.csv`):** `13 / 14` rows closed in `18.81 s` → **`1` open (`273275001`, `99.99999994 %`)**, **`13 / 13` (`100 %`) verified live in Lean 4.37.0** (`7.28 s`, `EXIT=0`).
+- **`BLC 45` (`open45.csv`, `61` open):** closed **`41 / 61` (`67.2 %`)** in `43.05 s` → **`20` open**, **`41 / 41` (`100 %`) verified live in Lean** (`0.67 s`, `EXIT=0`).
+- **`BLC 46` (`open46.csv`, `162` open):** closed **`114 / 162` (`70.4 %`)** in `191.45 s` → **`48` open**, **`114 / 114` (`100 %`) verified live in Lean** (`29.83 s`, `EXIT=0`).
+- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):** Default (`43.81 s`) closed **`120 / 197` (`60.91 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 24`**, **`[0, 1B): 77` (`99.9999923 %`)**, **`120 / 120` verified live in Lean** (`8.14 s`); `--fast` (`8.88 s`) closed **`80 / 197` (`80 / 80` Lean in `0.19 s`)**.
 - **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `68 / 68` modules (`16` root + `52` Theory), `345 / 345` theorems (`117` root + `228` theory), `0` warnings, `0` forbidden keywords, standard axioms only (`30.6 s`); 55-module native `target/lean/limb_verify.exe` rebuilt.
-- **Full quality gate (`scripts/fast_check.ps1`, `LIMB_REQUIRE_LEAN=1`):** `35/35` Python tests, `290/290` Rust tests (`285` workspace + `5` `limb-blind`), `fmt`/`clippy -D warnings`/`wasm32` clean, `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
-
-## [1.2.0-rc2] - 2026-12-19
-
-### Added
-- **Two New Pure-β Lean 4.37.0 Provers + EndoClasses v3 + Extended CTL (`28` BLC Certificate Tags, `63 / 63` Lean Modules / `334 / 334` Theorems):**
-  - **Pure-β `BohmLoop` (`BBL`: `IF`/`RB1A`/`RB1B`/`PL`):** `lean/Theory/BohmLoopWeak.lean`, `lean/Theory/BohmLoop.lean`, and `crates/limb-prove/src/bohm_loop.rs` (`GenIterF` erasing-safe Church-`iterF` K-cancellation via `Height.Stops`, `GenRB-1A`/`1B` rigid-branch recurrence, and general 1-way pure-β `lambda-I` `PairLoop` self-embedding closing `W_22`/`A L(A A) B`/`A L(A A) B B`; closes `[0, 500M)` LIDs `347369505` & `347369553` and `BLC 45` R1).
-  - **Pure-β Closure-Interned Demand Normalization (`BDem`):** `lean/Theory/DemandNormCore.lean`, `lean/Theory/DemandNorm.lean`, and `crates/limb-prove/src/demand_norm.rs` (~60-byte compute-then-check demand normalization certificates `BDem <bits> <fuel>`; closes remaining hard normalizers including `open46#9` and `LID 710270649`).
-  - **EndoClasses v3 (`BEndo` + `ClsTop`/`Const` Short-Circuit, `ClsInter`, `S^(2)`/`S^(3)`, Wide `150k` Tier):** Upgraded `lean/Theory/EndoClasses{Core,}.lean` and `crates/limb-prove/src/endo_classes{,_cert}.rs` (`prove_endo_wide_nodes` / `WIDE_CFGS`); closes `[0, 500M)` LIDs `451099473` & `451099617`, `[500M, 1B)` LIDs `893255481`, `980801577`, & `710270649`, and `17 / 18` previously uncertified `open45`/`open46` normalizers.
-  - **Extended `Stack1` Deep CTL (`BCTL`, `d = 7/8`, `limit = 200k`, `pre 1..=2`):** Added `find_ctl_extended_nodes` / `find_ctl_extended` in `crates/limb-prove/src/ctl.rs` (zero new Lean code; closes `+11` `[0, 1B)` LIDs including 4 in `[0, 500M)`, `+2` `BLC 45`, and `+5` `BLC 46`).
-  - **Unified `BlcVerifyExt.lean` / `BlcVerify.lean` & CLI Wiring:** Wired `BBL` (incl. `BW`/`BLI L` wrappers) and `BDem` into `BlcVerifyExt.lean`, `BlcVerify.lean` (28 BLC tags), `TreeCert`, `cmd_close_v12.rs`, and `cmd_prove_blc.rs` (parallelized per-term fallback certification guaranteeing 100% Lean cert coverage for all closed `open45` and `open46` normalizers).
-- **Documentation (`docs/DEAD_ENDS.md` §3):** Documented the `273275001` Scale-3 trajectory (`M = 1.668 × 10^24` megas, `d = 4.026 × 10^30` verified shortcut depths, `FRESH = 537` stabilizing with `2,256/2,256` identical OutNodes, growing arity `11 → 11 → 19`) falsifying finite `SELF-COVER` and fixed-arity 1-parameter `W^[k]`.
-
-### Changed
-- **3-Tier `limb close` Speedups (`6.78×` Faster `--fast`, `1.61×` Faster Default):** Introduced `CloseMode::{Fast, Default, Deep}` in `cmd_close.rs`, `TreeProver::prove_fast_peel` in `tree.rs`, and `find_indexed_mark_fast[_nodes]` in `indexed_marks.rs`; cut `limb close --fast` from `58.33 s → 8.60 s` (closing `74 / 197` — matching `v1.1.0`'s `1,691.8 s` deep closure in `8.60 s`, `196.7×` faster!) and `limb close` default from `69.44 s → 43.22 s` while adding `+18` new Lean-verified closures (`114 / 197` closed).
-- Bumped workspace, `limb-py`, `limb-blind` (`1.1.0 → 1.2.0-rc2`), and `pyproject.toml` (`1.2.0rc2`).
-
-### Verified
-- **`BLC 44` (`frontier44.csv`):** `13 / 14` rows closed in `18.35 s` → **`1` open (`273275001`)**, **`13 / 13` (`100 %`) verified live in Lean 4.37.0** (`7.36 s`, `EXIT=0`).
-- **`BLC 45` (`open45.csv`, `61` open):** closed **`34 / 61` (`55.7 %`)** in `43.55 s` → **`27` open** (`31 → 27`), **`34 / 34` (`100 %`) verified live in Lean** (`0.63 s`, `EXIT=0`: `BEndo:12, B:5, BC:5, BIx:4, BHR:4, BCTL:2, BLI:1, BBL:1`).
-- **`BLC 46` (`open46.csv`, `162` open):** closed **`100 / 162` (`61.7 %`)** in `197.96 s` → **`62` open** (`73 → 62`), **`100 / 100` (`100 %`) verified live in Lean** (`30.64 s`, `EXIT=0`: `BEndo:46, BIx:14, B:11, BC:9, BCTL:5, BP:4, BInd:3, BI:3, BHR:2, BW:1, BDem:1, BLI:1`).
-- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):**
-  - Default (`43.22 s`): closed **`114 / 197` (`57.87 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 24` (`32 → 24`)**, **`[0, 1B): 83` (`101 → 83`, `< 100`!, `99.9999917 %`)**, **`114 / 114` (`100 %`) verified live in Lean** (`8.12 s`, `EXIT=0`).
-  - `--fast` (`8.60 s`): closed **`74 / 197` (`37.56 %`)** → `123` open (`[0, 500M): 36`), **`74 / 74` (`100 %`) verified live in Lean** (`0.18 s`, `EXIT=0`).
-- **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `63 / 63` modules (`16` root + `47` Theory), `334 / 334` theorems (`117` root + `217` theory), `0` warnings, `0` forbidden keywords, standard axioms only (`30.5 s`); 49-module native `target/lean/limb_verify.exe` rebuilt.
-- **Full quality gate (`scripts/fast_check.ps1`, `LIMB_REQUIRE_LEAN=1`):** `35/35` Python tests, `278/278` Rust tests (`273` workspace + `5` `limb-blind`), `fmt`/`clippy -D warnings`/`wasm32` clean, `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
-
-## [1.2.0-rc1] - 2026-12-19
-
-### Added
-- **Six New Pure-β Lean 4.37.0 Provers & Unified `BlcVerifyExt.lean` (`26` BLC Certificate Tags, `59 / 59` Lean Modules / `318 / 318` Theorems):**
-  - **Isolated-Stack Pumps (`BIP`):** `lean/Theory/IsolatedPump.lean` + `crates/limb-prove/src/isolated_pump.rs` (hash-consed weak-head DAG pump certifier; closes BLC 44 Row 5 / LID `239162577` + 1B LIDs `789383673`, `956651505`).
-  - **Explicit-`MTerm` Tau-Marks Calculus (`BTM`):** `lean/Theory/TauMarks.lean` + `crates/limb-prove/src/tau_marks.rs` (`mterm_sn`, `mstep_local_confluence`, `mterm_unique_nf`, composition-word cut-loop verifier; closes BLC 44 Row 12 / LID `262326393`).
-  - **Universal Strong-CBV CEK HoleReturn (`BHR`):** `lean/Theory/HoleReturn.lean` + `crates/limb-prove/src/hole_return.rs` (hash-consed closure meet & coverage certifier; closes BLC 44 Rows 9 & 13 / LID `213555321`, 4 BLC 45 `BHR` targets, 9 `[0, 1B)` LIDs).
-  - **Weak-Head WordMachines (`BWM`: `DC`/`FC`/`UP`/`TL`/`RS`/`RB`):** 8 Lean modules `lean/Theory/WordMachines*.lean` + `crates/limb-prove/src/word_machines/{mod,dc}.rs` (closes all 7 BLC 44 WordMachines rows + 3 `[0, 1B)` LIDs `274586193`, `358566945`, `358566993`).
-  - **Symbolic ExponentStack Normalization (`BExp`):** `lean/Theory/ExponentStack.lean` + `crates/limb-prove/src/exponent_stack.rs` (closes BLC 44 Row 11 + 2 `[0, 1B)` LIDs).
-  - **EndoClasses Normalization (`BEndo`):** `lean/Theory/EndoClasses{Core,}.lean` + `crates/limb-prove/src/endo_classes{,_cert}.rs` (`Lazy`/`Constant`/`Early` + Sink-Collapse + `E`/`F`/`E2` endomorphisms with pruned topological certificates; upgrades all 10 legacy v1.1.0 `iterate_classes` LIDs + 3 new Sink-Collapse `[0, 1B)` LIDs + 41 BLC 45/46 normalizers to live Lean-verified `BEndo` certs).
-  - **Unified `lean/BlcVerifyExt.lean` & `crates/limb-cli/src/cmd_close_v12.rs`:** Wired all 6 new tags into `BlcVerify.lean` (including `BW`/`BLI L` wrappers and `BlcParallel.lean`), `TreeCert`/`TreeProver`, `limb prove --blc-file`, and `limb close`.
-
-### Changed
-- **24.4× Faster `limb close` & 37× Faster `indexed_marks::gfp`:** Reordered sub-ms provers ahead of `indexed_marks` & SAT in `tree.rs` (moving `ExponentStack`/`EndoClasses` to Stage 4.5 after exact-size compact tree grammar), compiled flat `EvOp` AST with `FxMap` + early-exit saturation in `indexed_marks/gfp.rs`, bounded CDCL conflict budgets in `synth_safe.rs`, upgraded `cmd_close_v11.rs` to Lean-certified `BEndo`, and added `cmd_close_v12.rs` before Stage-4 synthesis (`1,691.8 s → 69.44 s` default, `1,044.8 s → 58.33 s` `--fast`).
-
-### Verified
-- **`BLC 44` (`1,573,331,752` terms):** `frontier44.csv` closed **`12 / 13`** previously open (`13 / 14` rows in `17.23 s`, **`13 / 13` verified live in Lean 4.37.0** in `7.22 s`) → **`1` open (`273275001`, `99.99999994 %`)**.
-- **`BLC 45` (`open45.csv`, `61` open):** closed **`30 / 61` (`49.2 %`)** in `29.85 s` → **`31` open** (`28 / 28` emitted certs verified live in Lean in `0.62 s`).
-- **`BLC 46` (`open46.csv`, `162` open):** closed **`89 / 162` (`54.9 %`)** in `141.89 s` → **`73` open** (`73 / 73` emitted certs verified live in Lean in `28.66 s`).
-- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):** **`69.44 s`** (`24.36×` speedup) closing **`96 / 197` (`48.73 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 32`**, **`[0, 1B): 101` (`99.9999899 %`)**, with **`96 / 96` (`100 %`)** closed LIDs verified live in Lean 4.37.0 (`EXIT=0`); `--fast` closes `70 / 197 → 127` in `58.33 s` (`70 / 70` verified live in Lean).
-- **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `59 / 59` modules (`16` root + `43` Theory), `318 / 318` theorems, `0` warnings, `0` forbidden keywords, standard axioms only; 45-module native `target/lean/limb_verify.exe` built & linked.
-- **Full quality gate (`scripts/fast_check.ps1`, `LIMB_REQUIRE_LEAN=1`):** `35/35` Python tests, `264/264` Rust tests (`259` workspace + `5` `limb-blind`), `clippy -D warnings` clean, `wasm32` clean (6 core crates + `limb-blind`), `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
+- **Full quality gate (`scripts/fast_check.ps1`):** `35/35` Python tests, `290/290` Rust tests (`285` workspace + `5` `limb-blind` vs `Blind v3.2.0`), `fmt`/`clippy -D warnings`/`wasm32` clean, `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
 
 ## [1.1.0] - 2026-12-17
 
