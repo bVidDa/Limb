@@ -4,6 +4,7 @@
 //! deterministic, zero per-LID/BLC hardcoding. Emits `BCL S1` and `BCL S2` wire lines
 //! verified 1:1 by `lean/Theory/CounterLoop.lean`.
 
+pub mod ind_peel;
 mod s2;
 use s2::search_s2;
 
