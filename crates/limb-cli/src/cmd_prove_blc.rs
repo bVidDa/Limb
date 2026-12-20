@@ -8,13 +8,19 @@
 
 use limb_ait::certs::{write_blc_pool, BlcCert};
 use limb_codec::{blc, Node};
+use limb_prove::app_rep_peel;
 use limb_prove::bohm_loop;
 use limb_prove::counter_loop;
 use limb_prove::ctl;
+use limb_prove::dag_norm;
 use limb_prove::demand_norm;
 use limb_prove::endo_classes;
-use limb_prove::eta_postpone;
 use limb_prove::exponent_stack;
+use limb_prove::k_algebra;
+use limb_prove::k_conveyor;
+use limb_prove::krivine_pds;
+use limb_prove::krivine_steps;
+use limb_prove::non_erasing_peel;
 use limb_prove::peel;
 use limb_prove::pretrap;
 use limb_prove::system_f;
@@ -116,7 +122,13 @@ fn certify_normal(
     if let Some(dn) = demand_norm::prove_demand_norm_nodes(tree, true) {
         return Some(dn.format_blc(bits));
     }
-    system_f::prove_system_f_nodes(tree).map(|sf| sf.format_blc(bits))
+    if let Some(sf) = system_f::prove_system_f_nodes(tree) {
+        return Some(sf.format_blc(bits));
+    }
+    if let Some(ka) = k_algebra::prove_k_algebra_nodes(tree) {
+        return Some(ka.format_blc(bits));
+    }
+    dag_norm::prove_dag_norm_nodes(tree).map(|dn| dn.format_blc(bits))
 }
 
 fn try_bw_rc3_div(tree: &[Node], deep: bool) -> Option<TreeCert> {
@@ -183,14 +195,30 @@ fn prove_one_blc(
         }
         TreeProof::Divergent { cert } => BlcOutcome::Divergent(Box::new(cert)),
         TreeProof::Unknown => {
-            if let Some(c) = bohm_loop::find_bohm_loop_nodes(tree) {
-                return BlcOutcome::Divergent(Box::new(TreeCert::BohmLoop(c)));
+            if opts.deep {
+                if let Some(ka) = k_algebra::prove_k_algebra_nodes(tree) {
+                    return BlcOutcome::Normal(need_certs.then(|| ka.format_blc(bits)));
+                }
+                if let Some(c) = app_rep_peel::find_app_rep_peel_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::AppRepPeel(c)));
+                }
+                if let Some(c) = krivine_pds::find_krivine_pds_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::KrivinePds(c)));
+                }
+                if let Some(c) = non_erasing_peel::find_non_erasing_peel_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::NonErasingPeel(c)));
+                }
+                if let Some(c) = k_conveyor::find_k_conveyor_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::KConveyor(c)));
+                }
             }
             if let Some(c) = counter_loop::find_counter_loop_nodes(tree) {
                 return BlcOutcome::Divergent(Box::new(TreeCert::CounterLoop(c)));
             }
-            if let Some(c) = eta_postpone::find_eta_div_default_nodes(tree, 4) {
-                return BlcOutcome::Divergent(Box::new(TreeCert::EtaPostpone(c)));
+            if !opts.deep {
+                if let Some(c) = bohm_loop::find_bohm_loop_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::BohmLoop(c)));
+                }
             }
             if let Some(c) = pretrap::find_pretrap_nodes(tree, opts.deep) {
                 return BlcOutcome::Divergent(Box::new(TreeCert::PreTrap(c)));
@@ -199,6 +227,10 @@ fn prove_one_blc(
                 return BlcOutcome::Divergent(Box::new(wrapped));
             }
             if opts.deep {
+                // `BKS` misses can cost seconds, so it runs after the cheap engines.
+                if let Some(c) = krivine_steps::find_krivine_steps_nodes(tree) {
+                    return BlcOutcome::Divergent(Box::new(TreeCert::KrivineSteps(c)));
+                }
                 if let Some(c) = ctl::find_ctl_extended_nodes(tree) {
                     return BlcOutcome::Divergent(Box::new(TreeCert::Ctl(c)));
                 }

@@ -3,17 +3,10 @@
 //! - `BKC`  (`KConveyor.lean` + `k_conveyor.rs`): `685355049`
 //! - `BLIP` (`NonErasingPeel.lean` + `non_erasing_peel.rs`): `676574565` (Mode P), `826817337` (Mode N)
 
-#[path = "../src/k_conveyor.rs"]
-mod k_conveyor;
-#[path = "../src/krivine_pds.rs"]
-mod krivine_pds;
-#[path = "../src/non_erasing_peel.rs"]
-mod non_erasing_peel;
-
-use k_conveyor::find_k_conveyor_nodes;
-use krivine_pds::find_krivine_pds_nodes;
 use limb_codec::{blc, lid};
-use non_erasing_peel::find_non_erasing_peel_nodes;
+use limb_prove::k_conveyor::find_k_conveyor_nodes;
+use limb_prove::krivine_pds::find_krivine_pds_nodes;
+use limb_prove::non_erasing_peel::find_non_erasing_peel_nodes;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
@@ -23,16 +16,14 @@ const CANARY_BLCS: &[(&str, &str)] = &[
     ("c2_c2", "0100000111001110100000011100111010"),
     ("K_I_Omega", "010100001100010010001101000011010"),
     ("omega_K", "01010000110000110100010"),
-    (
-        "S_K_K_I",
-        "01010100000001011110100111010000011000001100010",
-    ),
+    ("S_K_K_I", "01010100000001011110100111010000011000001100010"),
 ];
 
 const CANARY_LIDS: &[u64] = &[3_703_063_497, 3_703_063_689, 523_469_097, 558_284_841];
 
 fn lean_exe() -> PathBuf {
-    let fixed = PathBuf::from(r"C:\Users\bvidd\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe");
+    let fixed =
+        PathBuf::from(r"C:\Users\bvidd\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe");
     if fixed.exists() {
         fixed
     } else {
@@ -74,7 +65,10 @@ fn run_lean_snippet(name: &str, code: &str) -> (String, u128) {
 }
 
 fn tokens_to_lean_list(line: &str) -> String {
-    let quoted: Vec<String> = line.split_whitespace().map(|t| format!("\"{t}\"")).collect();
+    let quoted: Vec<String> = line
+        .split_whitespace()
+        .map(|t| format!("\"{t}\""))
+        .collect();
     format!("[{}]", quoted.join(", "))
 }
 
@@ -99,18 +93,120 @@ fn proves_bpds_281875257() {
     assert!(stdout.trim() == "true", "BPDS #eval failed: {stdout}");
     // Full kernel verification via `checkPDS_sound rfl` (zero String primitives in kernel!).
     let asts_l: Vec<String> = cert.asts_blc.iter().map(|b| blc_to_lean_term(b)).collect();
-    let fvs_l: Vec<String> = cert.fvs.iter().map(|v| format!("[{}]", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))).collect();
+    let fvs_l: Vec<String> = cert
+        .fvs
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
     let ops_l: Vec<String> = cert.ops_str.iter().map(|s| op_to_lean(s)).collect();
-    let clos_l: Vec<String> = cert.clos.iter().map(|(n, e)| format!("({n}, [{}])", e.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))).collect();
-    let clotr_l = cert.clo_tr.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-    let clost_l = cert.clo_state.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-    let pool_l: Vec<String> = cert.pool.iter().map(|v| format!("[{}]", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))).collect();
-    let eps_l: Vec<String> = cert.eps.iter().map(|v| format!("[{}]", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))).collect();
-    let trans_l: Vec<String> = cert.trans.iter().map(|v| format!("[{}]", v.iter().map(|(a,b)| format!("({a},{b})")).collect::<Vec<_>>().join(","))).collect();
-    let lr_l: Vec<String> = cert.lam_reach.iter().map(|v| format!("[{}]", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(","))).collect();
-    let appn_l: Vec<String> = cert.app_next.iter().map(|(a,b)| format!("({a},{b})")).collect();
-    let lamf_l: Vec<String> = cert.lam_free.iter().map(|o| o.map_or_else(|| "none".to_string(), |v| format!("some {v}"))).collect();
-    let lamp_l: Vec<String> = cert.lam_pops.iter().map(|v| format!("[{}]", v.iter().map(|(a,b)| format!("({a},{b})")).collect::<Vec<_>>().join(","))).collect();
+    let clos_l: Vec<String> = cert
+        .clos
+        .iter()
+        .map(|(n, e)| {
+            format!(
+                "({n}, [{}])",
+                e.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    let clotr_l = cert
+        .clo_tr
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let clost_l = cert
+        .clo_state
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let pool_l: Vec<String> = cert
+        .pool
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    let eps_l: Vec<String> = cert
+        .eps
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    let trans_l: Vec<String> = cert
+        .trans
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|(a, b)| format!("({a},{b})"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    let lr_l: Vec<String> = cert
+        .lam_reach
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    let appn_l: Vec<String> = cert
+        .app_next
+        .iter()
+        .map(|(a, b)| format!("({a},{b})"))
+        .collect();
+    let lamf_l: Vec<String> = cert
+        .lam_free
+        .iter()
+        .map(|o| o.map_or_else(|| "none".to_string(), |v| format!("some {v}")))
+        .collect();
+    let lamp_l: Vec<String> = cert
+        .lam_pops
+        .iter()
+        .map(|v| {
+            format!(
+                "[{}]",
+                v.iter()
+                    .map(|(a, b)| format!("({a},{b})"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
     let t_lean = blc_to_lean_term(&bits);
     let kernel_src = format!(
         "import Theory.KrivinePds\n\
@@ -137,10 +233,20 @@ fn proves_bpds_281875257() {
            lamPops := [{}]\n\
          theorem ok_281875257 : ¬ HasNormalForm t281 := checkPDS_sound (c := c281) rfl\n\
          #print axioms ok_281875257\n",
-        asts_l.join(", "), fvs_l.join(", "), ops_l.join(", "),
-        cert.root, cert.root_cid, clos_l.join(", "), pool_l.join(", "),
-        cert.num_states, eps_l.join(", "), trans_l.join(", "), lr_l.join(", "),
-        appn_l.join(", "), lamf_l.join(", "), lamp_l.join(", ")
+        asts_l.join(", "),
+        fvs_l.join(", "),
+        ops_l.join(", "),
+        cert.root,
+        cert.root_cid,
+        clos_l.join(", "),
+        pool_l.join(", "),
+        cert.num_states,
+        eps_l.join(", "),
+        trans_l.join(", "),
+        lr_l.join(", "),
+        appn_l.join(", "),
+        lamf_l.join(", "),
+        lamp_l.join(", ")
     );
     let (kout, lean_ms) = run_lean_snippet("bpds_281875257", &kernel_src);
     println!(
@@ -149,7 +255,10 @@ fn proves_bpds_281875257() {
         cert.num_states
     );
     assert!(!kout.contains("sorryAx") && !kout.contains("ofReduceBool"));
-    assert!(lean_ms < 5000, "281875257 kernel verification exceeded 5s cap: {lean_ms}ms");
+    assert!(
+        lean_ms < 5000,
+        "281875257 kernel verification exceeded 5s cap: {lean_ms}ms"
+    );
 }
 
 fn blc_to_lean_term(bits: &str) -> String {
@@ -186,7 +295,16 @@ fn op_to_lean(s: &str) -> String {
         let items = if bm == "." {
             String::new()
         } else {
-            bm.split(',').map(|x| if x == "-" { "none".to_string() } else { format!("some {x}") }).collect::<Vec<_>>().join(", ")
+            bm.split(',')
+                .map(|x| {
+                    if x == "-" {
+                        "none".to_string()
+                    } else {
+                        format!("some {x}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         format!("PNode.lam {bid} [{items}]")
     } else {
@@ -216,7 +334,11 @@ fn proves_bkc_685355049() {
          #eval verifyBlcKConveyorLine certLine\n"
     );
     let (stdout, eval_ms) = run_lean_snippet("bkc_685355049", &lean_src);
-    println!("BKC  685355049: synth={synth_ms}ms, eval={eval_ms}ms, len={}, out={}", line.len(), stdout.trim());
+    println!(
+        "BKC  685355049: synth={synth_ms}ms, eval={eval_ms}ms, len={}, out={}",
+        line.len(),
+        stdout.trim()
+    );
     assert!(stdout.trim() == "true", "BKC #eval failed: {stdout}");
 }
 
@@ -238,7 +360,10 @@ fn proves_blip_676574565() {
          #eval verifyBlcNonErasingPeelLine certLine\n"
     );
     let (stdout, eval_ms) = run_lean_snippet("blip_676574565", &lean_src);
-    println!("BLIP 676574565: synth={synth_ms}ms, eval={eval_ms}ms, out={}", stdout.trim());
+    println!(
+        "BLIP 676574565: synth={synth_ms}ms, eval={eval_ms}ms, out={}",
+        stdout.trim()
+    );
     assert!(stdout.trim() == "true", "BLIP P #eval failed: {stdout}");
 }
 
@@ -260,7 +385,10 @@ fn proves_blip_826817337() {
          #eval verifyBlcNonErasingPeelLine certLine\n"
     );
     let (stdout, eval_ms) = run_lean_snippet("blip_826817337", &lean_src);
-    println!("BLIP 826817337: synth={synth_ms}ms, eval={eval_ms}ms, out={}", stdout.trim());
+    println!(
+        "BLIP 826817337: synth={synth_ms}ms, eval={eval_ms}ms, out={}",
+        stdout.trim()
+    );
     assert!(stdout.trim() == "true", "BLIP N #eval failed: {stdout}");
 }
 
@@ -268,16 +396,31 @@ fn proves_blip_826817337() {
 fn rejects_all_9_normalizer_canaries_zero_false_positives() {
     for &(name, bits) in CANARY_BLCS {
         let nodes = blc::parse_blc(bits).unwrap_or_else(|| panic!("parse canary {name}"));
-        assert!(find_krivine_pds_nodes(&nodes).is_none(), "BPDS FP on {name}");
+        assert!(
+            find_krivine_pds_nodes(&nodes).is_none(),
+            "BPDS FP on {name}"
+        );
         assert!(find_k_conveyor_nodes(&nodes).is_none(), "BKC FP on {name}");
-        assert!(find_non_erasing_peel_nodes(&nodes).is_none(), "BLIP FP on {name}");
+        assert!(
+            find_non_erasing_peel_nodes(&nodes).is_none(),
+            "BLIP FP on {name}"
+        );
     }
     for &id in CANARY_LIDS {
         let mut nodes = Vec::new();
         lid::decode(id, 0, &mut nodes).unwrap_or_else(|| panic!("decode canary LID {id}"));
-        assert!(find_krivine_pds_nodes(&nodes).is_none(), "BPDS FP on LID {id}");
-        assert!(find_k_conveyor_nodes(&nodes).is_none(), "BKC FP on LID {id}");
-        assert!(find_non_erasing_peel_nodes(&nodes).is_none(), "BLIP FP on LID {id}");
+        assert!(
+            find_krivine_pds_nodes(&nodes).is_none(),
+            "BPDS FP on LID {id}"
+        );
+        assert!(
+            find_k_conveyor_nodes(&nodes).is_none(),
+            "BKC FP on LID {id}"
+        );
+        assert!(
+            find_non_erasing_peel_nodes(&nodes).is_none(),
+            "BLIP FP on LID {id}"
+        );
     }
     println!("9/9 normalizer canaries cleanly rejected (0 false positives)");
 }

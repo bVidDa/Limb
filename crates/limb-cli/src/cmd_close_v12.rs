@@ -15,9 +15,7 @@ use limb_prove::endo_classes::{self, FULL_CFGS};
 use limb_prove::eta_postpone;
 use limb_prove::exponent_stack;
 use limb_prove::hole_return;
-use limb_prove::indexed_marks;
 use limb_prove::isolated_pump;
-use limb_prove::krivine_param;
 use limb_prove::peel;
 use limb_prove::pretrap;
 use limb_prove::system_f;
@@ -44,6 +42,13 @@ pub(crate) struct V12CloseOut {
     pub(crate) demand_norm: usize,
     pub(crate) system_f: usize,
     pub(crate) bw_v12: usize,
+    pub(crate) k_algebra: usize,
+    pub(crate) app_rep_peel: usize,
+    pub(crate) krivine_pds: usize,
+    pub(crate) non_erasing_peel: usize,
+    pub(crate) k_conveyor: usize,
+    pub(crate) krivine_param: usize,
+    pub(crate) krivine_steps: usize,
     pub(crate) remaining: Vec<u64>,
 }
 
@@ -356,8 +361,9 @@ pub(crate) fn run_v12_closure(
         .map(|&id| {
             let mut tree = Vec::new();
             let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
-                let c = hole_return::find_hole_return_nodes(&tree)
-                    .or_else(|| deep.then(|| hole_return::find_hole_return_nodes_deep(&tree))?)?;
+                let c = hole_return::find_hole_return_nodes(&tree).or_else(|| {
+                    deep.then(|| hole_return::find_hole_return_nodes_deep_only(&tree))?
+                })?;
                 let bits = blc::format_blc(&tree)?;
                 Some(c.format_blc(&bits))
             });
@@ -467,99 +473,20 @@ pub(crate) fn run_v12_closure(
             }
         }
 
-        // 6d. v1.2.1 CounterLoopIndPeel (`BCL S4C/D/E`), KrivineParam (`BKP`), PeelGfp-256 (`BIx I`),
-        // and deep PreTrap v2 (`BPT`: m<=9, erasing lambda-K, PO) on remaining hard survivors.
-        let ip_peel_hits: Vec<(u64, Option<String>)> = rem
-            .par_iter()
-            .map(|&id| {
-                let mut tree = Vec::new();
-                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
-                    let c = counter_loop::ind_peel::find_ind_peel_nodes(&tree)?;
-                    let bits = blc::format_blc(&tree)?;
-                    Some(c.format_blc(&bits))
-                });
-                (id, hit)
-            })
-            .collect();
-        rem.clear();
-        for (id, hit) in ip_peel_hits {
-            match hit {
-                Some(line) => {
-                    out.counter_loop += 1;
-                    v12_lines.push(line);
-                }
-                None => rem.push(id),
-            }
-        }
-
-        let kp_hits: Vec<(u64, Option<String>)> = rem
-            .par_iter()
-            .map(|&id| {
-                let mut tree = Vec::new();
-                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
-                    let c = krivine_param::find_krivine_param_nodes(&tree)?;
-                    let bits = blc::format_blc(&tree)?;
-                    Some(c.format_blc(&bits))
-                });
-                (id, hit)
-            })
-            .collect();
-        rem.clear();
-        for (id, hit) in kp_hits {
-            match hit {
-                Some(line) => {
-                    out.counter_loop += 1;
-                    v12_lines.push(line);
-                }
-                None => rem.push(id),
-            }
-        }
-
-        let gfp_hits: Vec<(u64, Option<String>)> = rem
-            .par_iter()
-            .map(|&id| {
-                let mut tree = Vec::new();
-                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
-                    let c = indexed_marks::find_indexed_mark_nodes(&tree)?;
-                    let bits = blc::format_blc(&tree)?;
-                    Some(c.format_blc(&bits))
-                });
-                (id, hit)
-            })
-            .collect();
-        rem.clear();
-        for (id, hit) in gfp_hits {
-            match hit {
-                Some(line) => {
-                    out.tau_marks += 1;
-                    v12_lines.push(line);
-                }
-                None => rem.push(id),
-            }
-        }
-
-        let pt_deep_hits: Vec<(u64, Option<String>)> = rem
-            .par_iter()
-            .map(|&id| {
-                let mut tree = Vec::new();
-                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
-                    let c = pretrap::find_pretrap_nodes(&tree, true)?;
-                    let bits = blc::format_blc(&tree)?;
-                    Some(c.format_blc(&bits))
-                });
-                (id, hit)
-            })
-            .collect();
-        rem.clear();
-        for (id, hit) in pt_deep_hits {
-            match hit {
-                Some(line) => {
-                    out.pretrap += 1;
-                    v12_lines.push(line);
-                }
-                None => rem.push(id),
-            }
-        }
+        // 6d/6e. Fused v1.2.1-rc2 single-pass closure (fast engines before heavy pretrap deep-only).
+        let hits = crate::cmd_close_v121::run_stage_6d_6e(&rem);
+        out.k_algebra += hits.k_algebra;
+        out.app_rep_peel += hits.app_rep_peel;
+        out.krivine_pds += hits.krivine_pds;
+        out.non_erasing_peel += hits.non_erasing_peel;
+        out.k_conveyor += hits.k_conveyor;
+        out.counter_loop += hits.ind_peel;
+        out.krivine_param += hits.krivine_param;
+        out.krivine_steps += hits.krivine_steps;
+        out.tau_marks += hits.indexed_marks;
+        out.pretrap += hits.pretrap_deep;
+        v12_lines.extend(hits.lines);
+        rem = hits.remaining;
     }
 
     // 7. Fast 1-step weak-head / dead-lambda `BW` wrap for v1.2 engines (`BW ... BWM/BBL/BCL/BPT/BTM/BIP/BHR`).

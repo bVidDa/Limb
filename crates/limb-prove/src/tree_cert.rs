@@ -3,11 +3,13 @@
 //! Extracted from `tree.rs` to keep both modules concise and strictly `< 1000` LOC.
 //! Pure Rust, zero floats, `wasm32-unknown-unknown` compatible.
 
+use crate::app_rep_peel::AppRepPeelCert;
 use crate::bohm_loop::BohmLoopCert;
 use crate::counter_loop::ind_peel::IndPeelCert;
 use crate::counter_loop::CounterLoopCert;
 use crate::counter_marks::CounterMarkCert;
 use crate::ctl::CtlCert;
+use crate::dag_norm::DagNormCert;
 use crate::demand_norm::DemandNormCert;
 use crate::endo_classes_cert::EndoCert;
 use crate::eta_postpone::EtaCert;
@@ -17,8 +19,13 @@ use crate::hole_return::HoleReturnCert;
 use crate::ind_schemes::{IndMode, IndSchemeCert};
 use crate::indexed_marks::IndexedMarkCert;
 use crate::isolated_pump::IsoPumpCert;
+use crate::k_algebra::KAlgebraCert;
+use crate::k_conveyor::KConveyorCert;
 use crate::krivine_param::KrivineParamCert;
+use crate::krivine_pds::KrivinePdsCert;
+use crate::krivine_steps::KrivineStepsCert;
 use crate::lambda_i::LambdaICert;
+use crate::non_erasing_peel::NonErasingPeelCert;
 use crate::patterns::{PatternCert, PatternKind};
 use crate::pretrap::PreTrapCert;
 use crate::rates::RateCert;
@@ -91,6 +98,13 @@ pub enum TreeCert {
     KrivineParam(KrivineParamCert),
     EtaPostpone(EtaCert),
     SystemF(SystemFCert),
+    DagNorm(DagNormCert),
+    KrivineSteps(KrivineStepsCert),
+    AppRepPeel(AppRepPeelCert),
+    KrivinePds(KrivinePdsCert),
+    KConveyor(KConveyorCert),
+    NonErasingPeel(NonErasingPeelCert),
+    KAlgebra(KAlgebraCert),
 }
 
 fn append_paths(out: &mut String, paths: &[String]) {
@@ -249,6 +263,13 @@ impl TreeCert {
             Self::KrivineParam(_) => "krivine_param",
             Self::EtaPostpone(_) => "eta_postpone",
             Self::SystemF(_) => "system_f",
+            Self::DagNorm(_) => "dag_norm",
+            Self::KrivineSteps(_) => "krivine_steps",
+            Self::AppRepPeel(_) => "app_rep_peel",
+            Self::KrivinePds(_) => "krivine_pds",
+            Self::KConveyor(_) => "k_conveyor",
+            Self::NonErasingPeel(_) => "non_erasing_peel",
+            Self::KAlgebra(_) => "k_algebra",
         }
     }
 
@@ -412,6 +433,13 @@ impl TreeCert {
             Self::KrivineParam(kp) => kp.format_blc(blc_bits),
             Self::EtaPostpone(ec) => ec.format_wire(),
             Self::SystemF(sf) => sf.format_blc(blc_bits),
+            Self::DagNorm(dn) => dn.format_blc(blc_bits),
+            Self::KrivineSteps(ks) => ks.format_blc(blc_bits),
+            Self::AppRepPeel(ar) => ar.format_blc(blc_bits),
+            Self::KrivinePds(kp) => kp.format_blc(blc_bits),
+            Self::KConveyor(kc) => kc.format_blc(blc_bits),
+            Self::NonErasingPeel(np) => np.format_blc(blc_bits),
+            Self::KAlgebra(ka) => ka.format_blc(blc_bits),
         }
     }
 }

@@ -170,10 +170,7 @@ fn is_k_var1(t: &ATerm) -> bool {
 fn build_step_q() -> ATerm {
     // \x. (P x) (\_. x)
     ATerm::Lam(Arc::new(ATerm::App(
-        Arc::new(ATerm::App(
-            Arc::new(ATerm::PVar),
-            Arc::new(ATerm::Var(0)),
-        )),
+        Arc::new(ATerm::App(Arc::new(ATerm::PVar), Arc::new(ATerm::Var(0)))),
         Arc::new(ATerm::Lam(Arc::new(ATerm::Var(1)))),
     )))
 }

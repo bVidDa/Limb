@@ -74,11 +74,13 @@ pub use unitaries::{
     find_unitary, find_unitary_nodes, format_unitary_batch, UnitaryCert, UnitaryKind,
 };
 
+pub mod app_rep_peel;
 pub mod bohm_loop;
 pub mod counter_loop;
 pub mod counter_marks;
 pub mod counter_marks_synth;
 pub mod ctl;
+pub mod dag_norm;
 pub mod demand_norm;
 pub mod endo_classes;
 pub mod endo_classes_cert;
@@ -90,8 +92,13 @@ pub mod ind_schemes;
 pub mod indexed_marks;
 pub mod isolated_pump;
 pub mod iterate_classes;
+pub mod k_algebra;
+pub mod k_conveyor;
 pub mod krivine_param;
+pub mod krivine_pds;
+pub mod krivine_steps;
 pub mod lambda_i;
+pub mod non_erasing_peel;
 pub mod peel;
 pub mod pretrap;
 pub mod relay;

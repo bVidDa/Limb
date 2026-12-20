@@ -6,11 +6,8 @@
 //! 2. Exact serialized `BKAlg <bits> <payload>` wire format accepted by `verifyBlcKAlgLine`.
 //! 3. Zero false positives on `Omega`, `557953065`, `685355049`, `273275001`, and canaries.
 
-#[path = "../src/k_algebra.rs"]
-mod k_algebra;
-
-use k_algebra::prove_k_algebra_nodes;
 use limb_codec::{blc, lid, Rank};
+use limb_prove::k_algebra::prove_k_algebra_nodes;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
@@ -24,7 +21,8 @@ const BLC_273275001: &str = "01000110100001100110000111000000111100111010";
 const DIVERGER_LIDS: &[u64] = &[557_953_065, 685_355_049, 273_275_001];
 
 fn find_lean_exe() -> Option<PathBuf> {
-    let fixed = PathBuf::from(r"C:\Users\bvidd\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe");
+    let fixed =
+        PathBuf::from(r"C:\Users\bvidd\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe");
     fixed.exists().then_some(fixed)
 }
 

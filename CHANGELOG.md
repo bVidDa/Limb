@@ -2,6 +2,35 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.2.1-rc2] - 2026-12-20
+
+### Added
+- **Eight New Lean 4.37.0 Theory Modules (`73 → 81` Modules, `365 → 382` Theorems, `33 → 40` BLC Tags):**
+  - **`DagNorm` (`BDN`, `lean/Theory/DagNorm.lean`, `crates/limb-prove/src/dag_norm.rs`):** Hash-consed DAG normal-form witnesses for sharing-heavy normalizers (verified up to `B^256`, `21k` DAG nodes for a `3·2^256`-node unshared normal form); `certify_normal` fallback in `limb prove --blc-file`.
+  - **`KAlgebraNorm` (`BKAlg`, `lean/Theory/KAlgebraNorm.lean`, `crates/limb-prove/src/k_algebra.rs`):** Generalized `(mode, g, p, q, r)` affine `K`-algebra DAG verifier; closes `LID 558284841` (`K^98171 W`, `484` nodes, `667` steps) in `0.34 ms` synthesis + `< 3 s` kernel check.
+  - **`KrivineParamSteps` (`BKS`, `lean/Theory/KrivineParamSteps{Core,}.lean`, `crates/limb-prove/src/krivine_steps/*`):** Step-indexed Krivine loop lemmas (`WMode`/`KMode`); closes `546503145`, `2153055849`, `8839717953`, `8839718001`.
+  - **`AppRepPeel` (`BAR`, `lean/Theory/AppRepPeel.lean`, `crates/limb-prove/src/app_rep_peel.rs`):** Repeated-application peel (`6181530345`).
+  - **`KrivinePds` (`BPDS`, `lean/Theory/KrivinePds.lean`, `crates/limb-prove/src/krivine_pds.rs`):** Krivine pushdown-system closure certificate with `O(log n)` binary radix-trie maps (`281875257`, `3.0 s` kernel `checkPDS_sound rfl`).
+  - **`KConveyor` (`BKC`, `lean/Theory/KConveyor.lean`, `crates/limb-prove/src/k_conveyor.rs`):** `K`-conveyor divergence (`685355049`).
+  - **`NonErasingPeel` (`BLIP P/N`, `lean/Theory/NonErasingPeel.lean`, `crates/limb-prove/src/non_erasing_peel.rs`):** Parametric parity (`P`, `676574565`) and nesting (`N`, `826817337`) λI peels.
+- **Reachable-λI wrappers:** `verifyLambdaITerm` accepts `P <steps> <tag> ...` and `verifyHoleReturnTerm` accepts `<steps>@<pre>` (all prior theorems unchanged).
+
+### Changed
+- **Fused Stage 6d/6e (`crates/limb-cli/src/cmd_close_v121.rs`):** One per-term `par_iter()` runs fast engines (`BKAlg`, `BAR`, `BPDS`, `BLIP`, `BKC`, `BCL S4C–E`, `BKP`, `BIx`) before deep-only `PreTrap` and, last, `BKS`; `limb close` default `274.97 s → 78.53 s`.
+- **Duplicate prover calls removed:** `cmd_prove_blc.rs` no longer re-runs `eta_postpone` (and full `bohm_loop` on `--deep`) already tried by `TreeProver`; `cmd_close_v12.rs` uses `find_pretrap_deep_only_nodes` and `find_hole_return_nodes_deep_only` after fast misses; Stage 4 skips the redundant `indexed_marks` pass outside `--fast`.
+- **CPU fixes:** `KrivineParam`, `PreTrap`, `HoleReturn`, and `IndexedMarks` speedups; deterministic `gfp.rs` trace order (fixes a `BIx` hash-order flake); `BKS` miss budgets capped (worst miss `33.6 s → 0.43 s` on `787128633`).
+- `limb prove --blc-file --deep` runs all 6 new closing engines; `TreeCert::{DagNorm, KrivineSteps, AppRepPeel, KrivinePds, KConveyor, NonErasingPeel, KAlgebra}` + `format_blc` arms; new modules exported from `limb-prove/src/lib.rs` (tests use `limb_prove::*` instead of `#[path]`).
+- `scripts/audit_all_lean.ps1` tolerates Lean's line-wrapped `#print axioms` output.
+- Bumped workspace crates, `crates/limb-py`, `crates/limb-blind`, `python/limb/__init__.py`, and `tests/test_py_ait_golf.py` to `1.2.1-rc2` (`pyproject.toml` to `1.2.1rc2`) and rebuilt `python/limb/_native.pyd`.
+
+### Verified
+- **`BLC 44` (`frontier44.csv`, `--deep`):** **`1` open (`273275001`)** in `18.10 s`, **`13 / 13` Lean `EXIT=0`** (`7.18 s`).
+- **`BLC 45` (`open45.csv`, `--deep`):** **`16 → 14` open** (`47 / 61` closed in `51.55 s`), **`47 / 47` Lean `EXIT=0`** (`0.66 s`).
+- **`BLC 46` (`open46.csv`, `--deep`):** **`35 → 30` open** (`132 / 162` closed in `133.94 s`), **`132 / 132` Lean `EXIT=0`** (`29.30 s`).
+- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):** Default (`78.53 s`) closed **`134 / 197` (`68.02 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 22`**, **`[0, 1B): 63` (`69 → 63`, `99.9999937 %`)**, **`134 / 134` Lean `EXIT=0`**; `--fast` (`8.91 s`) closed **`81 / 197` (`81 / 81` Lean `EXIT=0`)**.
+- **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `81 / 81` modules (`16` root + `65` Theory), `382 / 382` theorems (`118` root + `264` theory), `0` warnings, `0` forbidden keywords, standard axioms only (`31.8 s`); native `target/lean/limb_verify.exe` relinked with all 8 new modules.
+- **Full quality gate (`scripts/fast_check.ps1`):** `35/35` Python tests (`0.55 s`), `312/312` Rust tests (`307` workspace + `5` `limb-blind`), `fmt`/`clippy -D warnings`/`wasm32` clean, `0` floats in core crates + `limb-blind`, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
+
 ## [1.2.1-rc1] - 2026-12-20
 
 ### Added

@@ -4,12 +4,8 @@
 //! `6181530345`) in Lean 4.37.0 against `target/lean` oleans, and checks `0/7` false positives
 //! on the normalizer canaries.
 
-#[path = "../src/app_rep_peel.rs"]
-mod app_rep_peel;
-#[path = "../src/krivine_steps/mod.rs"]
-mod krivine_steps;
-
 use limb_codec::{blc, lid, Node};
+use limb_prove::{app_rep_peel, krivine_steps};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
@@ -26,10 +22,7 @@ fn load_canaries() -> Vec<(String, String, Vec<Node>)> {
     for (name, expr) in [
         ("I", r"\x. x"),
         ("c2 c2", r"(\f x. f (f x)) (\f x. f (f x))"),
-        (
-            "(K I) Omega",
-            r"((\x y. x) (\z. z)) ((\x. x x) (\x. x x))",
-        ),
+        ("(K I) Omega", r"((\x y. x) (\z. z)) ((\x. x x) (\x. x x))"),
     ] {
         let nodes = limb_codec::parse_lam(expr).expect(name);
         let bits = blc::format_blc(&nodes).expect(name);
@@ -46,9 +39,8 @@ fn lean_live_verify(cert_lines: &[String]) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let lean_root = manifest_dir.join("../../lean");
     let lean_path = manifest_dir.join("../../target/lean");
-    let lean_bin = PathBuf::from(
-        r"C:\Users\bvidd\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe",
-    );
+    let lean_bin =
+        PathBuf::from(r"C:\Users\bvidd\.elan\toolchains\leanprover--lean4---v4.37.0\bin\lean.exe");
     assert!(lean_bin.exists(), "Lean 4.37.0 not found at {lean_bin:?}");
 
     let mut src = String::from(
@@ -112,7 +104,11 @@ fn bks_and_bar_close_all_5_and_reject_canaries() {
                 cert.mode(),
                 krivine_steps::LoopMode::WMode | krivine_steps::LoopMode::KMode
             ));
-            println!("BKS CLOSED {id}: mode={:?} lemmas={} ({dt:?})", cert.mode(), cert.num_lemmas());
+            println!(
+                "BKS CLOSED {id}: mode={:?} lemmas={} ({dt:?})",
+                cert.mode(),
+                cert.num_lemmas()
+            );
             verified_lines.push(line);
         } else {
             println!("BKS MISS   {id} ({bits}) ({:?})", t0.elapsed());
@@ -153,6 +149,10 @@ fn bks_and_bar_close_all_5_and_reject_canaries() {
 
     let tl = Instant::now();
     lean_live_verify(&verified_lines);
-    println!("Lean 4.37.0 live-verified {}/5 certs in {:?}", verified_lines.len(), tl.elapsed());
+    println!(
+        "Lean 4.37.0 live-verified {}/5 certs in {:?}",
+        verified_lines.len(),
+        tl.elapsed()
+    );
     assert!(missing.is_empty(), "BKS missed targets: {missing:?}");
 }

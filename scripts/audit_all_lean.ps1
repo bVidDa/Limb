@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Full 100% Lean 4 audit across all 73 modules (16 root kernel + 57 Theory) and all theorems.
+Full 100% Lean 4 audit across all 81 modules (16 root kernel + 65 Theory) and all theorems.
 
 .DESCRIPTION
 1. Static scan rejecting sorry/axiom/unsafe/implemented_by/ofReduceBool/trustCompiler/native_decide/partial
-   outside `--` line comments and nested `/- ... -/` block comments across all 73 `.lean` files.
-2. Strict zero-warning parallel DAG compilation of all 73 `.lean` files in exact dependency order.
+   outside `--` line comments and nested `/- ... -/` block comments across all 81 `.lean` files.
+2. Strict zero-warning parallel DAG compilation of all 81 `.lean` files in exact dependency order.
 3. Single `lean --stdin -R lean` `#print axioms` session verifying all kernel and Theory theorems
    depend only on standard Lean axioms.
 #>
@@ -38,7 +38,9 @@ $TheoryModules = @(
     "ExponentStack", "EndoClassesCore", "EndoClasses",
     "BohmLoopWeak", "BohmLoopMulti", "BohmLoop", "DemandNormCore", "DemandNorm",
     "PreTrap", "CounterLoopCore", "CounterLoop", "SystemF",
-    "BetaLength", "NormalOrder", "EtaPostpone", "KrivineParam", "CounterLoopIndPeel"
+    "BetaLength", "NormalOrder", "EtaPostpone", "KrivineParam", "CounterLoopIndPeel",
+    "DagNorm", "KrivineParamStepsCore", "KrivineParamSteps", "AppRepPeel",
+    "KrivinePds", "KConveyor", "NonErasingPeel", "KAlgebraNorm"
 )
 $RootTailModules = @("BlcVerifyExt", "BlcVerify", "BlcParallel", "Audit")
 
@@ -247,7 +249,24 @@ $TheoryTheorems = @(
     "Limb.Theory.CounterLoop.IndPeel.verifyKCancel_sound",
     "Limb.Theory.CounterLoop.IndPeel.verifyOrdId_sound",
     "Limb.Theory.CounterLoop.IndPeel.verifyIndPeelTerm_sound",
-    "Limb.Theory.CounterLoop.IndPeel.verifyBlcIndPeelLine_sound"
+    "Limb.Theory.CounterLoop.IndPeel.verifyBlcIndPeelLine_sound",
+    "Limb.Theory.DagNorm.verifyDagCert_sound",
+    "Limb.Theory.DagNorm.verifyBlcDagNorm_sound",
+    "Limb.Theory.DagNorm.verifyBlcDagNormWire_sound",
+    "Limb.Theory.KrivineParamSteps.verifyStepsTerm_sound",
+    "Limb.Theory.KrivineParamSteps.verifyBlcStepsLine_sound",
+    "Limb.Theory.AppRepPeel.verifyBarTerm_sound",
+    "Limb.Theory.AppRepPeel.verifyBlcBarLine_sound",
+    "Limb.Theory.KrivinePds.checkPDS_sound",
+    "Limb.Theory.KrivinePds.verifyKrivinePdsTerm_sound",
+    "Limb.Theory.KrivinePds.verifyBlcKrivinePdsLine_sound",
+    "Limb.Theory.KConveyor.verifyKConveyorTerm_sound",
+    "Limb.Theory.KConveyor.verifyBlcKConveyorLine_sound",
+    "Limb.Theory.NonErasingPeel.verifyNonErasingPeelTerm_sound",
+    "Limb.Theory.NonErasingPeel.verifyBlcNonErasingPeelLine_sound",
+    "Limb.Theory.KAlgebraNorm.verifyKAlgCert_sound",
+    "Limb.Theory.KAlgebraNorm.verifyBlcKAlg_sound",
+    "Limb.Theory.KAlgebraNorm.verifyBlcKAlgLine_sound"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)
@@ -477,8 +496,9 @@ try {
     }
 
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
-    foreach ($line in $auditOut) {
-        $text = $line.ToString()
+    # Lean wraps long `#print axioms` lines; re-join continuation lines before parsing.
+    $joined = (($auditOut | ForEach-Object { $_.ToString() }) -join "`n") -replace ",\s*\r?\n\s*", ", "
+    foreach ($text in ($joined -split "`r?`n")) {
         if ($text -match "sorryAx|ofReduceBool|trustCompiler") {
             throw "Disallowed axiom detected: $text"
         }

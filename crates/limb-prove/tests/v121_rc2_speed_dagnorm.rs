@@ -7,12 +7,10 @@
 //!
 //! `lib.rs` is intentionally untouched, so `dag_norm.rs` is compiled directly via `#[path]`.
 
-#[allow(dead_code)]
-#[path = "../src/dag_norm.rs"]
-mod dag_norm;
-
-use dag_norm::{check_dag_norm_cert, prove_dag_norm_blc, prove_dag_norm_nodes, DagNormCert};
 use limb_codec::{blc, lid, Node};
+use limb_prove::dag_norm::{
+    check_dag_norm_cert, prove_dag_norm_blc, prove_dag_norm_nodes, DagNormCert,
+};
 use limb_prove::{hole_return, indexed_marks, krivine_param, pretrap};
 use std::io::Write;
 use std::path::PathBuf;

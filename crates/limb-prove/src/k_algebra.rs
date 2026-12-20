@@ -71,19 +71,34 @@ impl KAlgebraCert {
     pub fn format_blc(&self, bits: &str) -> String {
         let mut out = String::new();
         let _ = write!(
-            out, "BKAlg {bits} {} {} {} {} {} {} {} {}",
-            self.mode, self.g, self.p, self.q, self.r,
-            self.nodes.len(), self.steps.len(), self.root_step
+            out,
+            "BKAlg {bits} {} {} {} {} {} {} {} {}",
+            self.mode,
+            self.g,
+            self.p,
+            self.q,
+            self.r,
+            self.nodes.len(),
+            self.steps.len(),
+            self.root_step
         );
         for chunk in self.nodes.chunks(CHUNK_SIZE) {
             out.push(' ');
             for (i, nd) in chunk.iter().enumerate() {
-                if i > 0 { out.push(';'); }
+                if i > 0 {
+                    out.push(';');
+                }
                 match *nd {
                     SymNode::G => out.push('G'),
-                    SymNode::H(a) => { let _ = write!(out, "H{a}"); }
-                    SymNode::Psi(b) => { let _ = write!(out, "P{b}"); }
-                    SymNode::K(n, x) => { let _ = write!(out, "K{n}:{x}"); }
+                    SymNode::H(a) => {
+                        let _ = write!(out, "H{a}");
+                    }
+                    SymNode::Psi(b) => {
+                        let _ = write!(out, "P{b}");
+                    }
+                    SymNode::K(n, x) => {
+                        let _ = write!(out, "K{n}:{x}");
+                    }
                 }
             }
         }
@@ -91,24 +106,40 @@ impl KAlgebraCert {
         for chunk in self.steps.chunks(CHUNK_SIZE) {
             out.push(' ');
             for (i, st) in chunk.iter().enumerate() {
-                if i > 0 { out.push(';'); }
+                if i > 0 {
+                    out.push(';');
+                }
                 match &st.rule {
-                    StepRule::KRule => { let _ = write!(out, "K{},{},{}", st.f, st.x, st.r); }
+                    StepRule::KRule => {
+                        let _ = write!(out, "K{},{},{}", st.f, st.x, st.r);
+                    }
                     StepRule::GApp(is) => {
                         let _ = write!(out, "G{},{},{}", st.f, st.x, st.r);
-                        for j in is { let _ = write!(out, ",{j}"); }
+                        for j in is {
+                            let _ = write!(out, ",{j}");
+                        }
                     }
                     StepRule::HAppK(is) => {
                         let _ = write!(out, "A{},{},{}", st.f, st.x, st.r);
-                        for j in is { let _ = write!(out, ",{j}"); }
+                        for j in is {
+                            let _ = write!(out, ",{j}");
+                        }
                     }
                     StepRule::HApp(i0, is) => {
                         let _ = write!(out, "H{},{},{},{i0}", st.f, st.x, st.r);
-                        for j in is { let _ = write!(out, ",{j}"); }
+                        for j in is {
+                            let _ = write!(out, ",{j}");
+                        }
                     }
-                    StepRule::PsiApp(i0) => { let _ = write!(out, "P{},{},{},{i0}", st.f, st.x, st.r); }
-                    StepRule::KApp => { let _ = write!(out, "D{},{},{}", st.f, st.x, st.r); }
-                    StepRule::PsiKApp => { let _ = write!(out, "V{},{},{}", st.f, st.x, st.r); }
+                    StepRule::PsiApp(i0) => {
+                        let _ = write!(out, "P{},{},{},{i0}", st.f, st.x, st.r);
+                    }
+                    StepRule::KApp => {
+                        let _ = write!(out, "D{},{},{}", st.f, st.x, st.r);
+                    }
+                    StepRule::PsiKApp => {
+                        let _ = write!(out, "V{},{},{}", st.f, st.x, st.r);
+                    }
                 }
             }
         }

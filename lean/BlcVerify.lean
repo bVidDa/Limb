@@ -712,6 +712,14 @@ def verifyBlcLine (tables : Array Batch.Table) (tokens : List String) : Option L
     match Limb.BlcVerifyExt.verifyNormV12 tokens with
     | some ⟨bits, _⟩ => some (.normal bits)
     | none => none
+  | "BDN" :: _ =>
+    match Limb.BlcVerifyExt.verifyNormV12 tokens with
+    | some ⟨bits, _⟩ => some (.normal bits)
+    | none => none
+  | "BKAlg" :: _ =>
+    match Limb.BlcVerifyExt.verifyNormV12 tokens with
+    | some ⟨bits, _⟩ => some (.normal bits)
+    | none => none
   | "BW" :: bits :: pre :: req :: rest =>
     if (verifyBlcWrap tables bits pre req rest).isSome then some (.divergent bits) else none
   | "BLI" :: "L" :: bits :: pre :: site :: ks :: rest =>
@@ -736,6 +744,8 @@ theorem blcLineDivergentVerified {tables tokens bits}
     | some ps =>
       simp only [hp, Option.bind_eq_bind, Option.bind_some] at h
       cases verifyBlcNormal bits' (if target == "-" then none else some target) ps <;> simp at h
+  · split at h <;> cases h
+  · split at h <;> cases h
   · split at h <;> cases h
   · split at h <;> cases h
   · split at h <;> cases h
