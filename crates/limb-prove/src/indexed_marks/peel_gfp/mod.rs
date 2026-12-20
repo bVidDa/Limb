@@ -402,7 +402,9 @@ impl PeelGfp<'_> {
                     }
                 }
             }
-            let nr: Vec<_> = tr.needed.iter().copied().filter(|r| r.0 >= 2).collect();
+            let mut nr: Vec<_> = tr.needed.iter().copied().filter(|r| r.0 >= 2).collect();
+            // Deterministic (hash-order-free) trace expansion; descending order keeps BIx 25/25.
+            nr.sort_unstable_by(|a, b| b.cmp(a));
             for r in nr {
                 for ci in 0..tr.used_cls[r.0].len() {
                     if exp_c.insert((ci, r.0, r.1, r.2)) {
@@ -750,17 +752,20 @@ fn run_peel_gfp_256(
 
 pub(super) fn synth_peel_gfp(w: &SchemeTerm, lams: usize, extra: usize) -> Option<IndexedMarkKind> {
     // 1. Classic MAX_K=2 peel (preserves v1.2.0 coverage fast).
-    // 2. PeelGfp-256 MAX_K=3..=5 (closes K_3/K_4 eraser towers like 832541769, 902712393).
-    // 3. Call-by-need Sub+Peel with singleton-sat co-shrinking (closes 1700714457).
+    // 2. PeelGfp-256 MAX_K=3..=4 (closes K_3/K_4 eraser towers like 832541769, 902712393).
+    // 3. Call-by-need Sub+Peel with singleton-sat co-shrinking (closes 1700714457; `lams == 0`
+    //    only, 700k budget — rc2 v3 tuning, 25/25 `BIx` preserved).
     const CONFIGS: &[(bool, bool, usize, bool, usize, bool, usize)] = &[
         (false, true, 2, false, 36, false, 160_000),
         (true, true, 2, false, 36, false, 160_000),
         (false, true, 3, false, 36, false, 160_000),
         (false, true, 4, false, 36, false, 160_000),
-        (false, true, 0, true, 36, true, 800_000),
-        (false, true, 5, false, 36, false, 160_000),
+        (false, true, 0, true, 36, true, 700_000),
     ];
     CONFIGS.iter().find_map(|&(az, a1, mk, ic, cq, cs, bud)| {
+        if cs && lams > 0 {
+            return None;
+        }
         run_peel_gfp_256(w, lams, extra, az, a1, mk, ic, cq, cs, bud)
     })
 }

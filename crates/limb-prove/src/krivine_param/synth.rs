@@ -74,15 +74,15 @@ impl<'a> SynthCtx<'a> {
                     ih_hint: best_ih_hint,
                 };
             }
-            self.work_budget = self.work_budget.saturating_sub(1);
             st.head = push_apps(st.head, &mut st.stk);
-            let rf_head = refold_pterm(self.ws, &st.head);
-            let rf_stk = fuse_stk_reps(self.ws, &refold_stk(self.ws, &st.stk));
             if st.head.size() > 2500 || st.stk.len() > 80 {
                 return ProveOutcome::Failed {
                     ih_hint: best_ih_hint,
                 };
             }
+            self.work_budget = self.work_budget.saturating_sub(1);
+            let rf_head = refold_pterm(self.ws, &st.head);
+            let rf_stk = fuse_stk_reps(self.ws, &refold_stk(self.ws, &st.stk));
 
             if !opts.need_strict || st.strict {
                 if opts.match_target_vars {
@@ -463,6 +463,27 @@ impl<'a> SynthCtx<'a> {
             let lhs_h = cur_head.clone();
             let lhs_s = cur_stk[..k].to_vec();
 
+            // Precompute compressed xs + LHS usage mask and O(1) lookup set for rets2.
+            let comp_xs: Vec<(u32, PTerm)> = xs
+                .iter()
+                .enumerate()
+                .filter_map(|(vi, xval)| {
+                    let vi32 = vi as u32;
+                    let used_in_lhs = cur_head.max_tvar().is_some_and(|m| vi32 <= m)
+                        || lhs_s.iter().any(|it| match it {
+                            PStkItem::Single(t) => t.max_tvar().is_some_and(|m| vi32 <= m),
+                            PStkItem::Rep { blk, .. } => {
+                                blk.iter().any(|t| t.max_tvar().is_some_and(|m| vi32 <= m))
+                            }
+                        });
+                    used_in_lhs.then(|| (vi32, compress_term(self.ws, xval)))
+                })
+                .collect();
+            let rets2_set: HashSet<(&SchemeTerm, &[SchemeTerm])> = rets2
+                .iter()
+                .map(|(_, h2, s2)| (h2, s2.as_slice()))
+                .collect();
+
             let comp_rets1: Vec<(usize, PTerm, Vec<PStkItem>)> = rets1
                 .iter()
                 .take(200)
@@ -515,28 +536,16 @@ impl<'a> SynthCtx<'a> {
                         continue;
                     }
                     let (mut rh_m, mut rs_m) = (rh, rs);
-                    for (vi, xval) in xs.iter().enumerate() {
-                        let cx = compress_term(self.ws, xval);
-                        let vi32 = vi as u32;
-                        let used_in_lhs = cur_head.max_tvar().is_some_and(|m| vi32 <= m)
-                            || lhs_s.iter().any(|it| match it {
-                                PStkItem::Single(t) => t.max_tvar().is_some_and(|m| vi32 <= m),
-                                PStkItem::Rep { blk, .. } => {
-                                    blk.iter().any(|t| t.max_tvar().is_some_and(|m| vi32 <= m))
+                    for (vi32, cx) in &comp_xs {
+                        rh_m = replace_pterm(self.ws, &rh_m, cx, &PTerm::TVar(*vi32)).0;
+                        for it in &mut rs_m {
+                            match it {
+                                PStkItem::Single(t) => {
+                                    *t = replace_pterm(self.ws, t, cx, &PTerm::TVar(*vi32)).0;
                                 }
-                            });
-                        if used_in_lhs {
-                            rh_m = replace_pterm(self.ws, &rh_m, &cx, &PTerm::TVar(vi32)).0;
-                            for it in &mut rs_m {
-                                match it {
-                                    PStkItem::Single(t) => {
-                                        *t = replace_pterm(self.ws, t, &cx, &PTerm::TVar(vi32)).0;
-                                    }
-                                    PStkItem::Rep { blk, .. } => {
-                                        for t in blk {
-                                            *t = replace_pterm(self.ws, t, &cx, &PTerm::TVar(vi32))
-                                                .0;
-                                        }
+                                PStkItem::Rep { blk, .. } => {
+                                    for t in blk {
+                                        *t = replace_pterm(self.ws, t, cx, &PTerm::TVar(*vi32)).0;
                                     }
                                 }
                             }
@@ -554,10 +563,7 @@ impl<'a> SynthCtx<'a> {
                             }
                         })
                         .collect();
-                    if rets2
-                        .iter()
-                        .any(|(_, h2, s2)| h2 == &exp_h2 && s2 == &exp_s2)
-                    {
+                    if rets2_set.contains(&(&exp_h2, exp_s2.as_slice())) {
                         let sig = (lhs_h.clone(), lhs_s.clone(), rh_m, rs_m);
                         if seen_sigs.insert(sig.clone()) {
                             candidates.push(sig);
@@ -644,9 +650,6 @@ pub(crate) fn synthesize_from_entry(
     }
     let wrappers = discover_wrappers(&trace);
     let mut wrapper_sets: Vec<Vec<SchemeTerm>> = wrappers.iter().map(|w| vec![w.clone()]).collect();
-    if wrappers.len() >= 2 {
-        wrapper_sets.push(vec![wrappers[0].clone(), wrappers[1].clone()]);
-    }
     wrapper_sets.push(vec![]);
 
     let mut suf_min = vec![usize::MAX; trace.len()];
@@ -678,7 +681,7 @@ pub(crate) fn synthesize_from_entry(
         ckpts = slim;
     }
 
-    let per_ws = (*total_budget / wrapper_sets.len().max(1)).clamp(8_000, 24_000);
+    let per_ws = (*total_budget / wrapper_sets.len().max(1)).clamp(10_000, 24_000);
     for ws in wrapper_sets {
         if *total_budget == 0 {
             return None;

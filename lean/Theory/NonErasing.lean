@@ -660,8 +660,8 @@ def parseActionWits : List String → Option (List (List Path × Path))
   | st :: rp :: xs => do return ((← parseSteps st), (← parsePath rp)) :: (← parseActionWits xs)
   | _ => none
 
-/-- Term-level entry point reusable directly by `BlcVerify.lean` for tag `BLI`. -/
-def verifyLambdaITerm (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) :=
+/-- Core dispatcher: `isLambdaI` is checked on the input term `t` itself. -/
+def verifyLambdaICore (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) :=
   match args with
   | ["R", pre, site, loopSteps, retSite] => do
     verifySubRec t (← parseSteps pre) (← parsePath site) (← parseSteps loopSteps) (← parsePath retSite)
@@ -680,6 +680,17 @@ def verifyLambdaITerm (t : Term) (args : List String) : Option (PLift (¬ HasNor
       (← layers.toNat?) (← width.toNat?)
       (← parseTerm hTerm) (← parseSteps hSteps) (← parseSteps fSteps)
   | _ => none
+
+/-- Term-level entry point reusable directly by `BlcVerify.lean` for tag `BLI`.
+Reachable-λI: `P <steps> <tag> ...` walks a witnessed prefix `t →* u`, checks `isLambdaI u`
+(not `t`, so erasing redexes fired by the prefix are allowed) and pulls back via `backwards`. -/
+def verifyLambdaITerm (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) :=
+  match args with
+  | "P" :: reach :: rest => do
+    let ⟨u, hp⟩ ← walk t (← parseSteps reach)
+    let ⟨h⟩ ← verifyLambdaICore u rest
+    return ⟨backwards hp h⟩
+  | _ => verifyLambdaICore t args
 
 /-- Verify a LID line `<R|S|W|C|T> <lid> ...`. -/
 def checkLine (line : String) :
@@ -778,5 +789,10 @@ private def parseBlcLocal (bits : String) : Option Term := do
 #guard (checkLine "R 0 - r r r").isNone
 #guard (checkLine "R 21185 - r r r").isNone
 #guard (checkLine "R 214051977 r r - r").isNone
+
+-- Reachable-λI #guards: `(λa. Ω) I` is erasing (not λI) but reaches λI `Ω` after one root beta
+#guard (verifyBlcLambdaILine parseBlcLocal "BLI P 01000100011010000110100010 r R - r r r").isSome
+#guard (verifyBlcLambdaILine parseBlcLocal "BLI R 01000100011010000110100010 - r r r").isNone
+#guard (verifyBlcLambdaILine parseBlcLocal "BLI P 01000010010001101000011010 r R - r r r").isNone
 
 end Limb.Theory.NonErasing

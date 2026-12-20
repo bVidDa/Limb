@@ -684,58 +684,89 @@ fn collect_candidates(prog: &Prog, anchor_path: &[PreStep], budget: usize) -> Ve
     find_candidates(&tr, &dp)
 }
 
-fn verify_and_certify(
+/// Lossless batched candidate verification: groups candidates by `start` so `run_pre(start)`
+/// is executed ONCE per distinct `start` instead of up to 10× for harmonic period multiples.
+fn verify_candidates_batched(
     prog: &Prog,
     anchor_path: &[PreStep],
-    start: usize,
-    period: usize,
+    cands: &[(usize, usize)],
 ) -> Option<HoleReturnCert> {
-    let mut pre = anchor_path.to_vec();
-    push_betas(&mut pre, start);
-    let total_steps = start.saturating_add(period.saturating_mul(2));
-    let max_nodes = total_steps.saturating_mul(2).clamp(2_000_000, 450_000_000);
-    let mut arena = Arena::with_cap(total_steps.min(262_144));
-    let (_, State::Apply(cx, cy), _) = run_pre(prog, &mut arena, &pre, max_nodes)? else {
-        return None;
-    };
-    let (rx, ry) = run_betas(
-        prog,
-        &mut arena,
-        cx,
-        cy,
-        &mut Vec::new(),
-        period,
-        max_nodes,
-        None,
-    )?;
-    let mut mm = HashMap::new();
-    let (px, py) = (
-        arena.meet(cx, rx, &mut mm, 0),
-        arena.meet(cy, ry, &mut mm, 0),
-    );
-    let mut sym_stk = Vec::new();
-    let (ax, ay) = run_betas(
-        prog,
-        &mut arena,
-        px,
-        py,
-        &mut sym_stk,
-        period,
-        max_nodes,
-        None,
-    )?;
-    let mut seen = HashMap::new();
-    if !arena.covers(px, ax, &mut seen) || !arena.covers(py, ay, &mut seen) {
+    if cands.is_empty() {
         return None;
     }
-    let (pat, pat_nodes) = serialize_pat(&arena, px, py);
-    Some(HoleReturnCert {
-        pre,
-        period,
-        pat,
-        pat_nodes,
-        growth: sym_stk.len(),
-    })
+    let mut by_start: Vec<(usize, Vec<usize>)> = Vec::new();
+    for &(start, period) in cands {
+        if let Some(entry) = by_start.iter_mut().find(|(s, _)| *s == start) {
+            entry.1.push(period);
+        } else {
+            by_start.push((start, vec![period]));
+        }
+    }
+    for (start, periods) in by_start {
+        let max_p = periods.iter().copied().max().unwrap_or(0);
+        let mut pre = anchor_path.to_vec();
+        push_betas(&mut pre, start);
+        let total_steps = start.saturating_add(max_p.saturating_mul(2));
+        let max_nodes = total_steps.saturating_mul(2).clamp(2_000_000, 450_000_000);
+        let mut arena = Arena::with_cap(total_steps.min(262_144));
+        let Some((_, State::Apply(cx, cy), _)) = run_pre(prog, &mut arena, &pre, max_nodes) else {
+            continue;
+        };
+        let base_nodes = arena.nodes.len();
+        let base_extra = arena.extra.len();
+        for period in periods {
+            arena.nodes.truncate(base_nodes);
+            arena.extra.truncate(base_extra);
+            let p_max_nodes = arena
+                .nodes
+                .len()
+                .saturating_add(period.saturating_mul(4))
+                .clamp(2_000_000, 450_000_000);
+            let Some((rx, ry)) = run_betas(
+                prog,
+                &mut arena,
+                cx,
+                cy,
+                &mut Vec::new(),
+                period,
+                p_max_nodes,
+                None,
+            ) else {
+                continue;
+            };
+            let mut mm = HashMap::new();
+            let (px, py) = (
+                arena.meet(cx, rx, &mut mm, 0),
+                arena.meet(cy, ry, &mut mm, 0),
+            );
+            let mut sym_stk = Vec::new();
+            let Some((ax, ay)) = run_betas(
+                prog,
+                &mut arena,
+                px,
+                py,
+                &mut sym_stk,
+                period,
+                p_max_nodes,
+                None,
+            ) else {
+                continue;
+            };
+            let mut seen = HashMap::new();
+            if !arena.covers(px, ax, &mut seen) || !arena.covers(py, ay, &mut seen) {
+                continue;
+            }
+            let (pat, pat_nodes) = serialize_pat(&arena, px, py);
+            return Some(HoleReturnCert {
+                pre,
+                period,
+                pat,
+                pat_nodes,
+                growth: sym_stk.len(),
+            });
+        }
+    }
+    None
 }
 
 fn solve_strong_cbv(
@@ -823,10 +854,9 @@ fn solve_strong_cbv(
                 budgets
             };
             for &b in tier {
-                for (start, period) in collect_candidates(prog, &ap, b) {
-                    if let Some(cert) = verify_and_certify(prog, &ap, start, period) {
-                        return Some(cert);
-                    }
+                let cands = collect_candidates(prog, &ap, b);
+                if let Some(cert) = verify_candidates_batched(prog, &ap, &cands) {
+                    return Some(cert);
                 }
             }
         }
@@ -856,6 +886,21 @@ pub fn find_hole_return_nodes_deep(tree: &[Node]) -> Option<HoleReturnCert> {
         &prog,
         &[FAST_FUEL, 500_000],
         &[FAST_FUEL, 500_000, 5_000_000, 50_000_000, DEEP_FUEL],
+    )
+}
+
+/// Deep-only Strong-CBV `HoleReturn` search: identical to [`find_hole_return_nodes_deep`] minus
+/// the `FAST_FUEL` tier (lossless when [`find_hole_return_nodes`] already ran and failed, since
+/// the BFS entry schedule is budget-independent).
+pub fn find_hole_return_nodes_deep_only(tree: &[Node]) -> Option<HoleReturnCert> {
+    if !is_lambda_i_nodes(tree) {
+        return None;
+    }
+    let prog = compile_term(&nodes_to_scheme_term(tree)?)?;
+    solve_strong_cbv(
+        &prog,
+        &[500_000],
+        &[500_000, 5_000_000, 50_000_000, DEEP_FUEL],
     )
 }
 

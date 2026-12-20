@@ -591,7 +591,9 @@ impl SubGfp<'_> {
                     }
                 }
             }
-            let nr: Vec<_> = tr.needed.iter().copied().filter(|r| r.0 >= 2).collect();
+            let mut nr: Vec<_> = tr.needed.iter().copied().filter(|r| r.0 >= 2).collect();
+            // Deterministic (hash-order-free) trace expansion; descending order keeps BIx 25/25.
+            nr.sort_unstable_by(|a, b| b.cmp(a));
             for r in nr {
                 for ci in 0..tr.used_cls[r.0].len() {
                     if exp_c.insert((ci, r.0, r.1, r.2)) {

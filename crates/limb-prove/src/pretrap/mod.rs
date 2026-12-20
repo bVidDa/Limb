@@ -9,7 +9,7 @@
 mod enc;
 
 use crate::synth_safe::FxMap;
-use enc::{encode_and_solve, EncConfig};
+use enc::{encode_and_solve, encode_and_solve_status, EncConfig};
 use limb_codec::{blc, lid, Node, APP};
 
 const MAX_ARENA_NODES: usize = 2048;
@@ -324,30 +324,67 @@ const FAST_LK: &[EncConfig] = &[
 ];
 
 const DEEP_LI: &[EncConfig] = &[
-    EncConfig::flat(5, false, false, 30_000, 35_000),
-    EncConfig::flat(5, false, true, 30_000, 35_000),
-    EncConfig::po(5, false, true, 40_000, 35_000),
-    EncConfig::flat(6, false, true, 60_000, 40_000),
-    EncConfig::po(6, false, true, 40_000, 40_000),
-    EncConfig::flat(7, false, true, 200_000, 50_000),
-    EncConfig::po(7, false, true, 100_000, 50_000),
-    EncConfig::flat(8, false, true, 100_000, 50_000),
+    EncConfig::flat(5, false, false, 3_000, 8_000),
+    EncConfig::po(5, false, true, 8_000, 25_000),
+    EncConfig::flat(6, false, true, 15_000, 25_000),
+    EncConfig::flat(7, false, true, 65_000, 28_000),
+    EncConfig::po(7, false, true, 45_000, 20_000),
+    EncConfig::flat(8, false, true, 25_000, 22_000),
 ];
 
 const DEEP_LK: &[EncConfig] = &[
-    EncConfig::flat(5, true, false, 40_000, 35_000),
-    EncConfig::flat(6, true, false, 60_000, 40_000),
-    EncConfig::flat(7, true, false, 180_000, 50_000),
-    EncConfig::flat(8, true, false, 80_000, 50_000),
-    EncConfig::flat(9, true, false, 200_000, 50_000),
+    EncConfig::flat(5, true, false, 15_000, 20_000),
+    EncConfig::flat(6, true, false, 20_000, 20_000),
+    EncConfig::flat(7, true, false, 50_000, 22_000),
+    EncConfig::flat(8, true, false, 20_000, 22_000),
+    EncConfig::flat(9, true, false, 200_000, 19_500),
 ];
+
+fn try_deep_slice(arena: &Arena, root: u16, deep_st: &[EncConfig]) -> Option<PreTrapCert> {
+    let mut lk_m5_timeout = false;
+    let mut lk_m6_timeout = false;
+    for &cfg in deep_st {
+        if cfg.erasing && cfg.m >= 7 && lk_m5_timeout {
+            continue;
+        }
+        if cfg.erasing && cfg.m >= 8 && lk_m6_timeout {
+            continue;
+        }
+        let (cert_opt, timed_out) = encode_and_solve_status(arena, root, cfg);
+        if let Some(cert) = cert_opt {
+            if verify_model_u16(arena, root, cfg.m, &cert.edges, &cert.table, cfg.erasing) {
+                return Some(cert);
+            }
+        }
+        if cfg.erasing && timed_out {
+            if cfg.m == 5 {
+                lk_m5_timeout = true;
+            } else if cfg.m == 6 {
+                lk_m6_timeout = true;
+            }
+        }
+    }
+    None
+}
+
+/// Deep-only `PreTrap` search (skips `FAST_LI`/`FAST_LK` when fast tier already ran).
+pub fn find_pretrap_deep_only_nodes(tree: &[Node]) -> Option<PreTrapCert> {
+    let (arena, root) = Arena::from_nodes(tree)?;
+    let deep_st = if arena.lam_i[root as usize] {
+        DEEP_LI
+    } else {
+        DEEP_LK
+    };
+    try_deep_slice(&arena, root, deep_st)
+}
 
 /// Search for a verified `PreTrap` (`BPT`) divergence certificate on a `Node` tape.
 ///
 /// - Fast (`deep == false`): `λI` `m=2..=5` flat (`1k/2k/15k/15k`); `λK` `m=2..=4` flat
 ///   `erasing=true` (`1k/2k/8k`, `var_cap = 20_000`).
-/// - Deep (`deep == true`): adds `λI` `m=5..=8` flat + `m=5..=7` topological partial order
-///   (`30k..200k`) and `λK` `m=5..=9` flat `erasing=true` (`40k..200k`, shared memo).
+/// - Deep (`deep == true`): adds `λI` `m=5..=8` flat + `m=5`/`m=7` topological partial order
+///   (`161k` total conflicts) and `λK` `m=5..=9` flat `erasing=true` (`305k` total, `m≥7`
+///   skipped after an `m=5` timeout, `m≥8` after an `m=6` timeout).
 pub fn find_pretrap_nodes(tree: &[Node], deep: bool) -> Option<PreTrapCert> {
     let (arena, root) = Arena::from_nodes(tree)?;
     let (fast, deep_st) = if arena.lam_i[root as usize] {
@@ -355,9 +392,14 @@ pub fn find_pretrap_nodes(tree: &[Node], deep: bool) -> Option<PreTrapCert> {
     } else {
         (FAST_LK, DEEP_LK)
     };
-    fast.iter()
-        .chain(if deep { deep_st } else { &[] })
-        .find_map(|&cfg| try_cfg(&arena, root, cfg))
+    if let Some(cert) = fast.iter().find_map(|&cfg| try_cfg(&arena, root, cfg)) {
+        return Some(cert);
+    }
+    if deep {
+        try_deep_slice(&arena, root, deep_st)
+    } else {
+        None
+    }
 }
 
 /// Deep-tier `PreTrap` (`BPT`) search on a `Node` tape (equivalent to `find_pretrap_nodes(tree, true)`).

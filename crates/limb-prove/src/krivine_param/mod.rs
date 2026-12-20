@@ -22,7 +22,7 @@ use limb_codec::{blc, lid, Node};
 use std::collections::{HashSet, VecDeque};
 
 /// Default Böhm-tree BFS node limit for `KrivineParam` search.
-const DEFAULT_BFS_NODES: usize = 8;
+const DEFAULT_BFS_NODES: usize = 1;
 
 /// Independently verify a [`KrivineParamCert`] against a decoded `Node` tape.
 pub fn check_param_cert(cert: &KrivineParamCert, nodes: &[Node]) -> bool {

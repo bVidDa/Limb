@@ -8,7 +8,7 @@ use super::{env_get, pack_env, Arena, Nk, PreTrapCert, MAX_M};
 use crate::cdcl::Sat;
 use crate::synth_safe::FxMap;
 
-const MAX_CL_LITS: usize = 5_000_000;
+const MAX_CL_LITS: usize = 3_350_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lit {
@@ -531,15 +531,19 @@ impl Encoder {
         }
     }
 
-    fn solve(&self) -> Option<PreTrapCert> {
+    fn solve_status(&self) -> (Option<PreTrapCert>, bool) {
         if self.unsat {
-            return None;
+            return (None, false);
         }
         let mut sat = Sat::new(self.n_vars, self.n_vars);
         for w in self.cl_off.windows(2) {
             sat.add_slice(&self.cl_lits[w[0]..w[1]]);
         }
-        let model = sat.solve(self.cfg.budget)?;
+        let (model_opt, confls) = sat.solve_counted(self.cfg.budget);
+        let timed_out = model_opt.is_none() && confls > self.cfg.budget;
+        let Some(model) = model_opt else {
+            return (None, timed_out);
+        };
         let m = self.cfg.m;
         let n = m + 1;
         let mut edges = Vec::new();
@@ -559,26 +563,39 @@ impl Encoder {
                 table.push(v as u8);
             }
         }
-        Some(PreTrapCert {
-            k: 0,
-            paths: Vec::new(),
-            m: m as u8,
-            edges,
-            table,
-        })
+        (
+            Some(PreTrapCert {
+                k: 0,
+                paths: Vec::new(),
+                m: m as u8,
+                edges,
+                table,
+            }),
+            false,
+        )
     }
 }
 
-pub(super) fn encode_and_solve(arena: &Arena, root: u16, cfg: EncConfig) -> Option<PreTrapCert> {
+pub(super) fn encode_and_solve_status(
+    arena: &Arena,
+    root: u16,
+    cfg: EncConfig,
+) -> (Option<PreTrapCert>, bool) {
     if !cfg.erasing && !arena.lam_i[root as usize] {
-        return None;
+        return (None, false);
     }
     let mut enc = Encoder::new(cfg);
-    let root_oh = enc.ev(arena, root, &mut Vec::new(), &mut FxMap::default())?;
+    let Some(root_oh) = enc.ev(arena, root, &mut Vec::new(), &mut FxMap::default()) else {
+        return (None, false);
+    };
     enc.add_clause(&[root_oh[cfg.m]]);
     enc.apply_flat_sym_break();
-    if enc.cl_lits.len() > MAX_CL_LITS {
-        return None;
+    if enc.n_vars > cfg.var_cap || enc.cl_lits.len() > MAX_CL_LITS {
+        return (None, false);
     }
-    enc.solve()
+    enc.solve_status()
+}
+
+pub(super) fn encode_and_solve(arena: &Arena, root: u16, cfg: EncConfig) -> Option<PreTrapCert> {
+    encode_and_solve_status(arena, root, cfg).0
 }

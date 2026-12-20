@@ -1,5 +1,6 @@
 import Theory.LambdaI
 import Theory.Closures
+import Verify
 import Std.Data.HashMap
 /-! Universal Strong-CBV CEK `HoleReturn` Divergence Verifier (`BHR`). Soundness via `LambdaI.lambdaI_no_chain`. -/
 namespace Limb.Theory.HoleReturn
@@ -553,7 +554,8 @@ def parsePat (s : String) : Option (CVal × CVal) := do
          nodes := nodes.push (mkPatNode eid.toUInt32 args.toArray)
   return (← nodes[ix]?, ← nodes[iy]?)
 
-def verifyHoleReturnTerm (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) := match args with
+/-- Core verifier: `isLambdaI` is checked on the input term `t` itself. -/
+def verifyHoleReturnCore (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) := match args with
   | [preStr, periodStr, patStr] =>
     if hli : isLambdaI t = true then match parsePre preStr, periodStr.toNat?, parsePat patStr with
       | some pre, some period, some (px, py) => if hper : 0 < period then
@@ -577,6 +579,17 @@ def verifyHoleReturnTerm (t : Term) (args : List String) : Option (PLift (¬ Has
                           simp only [show period ≠ 0 by omega, ↓reduceIte] at hmv
                           exact ⟨⟨(atx, aty), coversVal_sound px ax (c3.property.symm.trans hc3) atx hax, coversVal_sound py ay (c4.property.symm.trans hc4) aty hay⟩, plugTStk astkT (app atx aty), hmv, plugTStk_subterm astkT (app atx aty)⟩⟩
                     else none else none | none => none else none else none | _ => none else none else none | _, _, _ => none else none | _ => none
+/-- Reachable-λI entry point (used by `BlcVerifyExt`): `preStr = "<steps>@<pre>"` walks a witnessed
+prefix `t →* u` (`Verify` paths, `-` = none), checks `isLambdaI u` and pulls back via `backwards`. -/
+def verifyHoleReturnTerm (t : Term) (args : List String) : Option (PLift (¬ HasNormalForm t)) := match args with
+  | [preStr, periodStr, patStr] => match preStr.splitOn "@" with
+    | [reach, pre] => do
+      let ps ← if reach == "-" then some [] else (reach.splitOn ",").mapM Limb.Verify.parsePath
+      let ⟨u, hp⟩ ← Limb.Verify.walk t ps
+      let ⟨h⟩ ← verifyHoleReturnCore u [pre, periodStr, patStr]
+      return ⟨backwards hp h⟩
+    | _ => verifyHoleReturnCore t args
+  | _ => none
 
 def verifyBlcHoleReturn (bits preStr periodStr patStr : String) : Bool :=
   match parseBlc bits with | none => false | some t => (verifyHoleReturnTerm t [preStr, periodStr, patStr]).isSome
@@ -590,6 +603,9 @@ theorem verifyBlcHoleReturnLine_sound {args : List String} (h : verifyBlcHoleRet
 -- Positive `#guard`s (BLC45 Row50 + BLC45 Row34 / LID 400090833) & negative controls (`I`, `c2 c2`)
 #guard verifyBlcHoleReturnLine ("BHR 010001101000011000010111000000111001111010110 2 18 0:1:18,16.0".splitOn " ") == true
 #guard verifyBlcHoleReturnLine ("BHR 010001100110100001100000011110000111100110110 10,l,1,l,7,w,w,1,w,12,l,1,l,7,w,w,1,w,12,l,1,l,7,w,w,1,w,4,w,38,l,1,l,7,w,w,1,w,4,l,7,w,w,1,w,4,w,19,w,w,1,w,4,w,19,w,w,1,w,49,w,w,1,w,4,w,75,w,w,1,w,36,w,w,1,w,4,w,19,w,w,1,w,4,w,19,w,w,1,w,20,w,w,1,w,4,w,19,w,w,1,w,4,w,11,w,w,1,w,32,w,w,1,w,36,w,w,1,w,8,w,w,1,w,24 29 17:36:r64,r4,18,16.2,16.3,15.4.2,15.1.5,13.0.6,13.7.4,15.7.8,15.9.3,13.10.6,13.11.4,15.11.12,15.13.3,h,15.15.15,13.14.16,r70,13.18.6,13.19.4,15.19.20,15.21.3,13.22.6,13.23.4,15.23.24,13.14.25,15.26.2,13.15.6,13.28.4,15.28.29,15.30.3,13.31.6,13.32.4,15.32.33,13.27.34,15.35.2".splitOn " ") == true
+-- Reachable-λI: erasing `(λa. Row50) I` reaches λI `Row50` after one root beta (`r@` prefix)
+#guard verifyBlcHoleReturnLine ("BHR 01000100011010000110000101110000001110011110101100010 r@2 18 0:1:18,16.0".splitOn " ") == true
+#guard verifyBlcHoleReturnLine ("BHR 01000100011010000110000101110000001110011110101100010 2 18 0:1:18,16.0".splitOn " ") == false
 #guard verifyBlcHoleReturnLine ["BHR", "0010", "-", "1", "0:0:h"] == false
 #guard verifyBlcHoleReturnLine ["BHR", "0100000111001110100000011100111010", "-", "1", "0:0:h"] == false
 end Limb.Theory.HoleReturn

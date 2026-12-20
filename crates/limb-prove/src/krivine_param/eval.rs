@@ -3,7 +3,7 @@
 
 use super::cert::{
     app, encode_open_blc, flatten_wrap, lam, p_equiv, term_abstract_sub, term_closed, term_size,
-    term_split_apps, term_subst_capped, POp, PStkItem, PTerm,
+    term_size_capped, term_split_apps, term_subst_capped, POp, PStkItem, PTerm,
 };
 use crate::schemes::SchemeTerm;
 use std::collections::{HashMap, HashSet};
@@ -38,7 +38,7 @@ pub(crate) fn run_concrete_trace(
             extra.extend(stk);
             stk = extra;
         }
-        if term_size(&head) > max_size || stk.len() > 400 {
+        if term_size_capped(&head, max_size).is_none() || stk.len() > 400 {
             break;
         }
         match head.clone() {
@@ -542,8 +542,11 @@ pub(crate) fn eval_concrete_head_run(
             extra.extend(s);
             s = extra;
         }
+        if term_size_capped(&h, 4000).is_none() || s.len() > 400 {
+            break;
+        }
         out.push((betas, h.clone(), s.clone(), min_tail));
-        if betas >= max_betas || term_size(&h) > 4000 || s.len() > 400 {
+        if betas >= max_betas {
             break;
         }
         match h {

@@ -144,10 +144,26 @@ pub(crate) fn term_subst(t: &SchemeTerm, k: usize, u: &SchemeTerm) -> SchemeTerm
     }
 }
 
-pub(crate) fn term_subst_capped(
+pub(crate) fn term_size_capped(t: &SchemeTerm, cap: usize) -> Option<usize> {
+    fn go(t: &SchemeTerm, rem: &mut usize) -> bool {
+        if *rem == 0 {
+            return false;
+        }
+        *rem -= 1;
+        match t {
+            Var(_) => true,
+            Lam(b) => go(b, rem),
+            App(f, a) => go(f, rem) && go(a, rem),
+        }
+    }
+    let mut rem = cap;
+    go(t, &mut rem).then_some(cap - rem)
+}
+
+pub(crate) fn term_lift_by_capped(
     t: &SchemeTerm,
-    k: usize,
-    u: &SchemeTerm,
+    cut: usize,
+    delta: usize,
     budget: &mut usize,
 ) -> Option<SchemeTerm> {
     if *budget == 0 {
@@ -155,25 +171,52 @@ pub(crate) fn term_subst_capped(
     }
     *budget -= 1;
     match t {
-        Var(i) if *i < k => Some(Var(*i)),
-        Var(i) if *i == k => {
-            let sz = term_size(u);
-            if sz > *budget {
-                return None;
-            }
-            *budget -= sz;
-            Some(u.clone())
-        }
-        Var(i) => Some(Var(*i - 1)),
-        Lam(b) => {
-            let ul = term_lift(u, 0);
-            Some(lam(term_subst_capped(b, k + 1, &ul, budget)?))
-        }
+        Var(i) => Some(Var(if *i < cut { *i } else { *i + delta })),
+        Lam(b) => Some(lam(term_lift_by_capped(b, cut + 1, delta, budget)?)),
         App(f, a) => Some(app(
-            term_subst_capped(f, k, u, budget)?,
-            term_subst_capped(a, k, u, budget)?,
+            term_lift_by_capped(f, cut, delta, budget)?,
+            term_lift_by_capped(a, cut, delta, budget)?,
         )),
     }
+}
+
+pub(crate) fn term_subst_capped(
+    t: &SchemeTerm,
+    k: usize,
+    u: &SchemeTerm,
+    budget: &mut usize,
+) -> Option<SchemeTerm> {
+    fn go(
+        t: &SchemeTerm,
+        k: usize,
+        u: &SchemeTerm,
+        shift: usize,
+        budget: &mut usize,
+    ) -> Option<SchemeTerm> {
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        match t {
+            Var(i) if *i < k => Some(Var(*i)),
+            Var(i) if *i == k => {
+                if shift == 0 {
+                    let sz = term_size_capped(u, *budget)?;
+                    *budget -= sz;
+                    Some(u.clone())
+                } else {
+                    term_lift_by_capped(u, 0, shift, budget)
+                }
+            }
+            Var(i) => Some(Var(*i - 1)),
+            Lam(b) => Some(lam(go(b, k + 1, u, shift + 1, budget)?)),
+            App(f, a) => Some(app(
+                go(f, k, u, shift, budget)?,
+                go(a, k, u, shift, budget)?,
+            )),
+        }
+    }
+    go(t, k, u, 0, budget)
 }
 
 pub(crate) fn term_wrap_n(w: &SchemeTerm, n: u32, base: &SchemeTerm) -> SchemeTerm {

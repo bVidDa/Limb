@@ -190,9 +190,7 @@ pub fn format_indexed_mark_batch(certs: &[IndexedMarkCert]) -> String {
         .collect()
 }
 
-// ============================================================================
-// Exact Rust Mirror of `Tag I` (`isSafeI` + `checkSymI` + `verifyI`)
-// ============================================================================
+// ===== Exact Rust Mirror of `Tag I` (`isSafeI` + `checkSymI` + `verifyI`) =====
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SE {
     C(usize),
@@ -825,9 +823,7 @@ fn finalize_i(
     None
 }
 
-// ============================================================================
-// Unified Search Orchestration (`find_indexed_mark_nodes` / `find_indexed_mark`)
-// ============================================================================
+// ===== Unified Search Orchestration (`find_indexed_mark_nodes` / `find_indexed_mark`) =====
 fn collect_redexes(t: &SchemeTerm, cur: &mut String, out: &mut Vec<String>) {
     if out.len() >= 16 {
         return;
@@ -935,13 +931,16 @@ fn find_im(lid: u64, root: SchemeTerm, deep: bool) -> Option<IndexedMarkCert> {
         }
     }
     type SynthFn = fn(&SchemeTerm, usize, usize) -> Option<IndexedMarkKind>;
-    let engines: &[SynthFn] = if deep {
-        &[synth_finite_fast, synth_finite_deep, synth_peel_gfp]
+    let engines: &[(SynthFn, &[usize], usize)] = if deep {
+        &[
+            (synth_finite_fast, &[1, 0, 2], 1),
+            (synth_finite_deep, &[1, 0, 2], 1),
+            (synth_peel_gfp, &[1, 0], 0),
+        ]
     } else {
-        &[synth_finite_fast]
+        &[(synth_finite_fast, &[1, 0, 2], 1)]
     };
-    let idxs = [1usize, 0, 2];
-    for &f in engines {
+    for &(f, idxs, max_lams) in engines {
         for (k, &idx) in idxs.iter().enumerate() {
             if let Some((pre, cur)) = chain.get(idx) {
                 if idxs[..k]
@@ -950,7 +949,7 @@ fn find_im(lid: u64, root: SchemeTerm, deep: bool) -> Option<IndexedMarkCert> {
                 {
                     continue;
                 }
-                if let Some(c) = try_strip(lid, cur, pre, 1, 0, f) {
+                if let Some(c) = try_strip(lid, cur, pre, max_lams, 0, f) {
                     return Some(c);
                 }
             }
