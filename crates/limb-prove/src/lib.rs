@@ -88,6 +88,7 @@ pub mod ind_schemes;
 pub mod indexed_marks;
 pub mod isolated_pump;
 pub mod iterate_classes;
+pub mod krivine_param;
 pub mod lambda_i;
 pub mod peel;
 pub mod pretrap;
