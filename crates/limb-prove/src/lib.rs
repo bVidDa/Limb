@@ -82,6 +82,8 @@ pub mod ctl;
 pub mod demand_norm;
 pub mod endo_classes;
 pub mod endo_classes_cert;
+pub mod endo_classes_union;
+pub mod eta_postpone;
 pub mod exponent_stack;
 pub mod hole_return;
 pub mod ind_schemes;

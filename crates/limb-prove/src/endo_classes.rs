@@ -45,11 +45,14 @@ enum Frame {
     PrepFinishLam(usize),
     NormalStart(u32),
     NormalAfterApply(MemoKey, u32),
+    NormalUnionAfterA(MemoKey, u32, u32, u32),
     NormalFinish(MemoKey, u32, NormRule),
     ApplyStart(u32, u32),
     ApplyAfterRigidNorm(MemoKey, u32, u32),
     ApplyFinish(MemoKey, u32, u32),
     InterFinish(MemoKey, u32, u32, u32, u32, bool),
+    UnionAppAfterLeft(MemoKey, u32, u32, u32, u32),
+    UnionAppFinish(MemoKey, u32, u32, u32, u32, u32),
     IterAfterY(MemoKey, u32, u32, u32),
     IterAfterZ(MemoKey, u32, u32, u32, u32),
     IterAfterEnlarge(MemoKey, u32, u32, u32, u32, u32),
@@ -454,6 +457,10 @@ impl IterProver {
                             stack.push(Frame::NormalFinish(key, x, NormRule::Const(inner)));
                             stack.push(Frame::NormalStart(inner));
                         }
+                        Val::Union(a, b) => {
+                            stack.push(Frame::NormalUnionAfterA(key, x, a, b));
+                            stack.push(Frame::NormalStart(a));
+                        }
                         _ => {
                             stack.push(Frame::NormalAfterApply(key, x));
                             stack.push(Frame::ApplyStart(x, VAL_S));
@@ -465,6 +472,12 @@ impl IterProver {
                     let applied = vals.pop().unwrap();
                     stack.push(Frame::NormalFinish(key, x, NormRule::Lam(applied)));
                     stack.push(Frame::NormalStart(applied));
+                    Ok(())
+                }
+                Frame::NormalUnionAfterA(key, x, a, b) => {
+                    let _ = vals.pop().unwrap();
+                    stack.push(Frame::NormalFinish(key, x, NormRule::Union(a, b)));
+                    stack.push(Frame::NormalStart(b));
                     Ok(())
                 }
                 Frame::NormalFinish(key, x, rule) => {
@@ -527,6 +540,10 @@ impl IterProver {
                             push_try!(h_len, Fallback::InterRight(key, f, a, b, x));
                             stack.push(Frame::ApplyStart(a, x));
                         }
+                        Val::Union(a, b) => {
+                            stack.push(Frame::UnionAppAfterLeft(key, f, a, b, x));
+                            stack.push(Frame::ApplyStart(a, x));
+                        }
                         Val::Constant(b) => {
                             self.finish_app(key, f, x, b, AppRule::Const(b), &mut lp);
                             vals.push(b);
@@ -572,6 +589,27 @@ impl IterProver {
                     vals.push(y);
                     Ok(())
                 }
+                Frame::UnionAppAfterLeft(key, f, a, b, x) => {
+                    let ya = vals.pop().unwrap();
+                    stack.push(Frame::UnionAppFinish(key, f, a, b, x, ya));
+                    stack.push(Frame::ApplyStart(b, x));
+                    Ok(())
+                }
+                Frame::UnionAppFinish(key, f, a, b, x, ya) => {
+                    let yb = vals.pop().unwrap();
+                    let res = if ya == yb {
+                        self.record_sub(ya, ya, SubRule::Refl);
+                        ya
+                    } else {
+                        let u = self.intern_val(Val::Union(ya, yb))?;
+                        self.record_sub(ya, u, SubRule::UnionL(ya, yb));
+                        self.record_sub(yb, u, SubRule::UnionR(ya, yb));
+                        u
+                    };
+                    self.finish_app(key, f, x, res, AppRule::UnionL(a, b, ya, yb), &mut lp);
+                    vals.push(res);
+                    Ok(())
+                }
                 Frame::IterAfterY(key, f, g, x) => {
                     let y = vals.pop().unwrap();
                     stack.push(Frame::IterAfterZ(key, f, g, x, y));
@@ -592,6 +630,12 @@ impl IterProver {
                     {
                         stack.push(Frame::IterAfterEnlarge(key, f, g, x, y, z));
                         stack.push(Frame::ApplyStart(g, z));
+                        return Ok(());
+                    }
+                    if let Some((u_cls, gu)) = self.try_orbit_cycle(g, y, z) {
+                        self.invariants += 1;
+                        self.finish_app(key, f, x, u_cls, AppRule::Iter(g, y, gu), &mut lp);
+                        vals.push(u_cls);
                         return Ok(());
                     }
                     if self.cfg.endo_mode && !self.probing {
@@ -775,6 +819,41 @@ impl IterProver {
         };
         self.endo_cache.insert((v, target), ok);
         ok
+    }
+
+    fn try_orbit_cycle(&mut self, g: u32, y: u32, z: u32) -> Option<(u32, u32)> {
+        if self.probe_depth >= 3 || self.total_ops >= self.max_ops {
+            return None;
+        }
+        let budget = self.cfg.probe_budget.max(128);
+        let mut orbit = Vec::with_capacity(crate::endo_classes_union::MAX_ORBIT_CYCLE);
+        orbit.push(y);
+        orbit.push(z);
+        while orbit.len() <= crate::endo_classes_union::MAX_ORBIT_CYCLE {
+            let cur = *orbit.last().unwrap();
+            let Ok(next) = self.run_probe(budget, vec![Frame::ApplyStart(g, cur)]) else {
+                break;
+            };
+            if let Some(j) = orbit.iter().position(|&v| v == next) {
+                let u_root = crate::endo_classes_union::build_orbit_union(
+                    g,
+                    &orbit,
+                    j,
+                    &mut self.nodes,
+                    &mut self.ids,
+                    self.cfg.limit,
+                    &mut self.sub_proofs,
+                    &mut self.app_proofs,
+                )?;
+                let gu = self.app_proofs.get(&(g, u_root))?.0;
+                return Some((u_root, gu));
+            }
+            if orbit.len() >= crate::endo_classes_union::MAX_ORBIT_CYCLE {
+                break;
+            }
+            orbit.push(next);
+        }
+        None
     }
 
     fn try_endo_widen_iterate(&mut self, g: u32, y: u32) -> Option<(u32, u32)> {

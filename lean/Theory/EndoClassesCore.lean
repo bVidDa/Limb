@@ -233,6 +233,7 @@ theorem shiftSubN_ge (d : Nat) (σ : Nat → Term) (j : Nat) :
 def ClsAny : Cls := HasNormalForm
 def ClsTop : Cls := fun _ => True
 def ClsInter (A B : Cls) : Cls := fun t => A t ∧ B t
+def ClsUnion (A B : Cls) : Cls := fun t => A t ∨ B t
 def ClsS : Cls := fun t =>
   HasNormalForm t ∧ ∀ xs : List Term, (∀ x ∈ xs, HasNormalForm x) → HasNormalForm (appList t xs)
 def ClsArr (A B : Cls) : Cls := fun t => HasNormalForm t ∧ ∀ x, A x → B (app t x)
@@ -248,6 +249,8 @@ theorem closed_ClsAny : ClosedCls ClsAny := fun _ _ h ht => h.hasNormalForm_iff.
 theorem closed_ClsTop : ClosedCls ClsTop := fun _ _ _ _ => trivial
 theorem closed_ClsInter {A B : Cls} (hA : ClosedCls A) (hB : ClosedCls B) :
     ClosedCls (ClsInter A B) := fun t u h ⟨ha, hb⟩ => ⟨hA t u h ha, hB t u h hb⟩
+theorem closed_ClsUnion {A B : Cls} (hA : ClosedCls A) (hB : ClosedCls B) :
+    ClosedCls (ClsUnion A B) := fun t u h ht => ht.elim (fun ha => .inl (hA t u h ha)) (fun hb => .inr (hB t u h hb))
 theorem closed_ClsS : ClosedCls ClsS := by
   intro t u h ⟨ht, hxs⟩
   refine ⟨h.hasNormalForm_iff.mp ht, fun xs hxn => ?_⟩
@@ -264,6 +267,9 @@ theorem renInv_ClsAny : RenInv ClsAny :=
 theorem renInv_ClsTop : RenInv ClsTop := ⟨fun _ _ _ => trivial, fun _ _ _ _ => trivial⟩
 theorem renInv_ClsInter {A B : Cls} (hA : RenInv A) (hB : RenInv B) : RenInv (ClsInter A B) :=
   ⟨fun d t ⟨ha, hb⟩ => ⟨hA.1 d t ha, hB.1 d t hb⟩, fun d k t ⟨ha, hb⟩ => ⟨hA.2 d k t ha, hB.2 d k t hb⟩⟩
+theorem renInv_ClsUnion {A B : Cls} (hA : RenInv A) (hB : RenInv B) : RenInv (ClsUnion A B) :=
+  ⟨fun d t h => h.elim (fun ha => .inl (hA.1 d t ha)) (fun hb => .inr (hB.1 d t hb)),
+   fun d k t h => h.elim (fun ha => .inl (hA.2 d k t ha)) (fun hb => .inr (hB.2 d k t hb))⟩
 theorem renInv_ClsN : RenInv ClsN :=
   ⟨fun d _ ⟨n, hn, hc⟩ => ⟨n, hn, lift_num d n ▸ hc.lift_congr d⟩,
    fun d k _ ⟨n, hn, hc⟩ => ⟨n, hn, subst_num d n (var k) ▸ betaConv_subst_var d k hc⟩⟩
@@ -345,6 +351,9 @@ theorem substRefl_ClsAny : SubstRefl ClsAny := fun d k t h => (hasNF_subst_var_i
 theorem substRefl_ClsTop : SubstRefl ClsTop := fun _ _ _ _ => trivial
 theorem substRefl_ClsInter {A B : Cls} (hA : SubstRefl A) (hB : SubstRefl B) :
     SubstRefl (ClsInter A B) := fun d k t ⟨ha, hb⟩ => ⟨hA d k t ha, hB d k t hb⟩
+theorem substRefl_ClsUnion {A B : Cls} (hA : SubstRefl A) (hB : SubstRefl B) :
+    SubstRefl (ClsUnion A B) :=
+  fun d k t h => h.elim (fun ha => .inl (hA d k t ha)) (fun hb => .inr (hB d k t hb))
 theorem substRefl_ClsS : SubstRefl ClsS := by
   intro d k t ⟨ht, hxs⟩
   refine ⟨(hasNF_subst_var_iff d k t).mp ht, fun xs hxn => ?_⟩
@@ -394,6 +403,16 @@ theorem sub_inter_l (A B : Cls) : SubCls (ClsInter A B) A := fun _ h => h.1
 theorem sub_inter_r (A B : Cls) : SubCls (ClsInter A B) B := fun _ h => h.2
 theorem sub_inter_intro {C A B : Cls} (h1 : SubCls C A) (h2 : SubCls C B) :
     SubCls C (ClsInter A B) := fun t ht => ⟨h1 t ht, h2 t ht⟩
+theorem norm_union {A B : Cls} (hA : ClsNorm A) (hB : ClsNorm B) : ClsNorm (ClsUnion A B) :=
+  fun t h => h.elim (hA t) (hB t)
+theorem sub_union_l (A B : Cls) : SubCls A (ClsUnion A B) := fun _ => Or.inl
+theorem sub_union_r (A B : Cls) : SubCls B (ClsUnion A B) := fun _ => Or.inr
+theorem sub_union_elim {A B C : Cls} (h1 : SubCls A C) (h2 : SubCls B C) :
+    SubCls (ClsUnion A B) C := fun t h => h.elim (h1 t) (h2 t)
+theorem app_union_l {A B X Y : Cls} (h1 : ClsApp A X Y) (h2 : ClsApp B X Y) :
+    ClsApp (ClsUnion A B) X Y := fun f x hf hx => hf.elim (fun ha => h1 f x ha hx) (fun hb => h2 f x hb hx)
+theorem app_union_r {F A B Y : Cls} (h1 : ClsApp F A Y) (h2 : ClsApp F B Y) :
+    ClsApp F (ClsUnion A B) Y := fun f x hf hx => hx.elim (fun ha => h1 f x hf ha) (fun hb => h2 f x hf hb)
 
 theorem cls_S_app {X : Cls} (hX : ClsNorm X) : ClsApp ClsS X ClsS := by
   intro f x ⟨_, hf⟩ hx; have hnx := hX x hx
@@ -452,6 +471,7 @@ inductive ValSpec where
   | num | sink | any | top
   | arr (dom cod : Nat)
   | inter (lhs rhs : Nat)
+  | union (lhs rhs : Nat)
   | const (body : Nat)
   | lam (body : Term) (env : List Nat)
   | iter (g : Nat)
@@ -462,6 +482,7 @@ def isReflSafe (vals : Array ValSpec) (id : Nat) : Bool :=
   | some .any | some .sink | some .top => true
   | some (.arr _ cod) => if _ : cod < id then isReflSafe vals cod else false
   | some (.inter a b) => if _ : a < id ∧ b < id then isReflSafe vals a && isReflSafe vals b else false
+  | some (.union a b) => if _ : a < id ∧ b < id then isReflSafe vals a && isReflSafe vals b else false
   | _ => false
 termination_by id
 
@@ -469,6 +490,7 @@ def ValSpec.wf (vals : Array ValSpec) (id : Nat) : ValSpec → Bool
   | .num | .sink | .any | .top => true
   | .arr d c => d < id && c < id && isReflSafe vals c
   | .inter a b => a < id && b < id
+  | .union a b => a < id && b < id
   | .const b => b < id
   | .lam _ env => env.all (· < id)
   | .iter g => g < id
@@ -485,6 +507,7 @@ def sem (vals : Array ValSpec) (id : Nat) : Cls :=
   | some .top => ClsTop
   | some (.arr d c) => if _ : d < id ∧ c < id then ClsArr (sem vals d) (sem vals c) else fun _ => False
   | some (.inter a b) => if _ : a < id ∧ b < id then ClsInter (sem vals a) (sem vals b) else fun _ => False
+  | some (.union a b) => if _ : a < id ∧ b < id then ClsUnion (sem vals a) (sem vals b) else fun _ => False
   | some (.const b) => if _ : b < id then ClsConst (sem vals b) else fun _ => False
   | some (.lam body env) => ClsLam body (env.map fun e => if _ : e < id then sem vals e else fun _ => False)
   | some (.iter g) => if _ : g < id then ClsP (sem vals g) else fun _ => False
@@ -503,6 +526,8 @@ theorem sem_arr (vals : Array ValSpec) {id d c : Nat} (h : vals[id]? = some (.ar
     sem vals id = ClsArr (sem vals d) (sem vals c) := by rw [sem, h]; exact dite_eq_left hlt
 theorem sem_inter (vals : Array ValSpec) {id a b : Nat} (h : vals[id]? = some (.inter a b)) (hlt : a < id ∧ b < id) :
     sem vals id = ClsInter (sem vals a) (sem vals b) := by rw [sem, h]; exact dite_eq_left hlt
+theorem sem_union (vals : Array ValSpec) {id a b : Nat} (h : vals[id]? = some (.union a b)) (hlt : a < id ∧ b < id) :
+    sem vals id = ClsUnion (sem vals a) (sem vals b) := by rw [sem, h]; exact dite_eq_left hlt
 theorem sem_const (vals : Array ValSpec) {id b : Nat} (h : vals[id]? = some (.const b)) (hlt : b < id) :
     sem vals id = ClsConst (sem vals b) := by rw [sem, h]; exact dite_eq_left hlt
 theorem sem_iter (vals : Array ValSpec) {id g : Nat} (h : vals[id]? = some (.iter g)) (hlt : g < id) :
@@ -550,6 +575,14 @@ theorem sem_closed_renInv (vals : Array ValSpec) (hwf : valsWf vals = true) :
       refine ⟨closed_ClsInter iha.1 ihb.1, renInv_ClsInter iha.2.1 ihb.2.1, fun hr => ?_⟩
       rw [isReflSafe, hget] at hr; simp only [ha, hb, and_self, ↓reduceDIte, Bool.and_eq_true] at hr
       exact substRefl_ClsInter (iha.2.2 hr.1) (ihb.2.2 hr.2)
+    | union a b =>
+      rw [hv] at hw hget; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      obtain ⟨ha, hb⟩ := hw
+      have iha := ih a ha (Nat.lt_trans ha hlt); have ihb := ih b hb (Nat.lt_trans hb hlt)
+      rw [sem_union vals hget ⟨ha, hb⟩]
+      refine ⟨closed_ClsUnion iha.1 ihb.1, renInv_ClsUnion iha.2.1 ihb.2.1, fun hr => ?_⟩
+      rw [isReflSafe, hget] at hr; simp only [ha, hb, and_self, ↓reduceDIte, Bool.and_eq_true] at hr
+      exact substRefl_ClsUnion (iha.2.2 hr.1) (ihb.2.2 hr.2)
     | const b =>
       rw [hv] at hw hget; simp only [ValSpec.wf, decide_eq_true_eq] at hw
       have ihb := ih b hw (Nat.lt_trans hw hlt); rw [sem_const vals hget hw]
