@@ -376,6 +376,7 @@ inductive Step where
   | normConst (v b : Nat)
   | normLam (v s y : Nat)
   | normInterL (v a : Nat)
+  | normUnion (v a b : Nat)
   | subRefl (v : Nat)
   | subTrans (u v w : Nat)
   | subToAny (v a : Nat)
@@ -388,6 +389,9 @@ inductive Step where
   | subInterL (u a b : Nat)
   | subInterR (u a b : Nat)
   | subInterIntro (u v a b : Nat)
+  | subUnionL (u a b : Nat)
+  | subUnionR (u a b : Nat)
+  | subUnionElim (u c a b : Nat)
   | appSink (s x : Nat)
   | appNumNum (n : Nat)
   | appNumIter (n x p : Nat)
@@ -397,6 +401,8 @@ inductive Step where
   | appSub (f x f' x' y' y : Nat)
   | appIter (p g x y z gz : Nat)
   | appLam (f x y : Nat) (wit : EvalWit)
+  | appUnionL (u x y a b ya yb : Nat)
+  | appUnionR (f u y a b ya yb : Nat)
 
 def hasVar0Val (vals : Array ValSpec) (st : State) (s d : Nat) : Bool :=
   (vals[d]? == some .sink) || (vals[d]? == some .any) || (vals[d]? == some .top) ||
@@ -420,6 +426,7 @@ def checkStep (vals : Array ValSpec) (st : State) : Step → Option State
   | .normConst v b => if vals[v]? == some (.const b) && st.norm.contains b then some (setNorm st v) else none
   | .normLam v s y => if isLamSpec vals v && vals[s]? == some .sink && st.app[(v, s)]? == some y && st.norm.contains y then some (setNorm st v) else none
   | .normInterL v a => match vals[v]? with | some (.inter a' _) => if a == a' && st.norm.contains a then some (setNorm st v) else none | _ => none
+  | .normUnion v a b => if vals[v]? == some (.union a b) && st.norm.contains a && st.norm.contains b then some (setNorm st v) else none
   | .subRefl v => some (addSub st v v)
   | .subTrans u v w => if st.sub.contains (u, v) && st.sub.contains (v, w) then some (addSub st u w) else none
   | .subToAny v a => if vals[a]? == some .any && st.norm.contains v then some (addSub st v a) else none
@@ -432,6 +439,9 @@ def checkStep (vals : Array ValSpec) (st : State) : Step → Option State
   | .subInterL u a b => if vals[u]? == some (.inter a b) then some (addSub st u a) else none
   | .subInterR u a b => if vals[u]? == some (.inter a b) then some (addSub st u b) else none
   | .subInterIntro u v a b => if vals[v]? == some (.inter a b) && st.sub.contains (u, a) && st.sub.contains (u, b) then some (addSub st u v) else none
+  | .subUnionL u a b => if vals[u]? == some (.union a b) then some (addSub st a u) else none
+  | .subUnionR u a b => if vals[u]? == some (.union a b) then some (addSub st b u) else none
+  | .subUnionElim u c a b => if vals[u]? == some (.union a b) && st.sub.contains (a, c) && st.sub.contains (b, c) then some (addSub st u c) else none
   | .appSink s x => if vals[s]? == some .sink && st.norm.contains x then some (addApp st s x s) else none
   | .appNumNum n => if vals[n]? == some .num then some (addApp st n n n) else none
   | .appNumIter n x p => if vals[n]? == some .num && vals[p]? == some (.iter x) then some (addApp st n x p) else none
@@ -441,6 +451,8 @@ def checkStep (vals : Array ValSpec) (st : State) : Step → Option State
   | .appSub f x f' x' y' y => if st.sub.contains (f, f') && st.sub.contains (x, x') && st.app[(f', x')]? == some y' && st.sub.contains (y', y) then some (addApp st f x y) else none
   | .appIter p g x y z gz => if vals[p]? == some (.iter g) && z < vals.size && st.app[(g, x)]? == some y && st.sub.contains (y, z) && st.app[(g, z)]? == some gz && st.sub.contains (gz, z) then some (addApp st p x z) else none
   | .appLam f x y wit => match vals[f]? with | some (.lam body env) => if checkEval vals st (x :: env) body wit == some y then some (addApp st f x y) else none | _ => none
+  | .appUnionL u x y a b ya yb => if vals[u]? == some (.union a b) && st.app[(a, x)]? == some ya && st.sub.contains (ya, y) && st.app[(b, x)]? == some yb && st.sub.contains (yb, y) then some (addApp st u x y) else none
+  | .appUnionR f u y a b ya yb => if vals[u]? == some (.union a b) && st.app[(f, a)]? == some ya && st.sub.contains (ya, y) && st.app[(f, b)]? == some yb && st.sub.contains (yb, y) then some (addApp st f u y) else none
 
 theorem setNorm_sound {vals : Array ValSpec} {st : State} (hst : st.Sound vals) {v : Nat}
     (hv : ClsNorm (sem vals v)) : (setNorm st v).Sound vals := by
@@ -501,6 +513,13 @@ theorem checkStep_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st st
           exact setNorm_sound hst (by rw [sem_inter vals hg hw]; exact norm_inter_l (hst.1 a hna))
         · cases h
       | _ => simp [hg] at h
+  | normUnion v a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨hv, hna⟩, hnb⟩ := hc
+      simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hv; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact setNorm_sound hst (by rw [sem_union vals hv hw]; exact norm_union (hst.1 a hna) (hst.1 b hnb))
+    · cases h
   | subRefl v => simp only [checkStep, Option.some.injEq] at h; subst h; exact addSub_sound hst (fun _ ht => ht)
   | subTrans u v w =>
     simp only [checkStep] at h; split at h
@@ -574,6 +593,25 @@ theorem checkStep_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st st
       simp only [Option.some.injEq] at h; subst h
       have hw := wf_of_get vals hwf hv; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
       exact addSub_sound hst (by rw [sem_inter vals hv hw]; exact sub_inter_intro (hst.2.1 u a hua) (hst.2.1 u b hub))
+    · cases h
+  | subUnionL u a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hu; simp only [beq_iff_eq] at hu; simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact addSub_sound hst (by rw [sem_union vals hu hw]; exact sub_union_l _ _)
+    · cases h
+  | subUnionR u a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hu; simp only [beq_iff_eq] at hu; simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact addSub_sound hst (by rw [sem_union vals hu hw]; exact sub_union_r _ _)
+    · cases h
+  | subUnionElim u c a b =>
+    simp only [checkStep] at h; split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; obtain ⟨⟨hu, hac⟩, hbc⟩ := hc
+      simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      exact addSub_sound hst (by rw [sem_union vals hu hw]; exact sub_union_elim (hst.2.1 a c hac) (hst.2.1 b c hbc))
     · cases h
   | appSink s x =>
     simp only [checkStep] at h; split at h
@@ -654,6 +692,24 @@ theorem checkStep_sound (vals : Array ValSpec) (hwf : valsWf vals = true) (st st
           exact hclosed _ _ hbeta.symm heval
         · cases h
       | _ => simp [hf] at h
+  | appUnionL u x y a b ya yb =>
+    simp only [checkStep] at h; split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨⟨⟨hu, hax⟩, hya⟩, hbx⟩, hyb⟩ := hc; simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      refine addApp_sound hst ?_; rw [sem_union vals hu hw]
+      exact app_union_l (fun ft xt hft hxt => hst.2.1 ya y hya _ (hst.2.2 a x ya hax ft xt hft hxt))
+        (fun ft xt hft hxt => hst.2.1 yb y hyb _ (hst.2.2 b x yb hbx ft xt hft hxt))
+    · cases h
+  | appUnionR f u y a b ya yb =>
+    simp only [checkStep] at h; split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨⟨⟨hu, hfa⟩, hya⟩, hfb⟩, hyb⟩ := hc; simp only [Option.some.injEq] at h; subst h
+      have hw := wf_of_get vals hwf hu; simp only [ValSpec.wf, Bool.and_eq_true, decide_eq_true_eq] at hw
+      refine addApp_sound hst ?_; rw [sem_union vals hu hw]
+      exact app_union_r (fun ft xt hft hxt => hst.2.1 ya y hya _ (hst.2.2 f a ya hfa ft xt hft hxt))
+        (fun ft xt hft hxt => hst.2.1 yb y hyb _ (hst.2.2 f b yb hfb ft xt hft hxt))
+    · cases h
 
 def checkSteps (vals : Array ValSpec) : State → List Step → Option State
   | st, [] => some st
@@ -731,6 +787,7 @@ def parseValSpec : List String → Option (ValSpec × List String)
   | "T" :: r => some (.top, r)
   | "R" :: ds :: cs :: r => do return (.arr (← ds.toNat?) (← cs.toNat?), r)
   | "&" :: a :: b :: r => do return (.inter (← a.toNat?) (← b.toNat?), r)
+  | "|" :: a :: b :: r => do return (.union (← a.toNat?) (← b.toNat?), r)
   | "C" :: bs :: r => do return (.const (← bs.toNat?), r)
   | "L" :: bodyBits :: ks :: r => do
     let b ← parseOpenBlc bodyBits; let k ← ks.toNat?
@@ -772,6 +829,7 @@ def parseStep (fuel : Nat) : List String → Option (Step × List String)
   | "nc" :: a :: b :: r => do return (.normConst (← a.toNat?) (← b.toNat?), r)
   | "nl" :: a :: b :: c :: r => do return (.normLam (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "ni" :: a :: b :: r => do return (.normInterL (← a.toNat?) (← b.toNat?), r)
+  | "nu" :: a :: b :: c :: r => do return (.normUnion (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "sr" :: a :: r => do return (.subRefl (← a.toNat?), r)
   | "st" :: a :: b :: c :: r => do return (.subTrans (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "sa" :: a :: b :: r => do return (.subToAny (← a.toNat?) (← b.toNat?), r)
@@ -786,6 +844,9 @@ def parseStep (fuel : Nat) : List String → Option (Step × List String)
   | "il" :: a :: b :: c :: r => do return (.subInterL (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "ir" :: a :: b :: c :: r => do return (.subInterR (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
   | "ii" :: a :: b :: c :: d :: r => do return (.subInterIntro (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?), r)
+  | "ul" :: a :: b :: c :: r => do return (.subUnionL (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
+  | "ur" :: a :: b :: c :: r => do return (.subUnionR (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
+  | "ue" :: a :: b :: c :: d :: r => do return (.subUnionElim (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?), r)
   | "as" :: a :: b :: r => do return (.appSink (← a.toNat?) (← b.toNat?), r)
   | "an" :: a :: r => do return (.appNumNum (← a.toNat?), r)
   | "ai" :: a :: b :: c :: r => do return (.appNumIter (← a.toNat?) (← b.toNat?) (← c.toNat?), r)
@@ -798,6 +859,10 @@ def parseStep (fuel : Nat) : List String → Option (Step × List String)
     return (.appIter (← a.toNat?) (← b.toNat?) (← c.toNat?) (← d.toNat?) (← e.toNat?) (← f.toNat?), r)
   | "al" :: a :: b :: c :: r => do
     let (w, r1) ← parseEvalWit fuel r; return (.appLam (← a.toNat?) (← b.toNat?) (← c.toNat?) w, r1)
+  | "aul" :: u :: x :: y :: a :: b :: ya :: yb :: r => do
+    return (.appUnionL (← u.toNat?) (← x.toNat?) (← y.toNat?) (← a.toNat?) (← b.toNat?) (← ya.toNat?) (← yb.toNat?), r)
+  | "aur" :: f :: u :: y :: a :: b :: ya :: yb :: r => do
+    return (.appUnionR (← f.toNat?) (← u.toNat?) (← y.toNat?) (← a.toNat?) (← b.toNat?) (← ya.toNat?) (← yb.toNat?), r)
   | _ => none
 
 def parseSteps (fuel : Nat) : Nat → List String → List Step → Option (List Step × List String)
@@ -821,10 +886,14 @@ def parseEndoCert (tokens : List String) : Option Cert := do
     | _ => none
   | _ => none
 
+def parseEndoPayload : List String → Option (Nat × Cert)
+  | "D" :: dk :: rest => do return (← dk.toNat?, ← parseEndoCert rest)
+  | rest => do return (0, ← parseEndoCert rest)
+
 /-- Verify a `BEndo` certificate from BLC bitstring and tokenized payload. -/
 def verifyBlcEndo (bits : String) (payload : List String) : Bool :=
-  match DecoratedChurch.parseBlc bits, parseEndoCert payload with
-  | some t, some cert => verifyEndoCert t cert
+  match DecoratedChurch.parseBlc bits, parseEndoPayload payload with
+  | some t, some (k, cert) => verifyEndoCert (iterDev k t) cert
   | _, _ => false
 
 theorem verifyBlcEndo_sound {bits : String} {payload : List String}
@@ -833,9 +902,12 @@ theorem verifyBlcEndo_sound {bits : String} {payload : List String}
   cases hb : DecoratedChurch.parseBlc bits with
   | none => simp [hb] at h
   | some t =>
-    cases hc : parseEndoCert payload with
+    cases hc : parseEndoPayload payload with
     | none => simp [hb, hc] at h
-    | some cert => simp only [hb, hc] at h; exact ⟨t, rfl, verifyEndoCert_sound h⟩
+    | some p =>
+      rcases p with ⟨k, cert⟩; simp only [hb, hc] at h
+      obtain ⟨nf, st, hnf⟩ := verifyEndoCert_sound h
+      exact ⟨t, rfl, nf, (iterDevSteps k t).trans st, hnf⟩
 
 def splitBlcEndoArgs : List String → Option (String × List String)
   | "BEndo" :: bits :: rest => some (bits, rest)
@@ -903,5 +975,11 @@ def verifyBlcEndoStr (line : String) : Bool :=
 #guard verifyBlcEndoStr "BEndo 010001101000011010 1 T 1 nb 0 0 t 0" = false
 #guard verifyBlcEndoStr
   "BEndo 0001010000000111100111010010100000001111001110100000000111100111100001111100111100111010010100000001111001110100000000111100111100001111100111100111010010000000111100111010010100000001111001110100000000111100111100001111100111100111010010100000001111001110100000000111100111100001111100111100111010010000000111100111010100000000111100111010 2 S T 2 nb 0 sp 0 1 1 t 1" = false
+-- 8. v4 `#guard`s: `ClsUnion` + `IterCycle` (3703063497 & 3703063689) + `D 1` `iterDev`
+#guard verifyBlcEndoStr
+  "BEndo 0100010101101010100001100001100000011100111010 8 N S L 01010110101010 0 L 01100001100000011100111010 0 L 01100000011100111010 0 I 3 I 4 | 0 6 25 an 0 al 4 0 0 a 0 v 0 n 0 al 4 4 0 a 0 v 0 n 0 al 3 4 0 a 0 v 0 l 4 al 3 3 0 a 0 v 0 l 4 ul 7 0 6 ai 0 4 6 al 3 0 6 a 6 v 0 l 4 ur 7 0 6 sr 0 at 6 4 4 0 0 0 al 3 6 0 a 0 v 0 l 4 aur 3 7 7 0 6 6 0 sr 7 at 5 3 3 0 7 7 ai 0 3 5 al 2 3 7 a 7 a 5 a 0 v 0 v 0 v 0 v 0 nb 0 as 1 0 al 4 1 1 a 1 v 0 n 0 sr 1 at 6 4 1 1 1 1 nb 1 nl 6 1 1 nu 7 0 6 7 a 7 l 2 l 3" = true
+#guard verifyBlcEndoStr
+  "BEndo 0100011001011010100001100001100000011100111010 8 N S L 01100101101010 0 L 01100001100000011100111010 0 L 01100000011100111010 0 I 3 I 4 | 0 6 26 an 0 al 4 0 0 a 0 v 0 n 0 al 4 4 0 a 0 v 0 n 0 al 3 4 0 a 0 v 0 l 4 ul 7 0 6 ai 0 4 6 al 3 0 6 a 6 v 0 l 4 ur 7 0 6 sr 0 at 6 4 4 0 0 0 al 3 6 0 a 0 v 0 l 4 aur 3 7 7 0 6 6 0 sr 7 at 5 3 4 0 7 7 al 3 5 7 a 7 v 0 l 4 ai 0 3 5 al 3 3 0 a 0 v 0 l 4 al 2 3 7 a 7 v 0 a 5 a 0 v 0 v 0 v 0 nb 0 as 1 0 al 4 1 1 a 1 v 0 n 0 sr 1 at 6 4 1 1 1 1 nb 1 nl 6 1 1 nu 7 0 6 7 a 7 l 2 l 3" = true
+#guard verifyBlcEndoStr "BEndo 0100100010 D 1 2 S L 10 0 3 nb 0 al 1 0 0 v 0 nl 1 0 0 1 l 1" = true
 
 end Limb.Theory.EndoClasses

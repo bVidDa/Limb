@@ -216,33 +216,7 @@ pub(crate) const VAL_E3: u32 = 10;
 pub(crate) const VAL_E12: u32 = 11;
 
 pub(crate) fn init_base_state() -> (Vec<Val>, HashMap<Val, u32>, HashMap<u32, NormRule>) {
-    let nodes = vec![
-        Val::Number,
-        Val::Sink,
-        Val::Any,
-        Val::Top,
-        Val::Arr(VAL_S, VAL_S),
-        Val::Arr(VAL_S, VAL_E),
-        Val::Arr(VAL_S, VAL_S2),
-        Val::Arr(VAL_E, VAL_S),
-        Val::Arr(VAL_E, VAL_E),
-        Val::Arr(VAL_E2, VAL_S),
-        Val::Arr(VAL_E2, VAL_E2),
-        Val::Inter(VAL_E, VAL_E2),
-    ];
-    let ids = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, v)| (v.clone(), i as u32))
-        .collect();
-    let mut norm: HashMap<u32, NormRule> = [
-        VAL_N, VAL_S, VAL_ANY, VAL_E, VAL_S2, VAL_S3, VAL_F, VAL_E2, VAL_F2, VAL_E3,
-    ]
-    .into_iter()
-    .map(|b| (b, NormRule::Base))
-    .collect();
-    norm.insert(VAL_E12, NormRule::InterL(VAL_E));
-    (nodes, ids, norm)
+    crate::endo_classes_union::init_base_state()
 }
 
 pub(crate) fn record_fast_sub(subs: &mut HashMap<(u32, u32), SubRule>, sub: u32, sup: u32) -> bool {
@@ -517,6 +491,7 @@ pub(crate) enum Val {
     Top,
     Arr(u32, u32),
     Inter(u32, u32),
+    Union(u32, u32),
     Constant(u32),
     Lambda(u32, Box<[u32]>),
     Iterate(u32),
@@ -540,9 +515,11 @@ pub(crate) enum NormRule {
     Const(u32),
     Lam(u32),
     InterL(u32),
+    Union(u32, u32),
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub(crate) enum SubRule {
     Refl,
     Trans(u32),
@@ -556,6 +533,9 @@ pub(crate) enum SubRule {
     InterL(u32, u32),
     InterR(u32, u32),
     InterIntro(u32, u32),
+    UnionL(u32, u32),
+    UnionR(u32, u32),
+    UnionElim(u32, u32),
 }
 
 #[derive(Clone, Debug)]
@@ -569,6 +549,8 @@ pub(crate) enum AppRule {
     Sub(u32, u32, u32),
     Lam(EvalWit),
     Iter(u32, u32, u32),
+    UnionL(u32, u32, u32, u32),
+    UnionR(u32, u32, u32, u32),
 }
 
 /// Reachable-subgraph-pruned `BEndo` wire certificate.
@@ -581,13 +563,13 @@ pub struct EndoCert {
 }
 
 #[derive(Clone)]
-enum RawStep {
+pub(crate) enum RawStep {
     Norm(u32, NormRule),
     Sub(u32, u32, SubRule),
     App(u32, u32, u32, AppRule),
 }
 
-enum Visit {
+pub(crate) enum Visit {
     Norm(u32),
     Sub(u32, u32),
     App(u32, u32),
@@ -602,7 +584,7 @@ fn mark_val(nodes: &[Val], used: &mut HashSet<u32>, root: u32) {
         }
         match &nodes[v as usize] {
             Val::Number | Val::Sink | Val::Any | Val::Top => {}
-            Val::Arr(d, c) | Val::Inter(d, c) => {
+            Val::Arr(d, c) | Val::Inter(d, c) | Val::Union(d, c) => {
                 stack.push(*d);
                 stack.push(*c);
             }
@@ -732,6 +714,10 @@ pub(crate) fn build_endo_cert(
                         tasks.push(Visit::Norm(y));
                         tasks.push(Visit::App(v, VAL_S));
                     }
+                    NormRule::Union(a, b) => {
+                        tasks.push(Visit::Norm(b));
+                        tasks.push(Visit::Norm(a));
+                    }
                 }
             }
             Visit::Sub(u, v) => {
@@ -747,7 +733,9 @@ pub(crate) fn build_endo_cert(
                     | SubRule::LamIter
                     | SubRule::ToTop
                     | SubRule::InterL(..)
-                    | SubRule::InterR(..) => {}
+                    | SubRule::InterR(..)
+                    | SubRule::UnionL(..)
+                    | SubRule::UnionR(..) => {}
                     SubRule::Trans(m) => {
                         tasks.push(Visit::Sub(m, v));
                         tasks.push(Visit::Sub(u, m));
@@ -778,6 +766,10 @@ pub(crate) fn build_endo_cert(
                     SubRule::InterIntro(a, b) => {
                         tasks.push(Visit::Sub(u, b));
                         tasks.push(Visit::Sub(u, a));
+                    }
+                    SubRule::UnionElim(a, b) => {
+                        tasks.push(Visit::Sub(b, v));
+                        tasks.push(Visit::Sub(a, v));
                     }
                 }
             }
@@ -817,6 +809,16 @@ pub(crate) fn build_endo_cert(
                         tasks.push(Visit::Sub(y0, y));
                         tasks.push(Visit::App(g, x));
                     }
+                    AppRule::UnionL(a, b, ya, yb) => {
+                        crate::endo_classes_union::visit_app_union(
+                            false, f, x, y, a, b, ya, yb, &mut tasks,
+                        );
+                    }
+                    AppRule::UnionR(a, b, ya, yb) => {
+                        crate::endo_classes_union::visit_app_union(
+                            true, f, x, y, a, b, ya, yb, &mut tasks,
+                        );
+                    }
                 }
             }
         }
@@ -839,6 +841,9 @@ pub(crate) fn build_endo_cert(
             }
             Val::Inter(a, b) => {
                 let _ = write!(wire, " & {} {}", r[a], r[b]);
+            }
+            Val::Union(a, b) => {
+                let _ = write!(wire, " | {} {}", r[a], r[b]);
             }
             Val::Constant(b) => {
                 let _ = write!(wire, " C {}", r[b]);
@@ -870,6 +875,9 @@ pub(crate) fn build_endo_cert(
             }
             RawStep::Norm(v, NormRule::InterL(a)) => {
                 let _ = write!(wire, " ni {} {}", r[v], r[a]);
+            }
+            RawStep::Norm(v, NormRule::Union(a, b)) => {
+                crate::endo_classes_union::write_norm_union(*v, *a, *b, &r, &mut wire);
             }
             RawStep::Sub(u, _, SubRule::Refl) => {
                 let _ = write!(wire, " sr {}", r[u]);
@@ -915,6 +923,13 @@ pub(crate) fn build_endo_cert(
             RawStep::Sub(u, v, SubRule::InterIntro(a, b)) => {
                 let _ = write!(wire, " ii {} {} {} {}", r[u], r[v], r[a], r[b]);
             }
+            RawStep::Sub(
+                u,
+                v,
+                rule @ (SubRule::UnionL(..) | SubRule::UnionR(..) | SubRule::UnionElim(..)),
+            ) => {
+                crate::endo_classes_union::write_sub_union(*u, *v, *rule, &r, &mut wire);
+            }
             RawStep::App(f, x, _, AppRule::Sink) => {
                 let _ = write!(wire, " as {} {}", r[f], r[x]);
             }
@@ -949,6 +964,16 @@ pub(crate) fn build_endo_cert(
                     wire,
                     " at {} {} {} {} {} {}",
                     r[f], r[g], r[x], r[y0], r[y], r[gz]
+                );
+            }
+            RawStep::App(f, x, y, AppRule::UnionL(a, b, ya, yb)) => {
+                crate::endo_classes_union::write_app_union(
+                    false, *f, *x, *y, *a, *b, *ya, *yb, &r, &mut wire,
+                );
+            }
+            RawStep::App(f, x, y, AppRule::UnionR(a, b, ya, yb)) => {
+                crate::endo_classes_union::write_app_union(
+                    true, *f, *x, *y, *a, *b, *ya, *yb, &r, &mut wire,
                 );
             }
         }
