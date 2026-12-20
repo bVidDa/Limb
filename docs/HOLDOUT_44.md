@@ -4,91 +4,93 @@
 
 $$\text{273275001} \equiv (\lambda a.\, a\,a)\,(\lambda a.\, a\,(a\,(\lambda b.\, a\,(\lambda c\,d.\, b\,(c\,d))))) = F\,F \to_\beta F\,(F\,H) \to_\beta F\,(H\,(H\,A))$$
 
-where $B = \lambda b\,c\,d.\, b\,(c\,d)$, $F = \lambda a.\, a\,(a\,(\lambda b.\, a\,(B\,b)))$, $H = G =_\beta F \circ B = \lambda a\,b.\, a\,(a\,(\lambda c.\, a\,(\lambda d.\, b\,(c\,d))))$, and $A =_\beta F \circ B \circ B = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, a\,(b\,(c\,d))))$. The term is strictly **non-erasing** ($\lambda I$, so $\mathrm{WN} \iff \mathrm{SN}$) and **solvable** (possessing a Head Normal Form at `1,002,616` Krivine transitions, `129,098` outer lambdas, head arity `15`).
+where $B = \lambda b\,c\,d.\, b\,(c\,d)$, $F = \lambda a.\, a\,(a\,(\lambda b.\, a\,(B\,b)))$, $H =_\beta F \circ B$, and $A =_\beta F \circ B \circ B = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, a\,(b\,(c\,d))))$. Strictly **non-erasing** ($\lambda I$, so $\mathrm{WN} \iff \mathrm{SN}$) and **solvable** (HNF at `1,002,616` Krivine steps, `129,098` outer lambdas, head arity `15`).
 
-**Current status:** **`273275001` remains open.** All empirical and structural evidence points to a self-reproducing rigid-variable stack machine (divergence), while every previously open auxiliary probe from Lambweh Notes 68, 72, and 73 has been closed positively in pure $\beta$.
+**Current status:** **`273275001` remains open.** RC2 research collapsed the entire Codex 1 Rounds 9–11 refutation branch, stripped the core down to `eight` (149b let), `six (seven X)` (158b let), and `smallBase` (201b let) — all executing the same `F(8) = 7.55 × 10^47` `HeadChain.Walk` — refuted `Echo7` as a direct divergence route, and pushed `PreTrap` exact UNSAT to `m = 6` flat.
 
 ---
 
-## 1. Macro-Clock Trajectory of Sibling `H (H J)` (`4.832 × 10^28` Megas) & `H (H J) ≠_β V = H (H A)` Erratum
+## 1. True Descendant `V = H (H A)` vs. Sibling `H (H J)` & `Tromp.exactOuter`
 
 > [!IMPORTANT]
-> **Erratum (`v1.2.1-rc1`, verified by Codex 1):** In `273275001 = F F →*_β F (F H) →*_β F (H (H A))`, the true Holdout 44 descendant is **`V = H (H A)`** with $A = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, a\,(b\,(c\,d))))$ (De Bruijn `3 (2 (1 0))`). The U512 macro-clock trajectory below evaluated the distinct sibling term **`H (H J)`** with reversed inner argument order $J = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, c\,(b\,(a\,d))))$ (`1 (2 (3 0))`). Direct capture-free Böhm-spine descent confirms **`H (H J) ≠_β V = H (H A)` immediately at depth 2**: `F H` and `V = H (H A)` agree at depths `0, 1, 2` (`(d=15, head=-1, ar=1)`, `(d=5, head=-1, ar=1)`, `(d=6, head=-1, ar=1)`), whereas `H (H J)` diverges at depth `2` (`(d=0, beta=1, head=-8, ar=2)`). Accordingly, the `4.832 × 10^28` macro-clock analysis below characterizes sibling `H (H J)`, while the true Holdout 44 descendant `V = H (H A)` is governed by the exact lower bound in Section 1.1.
+> **Erratum (`v1.2.1-rc1`, verified by Codex 1):** In `273275001 = F F →* F (H (H A))`, the true descendant is **`V = H (H A)`** (`3 (2 (1 0))`), not sibling **`H (H J)`** (`1 (2 (3 0))`), which diverges at Böhm depth `2`. Prior `U512` macro-clock data (`M = 4.832 × 10^28`, `L60`, `fv[0..2]` arity jump `11 → 11 → 19`, frozen bedrock `ch[0..3]`, period `L19 = 4·3^17`) characterizes sibling `H (H J)` only.
 
-Evaluating the sibling spine `H (H J)` (where $J = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, c\,(b\,(a\,d))))$) via a `U512` hierarchical macro-accelerator with raw Krivine replay verification (`mac == raw == learned: true` on `7/7` logged scale-transition rules) pushed the exact trajectory across Scales `0 → 1 → 2 → 3` into `L60`:
-
-| Scale / Milestone | Rigid Var | Exact Mega `M` | `log3(M)` | Verified Shortcut Depth `d` | `arity(fv)` | `ch[0..3]` Bedrock |
-|---|---|---:|---:|---:|---:|---|
-| Base | `x182` | `0` | `0.0` | `< 100` | `8` | Init |
-| **Scale 1 (`L0#70`)** | `fv[0]` | `134` (`5·3^3-1`) | `4.46` | `~6.5 × 10^3` | `11` | Frozen |
-| **Scale 2 (`L0#172`)** | `fv[1]` | `23,241,225,338` (`~5·3^19`) | `21.73` | `~5.8 × 10^16` | `11` | Frozen |
-| **Scale 3 (`L0#400/#416`)** | `fv[2]` | `1.660 × 10^20` / `3.083 × 10^20` | `42.39` | `> 2.04 × 10^26` | **`19`** | Frozen |
-| **Deep Scale 3 (`L57`)** | `fv[2]` | `3.489 × 10^27` (zero-evict) | `57.73` | `> 8.804 × 10^33` | `19` | Frozen |
-| **`L59 (2/2)`** | `fv[2]` | `3.140 × 10^28` (LRU) | `59.73` | **`> 7.924 × 10^34`** | `19` | Frozen (`44/44`) |
-| **`L0#680` (in `L60`)** | `fv[2]` | **`4.832 × 10^28`** | **`60.12`** | `~3.7 × 10^36` greedy | `19` | Frozen |
-
-Key mechanically verified invariants across all `44/44` checkpoints (`M = 140 .. 3.14 × 10^28`):
-- **Zero leaves & zero self-covers:** `HIT_LEAF = 0`, `self_covers = 0`, `head = x182`, `old_fv = 2300`.
-- **Frozen bedrock `ch[0..3]`:** All four bedrock hashes `[7bd4caef1565b605, c1173f9447ac377c, 9a13f6006e1b60af, 0fa704ea1ec29459]` (`21,054` nodes) remain **bit-for-bit identical** across `26+` orders of magnitude.
-- **Exact `2256/2256` cloning & stable `FRESH`:** Scale 3 `L0#416` (`dd = 6549, out = 2256, FRESH = 537`) is a `2256/2256` (zero-diff) structural `OutNode` clone of Scale 2 `L0#172`, with `ch4` oscillating cleanly in `[0.91M, 1.39M]` across `10` orders of magnitude inside Scale 3 (`L42..L59`).
-- **Exact arithmetic periods:** `L18 = 3^17`, `L19 = 4 · 3^17 = 516,560,652` (`2 × 2` outer `T17/T16` × inner `H2/H1` toggle), `9 · L19 = 4 · 3^19` (exact `5 × 9` cycle matrix driving the universal 5-stage outer motor `M(F_k, Y_k)`), `L34 = 4 · 5 · 3^31`, `L37 = 4 · 5 · 3^34 = 5 · 3^17 · L19`.
-- **Surgical origin of the `11 → 11 → 19` arity jump (`[T13, T13] → [T14, T14]` slot flip):** Unwinding the zero-beta `APP`-spines (`T4 = v1 v0`, `T13 = a d`, `T14 = b (a d)`) shows `fv[0]` and `fv[1]` share the `4 + 2 + 5 = 11` template `[14,14,4,14] + [X,X] + [14,14,4,14,14]`, with outer sub-arities `[1,3,2,1]` and `[3,2,1,4]` 100% invariant. On `fv[0]`, the middle pair `arg[4..5]` is `[T13, T13]`, passing bare `T0 = d` into `arg[4]` (producing `fv[1]` of arity `11`). On `fv[1]`, `arg[4..5]` flips to `[T14, T14]`, wrapping an extra application `T13 = (a d)` around `d`, which expands `arg[4..6]` from `[11, 6, 7]` to `[19, 15, 11]` and shifts `fv[2]` to arity `19 = 11 + 8` (`+3` prefix, `+2` middle, `+3` tail). At `L0#558` (`M = 1.28 × 10^25`), `fv[2]`'s `arg[6,8,9]` have already burned to `beta = 0`, placing Scale 4 around `M_S4 ~ 3^(68..76)`.
-
-### 1.1 True Descendant `V = H (H A)`: Lean-Verified `D > 9.21 × 10^66004` Bound & `NF(V) ⇔ NF(K)` Reduction
-
-On the true Holdout 44 descendant $V = H\,(H\,A)$ ($273275001 = F\,F \to^9_\beta F\,(F\,H) \to^8_\beta F\,V$), Codex 1 established two Lean-verified structural results whose general reduction-length infrastructure is now integrated into `Limb v1.2.1-rc1` (`lean/Theory/BetaLength.lean` and `lean/Theory/NormalOrder.lean`):
-- **Strong-normal-order β-length lower bound (`D > 9.21 × 10^66004`):** Combining arbitrary-arity marked-gain chaining (`BetaLength.markedGain`, `BetaLength.chainGain`) with the Church–Klop $\lambda I$ normal-order maximality theorem (`NormalOrder.maximal : ∀ k, isLambdaI t = true → Long t k → ∃ u, Families.run k t = some u`) yields a formal Lean-verified pure-$\beta$ strong-normal-order reduction length lower bound exceeding **`9.21 × 10^66004`** steps for `273275001` (ruling out any shallow finite-step normal form).
-- **Normalization-equivalence reduction (`NF(V) ⇔ NF(K)`):** Because $273275001$ is strictly $\lambda I$, normalization of the true Holdout 44 descendant $V = H\,(H\,A)$ reduces equivalently to normalization of the compressed core kernel $K$ ($\mathrm{NF}(V) \iff \mathrm{NF}(K)$), isolating the exact open core without confounding sibling $H\,(H\,J)$.
+On the true descendant $V = H\,(H\,A)$ ($F\,F \to^9 F\,(F\,H) \to^8 F\,V$):
+- **Strong-normal-order lower bound (`D > 9.21 × 10^66004`):** `BetaLength.markedGain`/`chainGain` + Church–Klop $\lambda I$ `NormalOrder.maximal` establish `> 9.21 × 10^66004` strong-normal-order $\beta$-steps.
+- **Exact outer mechanism (`Tromp.exactOuter`):** `HasNormalForm M ↔ HasNormalForm (app Aj R)` where `Aj = λx. x (x (T x))`, `HasNormalForm R ↔ HasNormalForm V`, and `HasNormalForm R ↔ HasNormalForm (app S (ev six))`. Every proper subterm of `R` (`So`, `W`, `S`, `ev six`) is **SN**. Because `M` is $\lambda I$ (nothing discarded), the **only** possible divergence branch outside `R ↔ V ↔ S six` is the outer self-application **`Aj R = R (R (T R))`**.
+- **Lean 4.37.0 minimal-core chain (`collapseXX` + `SmallBaseAndPredicates`):**
+  $$\mathrm{NF}(M) \implies \mathrm{NF}(V) \iff \mathrm{NF}(K) \implies \mathrm{NF}(\text{eight}) \implies \mathrm{NF}(\text{six}\,(\text{seven}\,X))$$
+  - **`eight = A₀ seven`:** `13` Tree nodes, `110` AST, **`280`b raw / `149`b let** (`LIMIT 150M` GAL, `β = 30,151`, `α = 0.502`).
+  - **`six (seven X)`:** `23` Tree nodes, `168` AST, **`423`b raw / `158`b let** (`LIMIT 100M` GAL, `β = 27,775`, `α = 0.715`), reached via `collapseXX` (`twelve0 → six (seven (X (X X))) → six (seven X)`). Executes **`HeadChain.real` (`F(8) = 7.55 × 10^47`)** with zero `ten`/`G`.
+  - **`smallBase = f₀ (six X X)`:** `19` Tree nodes (`10` DAG), **`289`b raw / `201`b let** (`LIMIT 600M` GAL, `β = 62,933`, `alive = 133.5M`, `α ≈ 0.46`). `smallBaseReach` (`8` steps, zero `Contact`/`seven`/`eight`/`ten`/`G`) reaches `P q0 (R q0 X X)` and **`smallBaseWalk` triggers `HeadChain.Walk` (`F(8) = 7.55 × 10^47`)** directly. `Split8`'s `b_sp` reduces to `seven [P ten X]` and `eight`; `Small8`'s `seed` runs the same `F(8)` tower.
 
 ---
 
-## 2. Pure-$\beta$ Closure of Lambweh Notes 68, 72, 73 & Minimal Cores
+## 2. Definitive GAL `VERIFY_NF=true` Closure of Codex 1 Rounds 9–11
 
-Using an offline verified Rust **Gonthier–Abadi–Lévy (1992)** optimal sharing-graph reducer (`gal_exact` full eager + `gal_demand` sound beta-demand-driven, `0/10` diverger FPs, `0` illegal equal-level pairs across billions of interactions; **offline discovery oracle only, NOT in the Lean TCB**) together with pure-$\beta$ higher-order word provers (`word_ho_v5` [49/49 canaries rejected] and zero-`X`-collapse `word_noxcut`), every previously open Lambweh Note 68/72/73 probe was proved **pure-$\beta$ normal**:
+Every single target in Codex 1 Rounds 9–11 independently normalized on Lamping GAL with exact `VERIFY_NF = true` (offline discovery oracle, NOT in the Lean TCB), ruling out every `Front11`/`Key11` loop (`D ↝ trunk`, `D ↝ B (z w)`, `D ↝ Q k`):
 
-| Previously-Open Probe / Core | Proof Engine(s) | Exact Quantitative Witness |
-|---|---|---|
-| `H_A.blc`, `H_m.blc` (Note 73 #1–#2) | `gal_exact` (eager, 0 active pairs) + `gal_demand` | `292` opt $\beta$, `5.25M / 5.37M` eager inter, `0.26s`, `lvl = 116` |
-| `V_D.blc`, `V_D2.blc` (Note 73 #3–#4) | `gal_exact` (eager, 0 active pairs) + `gal_demand` | `592 / 603` opt $\beta$, `11.25M / 11.16M` eager inter, `0.62s`, `lvl = 127` |
-| `J.blc` (Note 73 Row 16) | `gal_exact` (eager, 0 active pairs) + `gal_demand` | `616` opt $\beta$, `11.72M` eager inter, `0.73s`, `lvl = 131` |
-| **`Δ(r) = A<A<L(X p L(X W))>>`** (Notes 68 & 72) | `gal_demand` (4 encodings, incl. raw `F,B` 363b + `+2` vars) | `781` opt $\beta$, `29.29M` inter, `lvl = 267` — settles **all 6 Note 72 pairs** (incl. `HA-12 <D>/<D2>`) & **all `G(Z_n)∘A` ($n \ge 2$)** |
-| **`J(Z_1) = p L(X p m) B^{1,2,3}`** | `gal_demand` (`+ <Y>` verified) | `877 / 884 / 891` opt $\beta$, `42.6M–42.9M` inter, `lvl = 345..347` (all $k \ge 0$) |
-| **`A L(L(A A)) B B`**, `A L(L(A m)) B B` | `gal_exact` (eager) + `word_noxcut` + `word_ho_v5` | `86 / 92` opt $\beta$ (`0.004s` eager); `13,717` zero-collapse `word_noxcut` states |
-| **`P L(P p L(P p)) B`**, **`P L(P p L(P p)) B B`** | `gal_exact` (eager) + `word_ho_v5` | `338` opt $\beta$ (`0.023s` eager); `176,158` `word_ho_v5` states for `B B` |
-| `A L(P) B`, `p L(p) L(p) A` | `gal_exact` / `gal_demand` + `word_ho_v5` | `131` opt $\beta$ (`0.042s` eager); `1,862` opt $\beta$ (`5.49s` demand) |
+| Term | DAG | TreeSz | Raw / Let BLC | GAL Status | Interactions | β-steps | `VERIFY_NF` (apps) |
+|---|---:|---:|---:|---|---:|---:|---|
+| **`tiny = six X X (A₀ X)`** | 11 | 17 | `235 / 235` | **NORM** | `46,484,285` | `3,434` | `true` (`240,132`) |
+| `q (A₀ X)` (`Min9.state ax`) | 14 | 23 | `247 / 247` | **NORM** | `46,484,285` | `3,434` | `true` (`240,135`) |
+| `C(core) = q ((J₀ q) X)` | 16 | 45 | `492 / 288` | **NORM** | `46,596,321` | `3,597` | `true` (`241,111`) |
+| **`B (A₀ X)`** (`Spine11`) | 21 | 162 | `2,722 / 439` | **NORM** | `20.02M / 17.50M` | `3,769 / 2,181` | `true` (`113,732 / 95,850`) |
+| **`small (tail small)`** | 30 | 888 | `14,341 / 629` | **NORM** | `9.62M / 2.51M` | `7,466 / 1,129` | `true` (`67,668 / 17,449`) |
+| `axis (tail axis)` | 31 | 1,653 | `29,046 / 695` | **NORM** | `19,545,095` (let) | `3,019` | `true` (`110,977`) |
+| **`D = B (z X)`** | 33 | 657 | `11,471 / 812` | **NORM** | `48,962,551` (let) | `4,572` | `true` (`256,855`) |
+| `trunk = (J₀ B) z` | 34 | 659 | `11,637 / 879` | **NORM** | `49,004,077` (let) | `4,578` | `true` (`256,858`) |
+| `base` | 37 | 823 | `14,736 / 961` | **NORM** | `49,010,810` (let) | `4,589` | `true` (`256,963`) |
+| `v25 = trunk base` | 38 | 1,483 | `26,373 / 955` | **NORM** | `49,011,125` (let) | `4,592` | `true` (`256,964`) |
+| `U₀ = T h m0 v25` | 40 | 1,639 | `29,371 / 1,021` | **NORM** | `49,006,570` (let) | `4,618` | `true` (`257,138`) |
+| `Q = r U₁` | 42 | 1,725 | `30,783 / 1,056` | **NORM** | `49,055,219` (let) | `4,659` | `true` (`257,427`) |
+| **`smallBase = f₀ (six X X)`** | 10 | 19 | `289 / 201` | **LIMIT 600M** | `600,000,000` | `62,933` | `alive=133.5M, α≈0.46` |
 
-**Sharpened irreducible open frontier:** Only `p L(p) B B`, `p L(p m) B`, `G<A><p>`, `F @ H = G<G<A>>`, and `273275001 = F F` remain open. On `273275001`, `120M` exact GAL interactions (`61,502` optimal $\beta$-steps) obey a clean power law (`alive ~ I^0.93`, `β ~ I^0.85`, `maxlvl ~ I^0.12` reaching `95`, with constant `L/β = 1.35, A/β = 2.15, F/β = 10.40`), confirming that oracle-free symmetric interaction combinators cannot soundly reduce these terms.
-
----
-
-## 3. Exact Impossibility & Obstruction Theorems
-
-1. **Sensible $\lambda$-Models (Theorem 1):** Because `273275001` (along with `F @ H`, `H H`, `44#12`, `44#13`, `W_22`, `A L(A A) B`, `(A A) @ (A A)`) is solvable, Wadsworth's Theorem guarantees $\llbracket M \rrbracket \neq \bot$ in **every sensible model** (Scott's $D_\infty$, finite projections $D_n$, Plotkin's $T^\omega$, Engeler's $D_A$, sensible filter models). Only strict full-$\beta$ $\lambda I$ semantics can refute it.
-2. **System $F_\omega$ Forced Double-Arrow & 3-Shape Bottleneck:** By the Arity-Increase Lemma for $B$, every derivation $\vdash F\,F : R$ with right $F : \forall \vec{Z}.\, P(\vec{Z}) \to Q(\vec{Z})$ forces $P(\vec{Z}) =_{\beta\eta} \forall \vec{W}.\, (\forall \vec{U}.\, A_1 \to A_2) \to (\forall \vec{V}.\, B_1 \to B_2)$, and the single non-intersection schema $P(\vec{Z})$ must simultaneously type $B\,b$, $H = \lambda b.\, F\,(B\,b)$, and $F\,H$ while rejecting $H\,H$, $G\langle A\rangle\langle A\rangle$, and $G\langle A\rangle\langle G\rangle$.
-3. **Coppo–Dezani System-D, System $F \land$, & Finite Relational Models:**
-   - Z3 System-D UNSAT bounds for `F F`: **$M \le 8$** unconditional (zero preseed), **$M \le 10$** (`agentb_s0` `+4f`), **$M \le 12$** (`core8` `+4f`), and **$M \le 15$** (`ho12` `+3f`).
-   - Z3 System $F \land$ UNSAT through **$M \le 10$** (`nat` `+3f`); 415-type stratified `EndoClasses` hits a sharp fixed point at Stratum 2→3 strictly before `G<A>`.
-   - Finite relational models `FinInter-Mono` UNSAT through $n = 4$ (`|P_+(V)| = 15`) due to the Full-Set Collapse Lemma; syntactic `PreTrap` UNSAT through `m = 5` (`|D| = 6`, though `PreTrap` at `m = 5` broke through to prove solvable `(A A) @ (A A)` diverges!).
-4. **Weak 3-Rule TRS `R_FHB` vs. Strong 8-Rule `R_SN`:**
-   - Weak `R_FHB` (`B x y z -> x (y z)`, `H x y -> x (B y)`, `F x -> x (x (H x))`) is orthogonal and non-erasing, yet **terminates in 12 WHNF / 51 DAG steps on `F F`** AND **terminates in 2 WHNF steps on known diverger `G G`** (while diverging weakly on `F (B F) F`).
-   - Exact 2-way pure-$\beta$ SN equivalence requires the 8-rule root-observer TRS `R_SN` (where `R_SN \ {R_F}` is globally SN via a Z3 2×2 matrix interpretation, and the defunctionalized core `R_AB \ {E}` is globally SN). RFC Match-Bounds is unsound on copying `R_SN`; semantic-labeled `R_SN` is UNSAT for `K <= 4`; partial-algebra quotient models on `R_AB` are UNSAT for `K <= 6`.
+- **By `Min9.separated`:** Since `tiny` normalizes, `smallBase` reduces entirely to `residue X i y j` (`x1`, `b2`, `i_res`, `y_res` hit `LIMIT 100M`).
+- **`u241_dominated` (Lean-verified, zero reload at level 9):** `∀ d, Closure.One (P d (u189 X X d X)) → N (u241 X X d X) []`. GAL confirms `u189`/`u241` normalize with `VERIFY_NF = true` on both `ax` (`48.85M / 49.17M`) and rigid level-9 `t7` (`135,820 / 282,849`).
+- **Exact `Sieve` arity `k = 4`:** On `frame Z = J (B (six Z))` (`48.47M` GAL, `β = 3,803`, `VERIFY_NF = true`), exact spine analysis gives `max_Z = 4`, `Z_leaf_arities = [(4, 1)]`, confirmed by substituting `Z_id3` (`β+3`), `Z_id4`/`Z_rev4` (`β+4`), and `Z_id5` (exact same `β+4`, 5th lambda dead).
+- **Normalization obstruction (`Small11`/`Extra11`):** `N (P .A .H) []` is Lean-proved while `(P (P .A .H) X, [.H])` diverges, refuting `N j [] → Closure.U (P j X)`.
 
 ---
 
-## 4. General Lean-Certified Engines Spun Out of the Hunt
+## 3. Razor-Sharp Phase-Transition Cliffs
 
-Every structural attack on `273275001` produced general, reusable, zero-`sorry` Lean 4.37.0 certifiers integrated into `Limb v1.2.0` and extended in `v1.2.1-rc1`:
+1. **`bridge3` Slot-Alignment Cliff** (when `Contact` delivers `[u104, u140, u144, u156]` with 8-level bomb `u156 = R a X X`):
+   - `six seven` (`2` args to `six`, slot 2 padded `X`): **NORM** (`1.26M` GAL, `β = 562`).
+   - **`six (seven X)`** (`3` args to `six`, **`u4 = u156` lands in slot 2**, firing `bridge3`): **EXPLODES** (`≥ 7.55 × 10^47`).
+   - `seven (seven X)` (`4` args to `six`, `u3 = u144` in slot 2, `u4` shifted inactive to slot 3): **NORM** (`48.71M` GAL, `β = 3,844`).
+   - `eight = A seven` shares the 4-arg main trunk shift; its explosion enters via its `twelve0` subterm branch.
+2. **`f₀ (six X^m)` Arity-Resonance Cliff** (plus `f₀ d₁` twin & `U₀`/`J₀` cliff):
+   - `f₀ (six)` (`m = 0`): **NORM** (`153k`). `f₀ (six X)` (`m = 1`): **NORM** (`115k`). **`f₀ (six X X)` (`m = 2`, `smallBase`, 201b let): LIMIT 600M**. `f₀ (six X X X)` (`m = 3`): **NORM** (`120k`).
+   - Same resonance on `seven` (`m = 0, 4` explode; `m = 1..3` normalize) and **`f₀ d₁`** (**`167`b let / `257`b raw twin, zero `six`**, `LIMIT 200M`, `β = 6,486`, `α = 0.295`; `f₀ (d₁ X)`, `f₀ (d₁ X X)` normalize in `2.9k`).
+   - Inside `smallBase` (`s = six X X`, `J₀ = D A (E X s)`, `U₀ = A J₀`): `s (J₀ X)` (`46.60M`), `J₀ J₀` (`46.60M`), `U₀ (A X)` (`46.74M`), `A s` (`67.07M`) all normalize, while `s U₀` (`313`b let), `U₀ U₀`, `J₀ U₀`, `U₀ (T U₀ X X)` (`tenlike`), and `A (D A s)` all hit `LIMIT 80M–150M`.
+   - Minimal exploding `H/A` cousins (all `unknown` in `limb --deep`, zero GAL plateaus): `H A H` (`118`b, `α = 0.710`), `H A A` (`121`b, `α = 0.926`), `H A (H A)` (`91`b let), `f₀ (H A)` (`181`b, `α = 0.556`), `A six` (`223`b, `α = 0.513`).
+
+---
+
+## 4. `Echo7` Refutation, `PreTrap m = 6` UNSAT & Impossibility Walls
+
+1. **`Echo7` (`p = V Q₀`) refuted as direct divergence route:** `Feed` genuinely exhausts at step `8` (`M = X` rigid hole; `Feed ... 9` is false). Unfolding real `Q₀ = λx. V (λy z. x (y z))` **never recreates `p`** (`Q₀ x → V (B x)`), acting solely as a finite **`81 = 3^4`** base-3 multiplier (`M = V (V Q₀)` hits `X(ar=15)` at **`233,641` macros = `81 × ~2,884`**, `6,561 = 81²` `Q₀` fires, zero `scene`/`A_p` hits; `arg[6,7,5]` stop at `3^2, 3^4, 3^7`). Every `Valid` path back to `node p` crosses the root and drops outer `p`.
+2. **New `PreTrap` exact UNSAT bounds:** On `273275001` (`M = F F`), **`PreTrap m = 6` flat (`shared`) is EXACT UNSAT** (`144,049` conflicts, `1.50s`), extending `m ≤ 5`; `F @ H` and `V` are exact UNSAT at `m = 5` flat (`shared` & `indep`). Siblings `p L(p) B B`, `p L(p m) B`, `G<A><p>` and `M` remain open through `m ≤ 9`.
+3. **Model & TRS walls:** Solvability forbids $\llbracket M \rrbracket = \bot$ in every sensible $\lambda$-model (Wadsworth). System $F_\omega$ forces a double-arrow `P(Z)`; Z3 System-D is UNSAT for $M \le 8$ (unconditional) / $M \le 15$ (`ho12`), System $F\land$ for $M \le 10$, `FinInter-Mono` for $n \le 4$. Weak `R_FHB` terminates on `F F` (12 WHNF) and `G G` (2 WHNF); semantic-labeled `R_SN` is UNSAT for $K \le 4$, partial-algebra `R_AB` for $K \le 6$.
+
+---
+
+## 5. Pure-$\beta$ Closure of Notes 68/72/73 & Certified Engines
+
+Offline `gal_exact`/`gal_demand` (`0/10` diverger FPs) and `word_ho_v5`/`word_noxcut` proved all previously open Note 68/72/73 probes normal: `H_A`/`H_m` (`292` opt $\beta$), `V_D`/`V_D2` (`592/603`), `J` (`616`), `Δ(r)` (`781`, settling all 6 Note 72 pairs & `G(Z_n)∘A`), `J(Z_1)` (`877/884/891`), `A L(L(A A)) B B` (`86`), and `P L(P p L(P p)) B` (`338`).
 
 | Engine / Theory Module | Wire Tag | Core Mechanism | Frontier Impact |
 |---|---|---|---|
-| **Syntactic Preorder Trap (`PreTrap` v2)** | `BPT` | Full-$\beta$ $\lambda I$/$\lambda K$ finite preorder trap algebra (`m ≤ 9`, erasing `λK`, `S_{m-1}` sym-break, PO) | Closes solvable divergers (incl. `(A A) @ (A A)` at `m = 5`) & `[0, 1B)` / `BLC 45..46` survivors |
-| **`BohmLoop` + `MultiHolePairLoop`** | `BBL` | 1-way pure-$\beta$ Böhm-tree & multi-hole context self-embedding via `SN.no_chain` | Closes `44#12`, `44#13`, `W_22`, `W_67`, `A L(L(m) m) B`, `u_3`, and `[0, 1B)` / `BLC 45..46` divergers |
-| **Parametric Counter Loops & IndPeel (`CounterLoop` + `CounterLoopIndPeel`)** | `BCL` | Inductive counter / stack-machine & exponential peel (`S1`/`S2`/`S4C`/`S4D`/`S4E`) invariants over pure $\beta$ | Closes multi-scale & exponential counter divergers beyond fixed `BohmLoop` / `WordMachines` |
-| **Stack-Polymorphic Krivine Return (`KrivineParam`)** | `BKP` | Parametric stack-polymorphic `KMove`/`Rep`/`TVar` inductive lemmas over full $\lambda K$+$\lambda I$ | Closes binary-ruler & growing-lambda relational counters across `[0, 1B)` and `BLC 45..46` |
-| **Pure-$\beta$ Barendregt $\eta$-Postponement (`EtaPostpone`)** | `BEta` | Divergence-only pure-$\beta$ `ParEtas` postponement (`HasNormalForm t → HasNormalForm u`, 0 $\eta$ in eval/golf) | Reduces $\eta$-wrapped divergers (`LID 38567830545`, `46b → 37b`) to fast atomic divergers |
-| **$\lambda I$ Lower-Bound Infrastructure (`BetaLength` + `NormalOrder`)** | *(theory)* | Generalized arity-`m` `markedGain`/`chainGain` + Church–Klop $\lambda I$ normal-order `maximal` theorem | Formalizes strong-normal-order β-length lower bounds (`273275001` $D > 9.21 \times 10^{66004}$) |
-| **`EndoClasses` v4** | `BEndo` | Pure-$\beta$ semantic hierarchy (`ClsUnion`, `IterCycle`, `D <k>` `iterDev`, `ClsTop`/`ClsInter`/`S^(m)`, Sink-Collapse) | Closes hard super-growing normalizers across `[0, 1B)` and `BLC 44..46` (incl. `3703063497`, `3703063689`) |
-| **`DemandNorm`** | `BDem` | Closure-interned eager demand normalization with compact fuel certificates | Closes deep normalizers (`open46#2/#7/#10`, `[0, 1B)`) in milliseconds |
-| **`SystemF` (Girard–Tait $F_\omega$)** | `BSF` | Girard–Tait `CR` over impredicative `Prop` & arbitrary kinds (`Kind ::= * \| k1 → k2`) | Certifies Rank-N System F & $F_\omega$ normalizers (`Fc2_Fc2`, `421127865`, `H0_fomega`) |
+| **Syntactic Preorder Trap (`PreTrap` v2)** | `BPT` | Full-$\beta$ $\lambda I$/$\lambda K$ finite preorder trap (`m ≤ 9`, PO, `S_{m-1}`) | Closes solvable divergers (incl. `(A A) @ (A A)` at `m = 5`) |
+| **`BohmLoop` + `MultiHolePairLoop`** | `BBL` | 1-way pure-$\beta$ Böhm/multi-hole self-embedding (`SN.no_chain`) | Closes `44#12`, `44#13`, `W_22`, `W_67`, `u_3`, `[0, 1B)`/`BLC 45..46` |
+| **`CounterLoop` + `IndPeel`** | `BCL` | Inductive counter & exponential peel (`S1`/`S2`/`S4C–E`) | Closes multi-scale & exponential counter divergers |
+| **`KrivineParam`** | `BKP` | Stack-polymorphic `KMove`/`Rep`/`TVar` invariants | Closes binary-ruler & growing-lambda counters |
+| **`EtaPostpone`** | `BEta` | Divergence-only pure-$\beta$ `ParEtas` postponement | Reduces $\eta$-wrapped divergers (`38567830545`, `46b → 37b`) |
+| **`BetaLength` + `NormalOrder`** | *(theory)* | Arity-`m` `markedGain`/`chainGain` + Church–Klop `maximal` | Formalizes `273275001` $D > 9.21 \times 10^{66004}$ |
+| **`EndoClasses` v4** | `BEndo` | `ClsUnion`, `IterCycle`, `D <k>`, `ClsTop`/`ClsInter`, Sink-Collapse | Closes super-growing normalizers (`3703063497`, `3703063689`) |
+| **`DemandNorm`** | `BDem` | Closure-interned eager demand normalization | Closes deep normalizers (`open46#2/#7/#10`) in ms |
+| **`SystemF` ($F_\omega$)** | `BSF` | Girard–Tait `CR` over arbitrary kinds | Certifies Rank-N System F & $F_\omega$ normalizers |
+| **`KAlgebraNorm`** | `BKAlg` | Generalized `(mode, g, p, q, r)` affine `K`-algebra DAG verifier | Closes `LID 558284841` (`K^98171 W`) in pure kernel |
 
-See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) for verified walls and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the complete `v1.2.1-rc1` Lean/Rust architecture.
+See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
