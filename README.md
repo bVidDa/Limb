@@ -1,17 +1,17 @@
-# Limb-TILC (`v1.2.0`)
+# Limb-TILC (`v1.2.1-rc1`)
 
 `Limb-TILC` (repository: [`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb), Python package: `limb-tilc`) is a pure-$\beta$ untyped $\lambda$-calculus engine without $\eta$-conversion. It defines the exact bijection `nuevo-lambda` ($\mathbb{N} \leftrightarrow \Lambda_{\text{closed}}$) alongside Tromp's Binary Lambda Calculus (BLC), compiles normal-order reductions into exact affine progressions $a + b q \to_\beta c + e q$, and certifies termination, divergence, and Algorithmic Information Theory (AIT) bounds in Lean 4.37.0 with zero floating-point arithmetic in core crates.
 
-## Verified Results (`v1.2.0`)
+## Verified Results (`v1.2.1-rc1`)
 
 | Benchmark / Theorem | Result | Reproducible Command | Formal Verification |
 |---|---|---|---|
-| **BLC exhaustive census (`4..=44` bits)** | `4..=43`: `1,819,529,156` closed (**`0` open**); `BLC 44`: `1,573,331,752` terms → **`1` open** (`99.99999994 %`, sole holdout [`LID 273275001`](docs/HOLDOUT_44.md)); exact `BBλ(43) = (M+56)·2^(M-1)-24 > 2^^^^4` | `limb ait census 4 43 --certs target\blc43.certs` | `6,689,927` `BLC 43` certs verified live in `24.9 s` (`limb_verify blc --jobs 8`) + `13/13` `BLC 44` frontier certs (`7.28 s`) + [`docs/BLC43.md`](docs/BLC43.md) + [`docs/HOLDOUT_44.md`](docs/HOLDOUT_44.md) |
-| **BLC 45 & BLC 46 frontiers** | `BLC 45`: **`61 → 20` open** (`41/61` closed in `43.05 s`, **`41/41` Lean** in `0.67 s`); `BLC 46`: **`162 → 48` open** (`114/162` closed in `191.45 s`, **`114/114` Lean** in `29.83 s`) | `limb prove --blc-file <open.csv> --deep --certs target\certs.txt` | [`lean/BlcVerify.lean`](lean/BlcVerify.lean) + [`lean/BlcVerifyExt.lean`](lean/BlcVerifyExt.lean) (`31` BLC tags, `100 %` live Lean) |
-| **First Billion `[0, 1B)` LID frontier** | `[0, 200M)`: **`0` open**; `[0, 500M)`: **`24` open**; `[0, 1B)`: **`77` open** (`99.9999923 %`, `120/197` closed in `43.81 s`, **`120/120` Lean** in `8.14 s`; `--fast`: `80/197` in `8.88 s`, **`80/80` Lean**) | `limb close <open.txt> --out-dir target\close` | [`lean/Verify.lean`](lean/Verify.lean) + `limb_verify.exe` ([`lean/Audit.lean`](lean/Audit.lean)) |
+| **BLC exhaustive census (`4..=44` bits)** | `4..=43`: `1,819,529,156` closed (**`0` open**); `BLC 44`: `1,573,331,752` terms → **`1` open** (`99.99999994 %`, sole holdout [`LID 273275001`](docs/HOLDOUT_44.md)); exact `BBλ(43) = (M+56)·2^(M-1)-24 > 2^^^^4` | `limb ait census 4 43 --certs target\blc43.certs` | `6,689,927` `BLC 43` certs verified live in `24.9 s` (`limb_verify blc --jobs 8`) + `13/13` `BLC 44` frontier certs (`7.19 s`) + [`docs/BLC43.md`](docs/BLC43.md) + [`docs/HOLDOUT_44.md`](docs/HOLDOUT_44.md) |
+| **BLC 45 & BLC 46 frontiers** | `BLC 45`: **`61 → 16` open** (`45/61` closed in `73.58 s`, **`45/45` Lean** in `0.66 s`); `BLC 46`: **`162 → 35` open** (`127/162` closed in `267.86 s`, **`127/127` Lean** in `31.10 s`) | `limb prove --blc-file <open.csv> --deep --certs target\certs.txt` | [`lean/BlcVerify.lean`](lean/BlcVerify.lean) + [`lean/BlcVerifyExt.lean`](lean/BlcVerifyExt.lean) (`33` BLC tags, `100 %` live Lean) |
+| **First Billion `[0, 1B)` LID frontier** | `[0, 200M)`: **`0` open**; `[0, 500M)`: **`23` open**; `[0, 1B)`: **`69` open** (`99.9999931 %`, `128/197` closed in `274.97 s`, **`128/128` Lean** in `8.14 s`; `--fast`: `81/197` in `8.78 s`, **`81/81` Lean**) | `limb close <open.txt> --out-dir target\close` | [`lean/Verify.lean`](lean/Verify.lean) + `limb_verify.exe` ([`lean/Audit.lean`](lean/Audit.lean)) |
 | **Chaitin's $\Omega_\lambda$ (`max_bits = 43`, `Q0.128`)** | Exact zero-float interval **`[0.12574552601, 0.12597933423]`** (width `2.33808e-4`, **`0` open**); proves $\Omega_\lambda > 515/4096$ (`12`-bit) and $> 65923/524288$ (`19`-bit) | `limb ait omega --max-bits 43` | 4-module [`lean/OmegaVerify.lean`](lean/OmegaVerify.lean) (exact `K_closed` to 1 ULP) |
 | **Strong normal-order evaluation** | `14.51 ms` min / `14.95 ms` median on `1,197` `strong-reduction-tests` cases (`9.3×` faster than `blam`, `5.0×` faster than `tromp/AIT`) | `limb bench --corpus <path>` | Differential parity against [`python/limb/oracle.py`](python/limb/oracle.py) |
-| **Lean 4.37.0 kernel audit** | **`68 / 68` modules** (`16` root + `52` `Theory/*`), **`345 / 345` theorems**, `31` BLC tags, `0` warnings, `0` `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only | `scripts\audit_all_lean.ps1` | [`lean/Audit.lean`](lean/Audit.lean) |
+| **Lean 4.37.0 kernel audit** | **`73 / 73` modules** (`16` root + `57` `Theory/*`), **`365 / 365` theorems**, `33` BLC tags, `0` warnings, `0` `sorry`, standard axioms `[propext, Classical.choice, Quot.sound]` only | `scripts\audit_all_lean.ps1` | [`lean/Audit.lean`](lean/Audit.lean) |
 
 ## Ecosystem
 
@@ -24,11 +24,11 @@
                     │ depends on                      │ depends on
                     ▼                                 ▼
 ┌────────────────────────────────────┐  ┌─────────────────────────────────┐
-│  Blind-TIPL  (v3.2.0)              │  │  Limb-TILC  (v1.2.0)            │
+│  Blind-TIPL  (v3.2.0)              │  │  Limb-TILC  (v1.2.1-rc1)        │
 │  github.com/bVidDa/Blind           │  │  github.com/bVidDa/Limb         │
 │  Bijective counter machines (PID)  │  │  Bijective pure-β λ-calc (LID)  │
-│  PhaseAtlas · 24 ProofAxioms       │  │  BLC 4..=46 · 31 BLC tags       │
-│  FRACTRAN/ITS · MCP · WASM · Lean 4│  │  limb-rpc-1 · 5 deps · 68 Lean  │
+│  PhaseAtlas · 24 ProofAxioms       │  │  BLC 4..=46 · 33 BLC tags       │
+│  FRACTRAN/ITS · MCP · WASM · Lean 4│  │  limb-rpc-1 · 5 deps · 73 Lean  │
 └────────────────────────────────────┘  └────────────────┬────────────────┘
                                                          │ opt-in crate
                                                          │ (crates/limb-blind)
@@ -70,7 +70,7 @@ Start with [`AGENTS.md`](AGENTS.md) (invariants, verification runbook, and guard
 | File | Scope |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Sacred invariants, frozen wire contracts, verification runbook, and agent rules |
-| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.2.0` |
+| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.2.1-rc1` |
 | [`docs/BLC43.md`](docs/BLC43.md) | Exhaustive `BLC 4..=43` closure (`0` open), exact `BB_λ(43)`, and `BT`/`BE`/`BW`/`BLI`/`BCTL`/`BRy` certs |
 | [`docs/HOLDOUT_44.md`](docs/HOLDOUT_44.md) | Technical dossier on sole `BLC 44` open term `273275001`, Notes 68/72/73 closures, obstructions, and spun-out Lean engines |
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Exact `nuevo-lambda` (`GAMMA = 8`) bijection, Elias-gamma, and BLC spec |

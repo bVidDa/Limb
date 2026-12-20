@@ -10,9 +10,12 @@ where $B = \lambda b\,c\,d.\, b\,(c\,d)$, $F = \lambda a.\, a\,(a\,(\lambda b.\,
 
 ---
 
-## 1. Macro-Clock Trajectory (`4.832 × 10^28` Megas) & Exact Origin of the `11 → 11 → 19` Arity Jump
+## 1. Macro-Clock Trajectory of Sibling `H (H J)` (`4.832 × 10^28` Megas) & `H (H J) ≠_β V = H (H A)` Erratum
 
-Evaluating the active spine `H (H J)` (where $J = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, c\,(b\,(a\,d))))$) via a `U512` hierarchical macro-accelerator with raw Krivine replay verification (`mac == raw == learned: true` on `7/7` logged scale-transition rules) pushed the exact trajectory across Scales `0 → 1 → 2 → 3` into `L60`:
+> [!IMPORTANT]
+> **Erratum (`v1.2.1-rc1`, verified by Codex 1):** In `273275001 = F F →*_β F (F H) →*_β F (H (H A))`, the true Holdout 44 descendant is **`V = H (H A)`** with $A = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, a\,(b\,(c\,d))))$ (De Bruijn `3 (2 (1 0))`). The U512 macro-clock trajectory below evaluated the distinct sibling term **`H (H J)`** with reversed inner argument order $J = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, c\,(b\,(a\,d))))$ (`1 (2 (3 0))`). Direct capture-free Böhm-spine descent confirms **`H (H J) ≠_β V = H (H A)` immediately at depth 2**: `F H` and `V = H (H A)` agree at depths `0, 1, 2` (`(d=15, head=-1, ar=1)`, `(d=5, head=-1, ar=1)`, `(d=6, head=-1, ar=1)`), whereas `H (H J)` diverges at depth `2` (`(d=0, beta=1, head=-8, ar=2)`). Accordingly, the `4.832 × 10^28` macro-clock analysis below characterizes sibling `H (H J)`, while the true Holdout 44 descendant `V = H (H A)` is governed by the exact lower bound in Section 1.1.
+
+Evaluating the sibling spine `H (H J)` (where $J = \lambda a\,b\,c.\, a\,(a\,(\lambda d.\, c\,(b\,(a\,d))))$) via a `U512` hierarchical macro-accelerator with raw Krivine replay verification (`mac == raw == learned: true` on `7/7` logged scale-transition rules) pushed the exact trajectory across Scales `0 → 1 → 2 → 3` into `L60`:
 
 | Scale / Milestone | Rigid Var | Exact Mega `M` | `log3(M)` | Verified Shortcut Depth `d` | `arity(fv)` | `ch[0..3]` Bedrock |
 |---|---|---:|---:|---:|---:|---|
@@ -30,6 +33,12 @@ Key mechanically verified invariants across all `44/44` checkpoints (`M = 140 ..
 - **Exact `2256/2256` cloning & stable `FRESH`:** Scale 3 `L0#416` (`dd = 6549, out = 2256, FRESH = 537`) is a `2256/2256` (zero-diff) structural `OutNode` clone of Scale 2 `L0#172`, with `ch4` oscillating cleanly in `[0.91M, 1.39M]` across `10` orders of magnitude inside Scale 3 (`L42..L59`).
 - **Exact arithmetic periods:** `L18 = 3^17`, `L19 = 4 · 3^17 = 516,560,652` (`2 × 2` outer `T17/T16` × inner `H2/H1` toggle), `9 · L19 = 4 · 3^19` (exact `5 × 9` cycle matrix driving the universal 5-stage outer motor `M(F_k, Y_k)`), `L34 = 4 · 5 · 3^31`, `L37 = 4 · 5 · 3^34 = 5 · 3^17 · L19`.
 - **Surgical origin of the `11 → 11 → 19` arity jump (`[T13, T13] → [T14, T14]` slot flip):** Unwinding the zero-beta `APP`-spines (`T4 = v1 v0`, `T13 = a d`, `T14 = b (a d)`) shows `fv[0]` and `fv[1]` share the `4 + 2 + 5 = 11` template `[14,14,4,14] + [X,X] + [14,14,4,14,14]`, with outer sub-arities `[1,3,2,1]` and `[3,2,1,4]` 100% invariant. On `fv[0]`, the middle pair `arg[4..5]` is `[T13, T13]`, passing bare `T0 = d` into `arg[4]` (producing `fv[1]` of arity `11`). On `fv[1]`, `arg[4..5]` flips to `[T14, T14]`, wrapping an extra application `T13 = (a d)` around `d`, which expands `arg[4..6]` from `[11, 6, 7]` to `[19, 15, 11]` and shifts `fv[2]` to arity `19 = 11 + 8` (`+3` prefix, `+2` middle, `+3` tail). At `L0#558` (`M = 1.28 × 10^25`), `fv[2]`'s `arg[6,8,9]` have already burned to `beta = 0`, placing Scale 4 around `M_S4 ~ 3^(68..76)`.
+
+### 1.1 True Descendant `V = H (H A)`: Lean-Verified `D > 9.21 × 10^66004` Bound & `NF(V) ⇔ NF(K)` Reduction
+
+On the true Holdout 44 descendant $V = H\,(H\,A)$ ($273275001 = F\,F \to^9_\beta F\,(F\,H) \to^8_\beta F\,V$), Codex 1 established two Lean-verified structural results whose general reduction-length infrastructure is now integrated into `Limb v1.2.1-rc1` (`lean/Theory/BetaLength.lean` and `lean/Theory/NormalOrder.lean`):
+- **Strong-normal-order β-length lower bound (`D > 9.21 × 10^66004`):** Combining arbitrary-arity marked-gain chaining (`BetaLength.markedGain`, `BetaLength.chainGain`) with the Church–Klop $\lambda I$ normal-order maximality theorem (`NormalOrder.maximal : ∀ k, isLambdaI t = true → Long t k → ∃ u, Families.run k t = some u`) yields a formal Lean-verified pure-$\beta$ strong-normal-order reduction length lower bound exceeding **`9.21 × 10^66004`** steps for `273275001` (ruling out any shallow finite-step normal form).
+- **Normalization-equivalence reduction (`NF(V) ⇔ NF(K)`):** Because $273275001$ is strictly $\lambda I$, normalization of the true Holdout 44 descendant $V = H\,(H\,A)$ reduces equivalently to normalization of the compressed core kernel $K$ ($\mathrm{NF}(V) \iff \mathrm{NF}(K)$), isolating the exact open core without confounding sibling $H\,(H\,J)$.
 
 ---
 
@@ -68,15 +77,18 @@ Using an offline verified Rust **Gonthier–Abadi–Lévy (1992)** optimal shari
 
 ## 4. General Lean-Certified Engines Spun Out of the Hunt
 
-Every structural attack on `273275001` produced general, reusable, zero-`sorry` Lean 4.37.0 certifiers integrated into `Limb v1.2.0`:
+Every structural attack on `273275001` produced general, reusable, zero-`sorry` Lean 4.37.0 certifiers integrated into `Limb v1.2.0` and extended in `v1.2.1-rc1`:
 
 | Engine / Theory Module | Wire Tag | Core Mechanism | Frontier Impact |
 |---|---|---|---|
-| **Syntactic Preorder Trap (`PreTrap`)** | `BPT` | Full-$\beta$ $\lambda I$ finite preorder trap algebra (`Lam-Beta`, `Lam-Exact-Top`, `Lam-Mono`) | Closes solvable divergers (incl. `(A A) @ (A A)` at `m = 5`) & `[0, 1B)` / `BLC 45..46` survivors |
+| **Syntactic Preorder Trap (`PreTrap` v2)** | `BPT` | Full-$\beta$ $\lambda I$/$\lambda K$ finite preorder trap algebra (`m ≤ 9`, erasing `λK`, `S_{m-1}` sym-break, PO) | Closes solvable divergers (incl. `(A A) @ (A A)` at `m = 5`) & `[0, 1B)` / `BLC 45..46` survivors |
 | **`BohmLoop` + `MultiHolePairLoop`** | `BBL` | 1-way pure-$\beta$ Böhm-tree & multi-hole context self-embedding via `SN.no_chain` | Closes `44#12`, `44#13`, `W_22`, `W_67`, `A L(L(m) m) B`, `u_3`, and `[0, 1B)` / `BLC 45..46` divergers |
-| **Parametric Counter Loops (`CounterLoop`)** | `BCL` | Inductive counter / stack-machine divergence invariants over pure $\beta$ | Closes multi-scale counter divergers beyond fixed `BohmLoop` / `WordMachines` |
-| **`EndoClasses` v3** | `BEndo` | Pure-$\beta$ semantic hierarchy (`ClsTop`, `ClsInter`, `S^(m)`, Sink-Collapse, `Early` capture) | Closes hard super-growing normalizers across `[0, 1B)` and `BLC 44..46` |
+| **Parametric Counter Loops & IndPeel (`CounterLoop` + `CounterLoopIndPeel`)** | `BCL` | Inductive counter / stack-machine & exponential peel (`S1`/`S2`/`S4C`/`S4D`/`S4E`) invariants over pure $\beta$ | Closes multi-scale & exponential counter divergers beyond fixed `BohmLoop` / `WordMachines` |
+| **Stack-Polymorphic Krivine Return (`KrivineParam`)** | `BKP` | Parametric stack-polymorphic `KMove`/`Rep`/`TVar` inductive lemmas over full $\lambda K$+$\lambda I$ | Closes binary-ruler & growing-lambda relational counters across `[0, 1B)` and `BLC 45..46` |
+| **Pure-$\beta$ Barendregt $\eta$-Postponement (`EtaPostpone`)** | `BEta` | Divergence-only pure-$\beta$ `ParEtas` postponement (`HasNormalForm t → HasNormalForm u`, 0 $\eta$ in eval/golf) | Reduces $\eta$-wrapped divergers (`LID 38567830545`, `46b → 37b`) to fast atomic divergers |
+| **$\lambda I$ Lower-Bound Infrastructure (`BetaLength` + `NormalOrder`)** | *(theory)* | Generalized arity-`m` `markedGain`/`chainGain` + Church–Klop $\lambda I$ normal-order `maximal` theorem | Formalizes strong-normal-order β-length lower bounds (`273275001` $D > 9.21 \times 10^{66004}$) |
+| **`EndoClasses` v4** | `BEndo` | Pure-$\beta$ semantic hierarchy (`ClsUnion`, `IterCycle`, `D <k>` `iterDev`, `ClsTop`/`ClsInter`/`S^(m)`, Sink-Collapse) | Closes hard super-growing normalizers across `[0, 1B)` and `BLC 44..46` (incl. `3703063497`, `3703063689`) |
 | **`DemandNorm`** | `BDem` | Closure-interned eager demand normalization with compact fuel certificates | Closes deep normalizers (`open46#2/#7/#10`, `[0, 1B)`) in milliseconds |
 | **`SystemF` (Girard–Tait $F_\omega$)** | `BSF` | Girard–Tait `CR` over impredicative `Prop` & arbitrary kinds (`Kind ::= * \| k1 → k2`) | Certifies Rank-N System F & $F_\omega$ normalizers (`Fc2_Fc2`, `421127865`, `H0_fomega`) |
 
-See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) for verified walls and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the complete `v1.2.0` Lean/Rust architecture.
+See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) for verified walls and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) for the complete `v1.2.1-rc1` Lean/Rust architecture.

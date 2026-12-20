@@ -2,6 +2,32 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.2.1-rc1] - 2026-12-20
+
+### Added
+- **Zero-Lean-Diff Upgrades (`+11` Unique Frontier Closures):**
+  - **`PreTrap v2` (`crates/limb-prove/src/pretrap/{mod,enc}.rs`):** Raised `MAX_M` from `6` to `9` (`u16` bitmasks, 4-bit env packing), added full erasing `λK` SAT encoding (`erasing = true`), lossless `S_{m-1}` symmetry breaking, topological partial-order restriction, and shared-memo / `MAX_CL_LITS` guards (`BPT` closes `+8` unique survivors across `[0, 1B)` and `BLC 46`, incl. `[0, 500M)` holdout `425051745`).
+  - **`PeelGfp-256` (`crates/limb-prove/src/indexed_marks/peel_gfp/{mod,seed}.rs`):** Upgraded finite bitset width to `[u64; 4]` (`256` states, `MAX_K = 3..5`) with call-by-need seeding, compiled `PNode` arena, and zero-alloc `ev_fast`, emitting standard `BIx I` certificates (`+3` unique survivors: `832541769`, `902712393`, `1700714457`).
+- **Five New Lean 4.37.0 Theory Modules (`68 → 73` Modules, `345 → 365` Theorems, `31 → 33` BLC Tags):**
+  - **`EndoClasses v4` (`lean/Theory/EndoClasses{Core,}.lean`, `crates/limb-prove/src/endo_classes_union.rs`):** Added `ClsUnion` (`|`, `nu`/`ul`/`ur`/`ue`/`aul`/`aur`), `IterCycle` orbit detection (`k ≤ 8`), and `D <k>` `iterDev` prefix dispatch (`BEndo` closes `BLC 46` normalizers `3703063497` & `3703063689` in `< 1 ms`).
+  - **Pure-β Barendregt $\eta$-Postponement (`BEta`, `lean/Theory/EtaPostpone.lean`, `crates/limb-prove/src/eta_postpone.rs`):** Strictly divergence-only (`¬ HasNormalForm t`) pure-$\beta$ postponement (`ParEtas`, `verifyEtaPrefix_div`, `pre_k = 0..=4`) wired into `BlcVerifyExt.lean`/`BlcVerify.lean` (`0` $\eta$-conversion in `eval`/`normalize`/`golf`; closes `BLC 46` `38567830545` + 1 bonus `BEta` hit).
+  - **General $\lambda I$ Lower-Bound Infrastructure (`lean/Theory/BetaLength.lean`, `lean/Theory/NormalOrder.lean`):** Generalized arity-`m` (`m > 0`) `spare`/`markedGain`/`chainGain` and Church–Klop $\lambda I$ strong-normal-order `maximal` theorem.
+  - **Parametric Stack-Polymorphic Krivine Return (`BKP`, `lean/Theory/KrivineParam.lean`, `crates/limb-prove/src/krivine_param/{mod,cert,eval,unify,synth}.rs`):** Full `λK`+`λI` `KMove`/`Rep`/`TVar` inductive lemma engine with independent Rust verifier gating (`+6` unique closures across `[0, 1B)`, `BLC 45`, and `BLC 46`).
+  - **Exponential Inductive Peel (`BCL S4C/S4D/S4E`, `lean/Theory/CounterLoopIndPeel.lean`, `crates/limb-prove/src/counter_loop/ind_peel.rs`):** `AuxInd` (`S4C`), `KCancelInd` (`S4D`), and `OrdIdInd` (`S4E`) complement to `CounterLoop` (`+3` unique closures across `BLC 45` & `BLC 46`).
+- **Holdout 44 Erratum & Lower-Bound Summary (`docs/HOLDOUT_44.md`):** Clarified Codex 1's verified finding `H (H J) ≠_β V = H (H A)` at depth 2 and documented the Lean-verified `D > 9.21 × 10^66004` strong-normal-order bound and `NF(V) ⇔ NF(K)` reduction.
+
+### Changed
+- Wired `TreeCert::{KrivineParam, CounterLoopIndPeel, EtaPostpone}`, `TreeProver`, `cmd_close_v12.rs`, and `cmd_prove_blc.rs` while keeping `tree.rs` (`988` LOC) and `cmd_close.rs` (`978` LOC) strictly `< 1,000` LOC.
+- Bumped workspace crates, `crates/limb-py`, `crates/limb-blind`, `python/limb/__init__.py`, and `tests/test_py_ait_golf.py` to `1.2.1-rc1` (`pyproject.toml` to `1.2.1rc1`) and rebuilt `python/limb/_native.pyd`.
+
+### Verified
+- **`BLC 44` (`frontier44.csv`, `--deep`):** **`1` open (`273275001`)** in `21.93 s`, **`13 / 13` Lean `EXIT=0`** (`7.19 s`).
+- **`BLC 45` (`open45.csv`, `--deep`):** **`20 → 16` open** (`45 / 61` closed in `73.58 s`), **`45 / 45` Lean `EXIT=0`** (`0.66 s`).
+- **`BLC 46` (`open46.csv`, `--deep`):** **`48 → 35` open** (`127 / 162` closed in `267.86 s`), **`127 / 127` Lean `EXIT=0`** (`31.10 s`).
+- **First Billion `[0, 1B)` (`limb close` on `197` LIDs):** Default (`274.97 s`) closed **`128 / 197` (`64.97 %`)** → **`[0, 100M): 0`**, **`[0, 200M): 0`**, **`[0, 500M): 23` (`24 → 23`)**, **`[0, 1B): 69` (`77 → 69`, `99.9999931 %`)**, **`128 / 128` Lean `EXIT=0`** (`8.14 s`); `--fast` (`8.78 s`) closed **`81 / 197` (`81 / 81` Lean `EXIT=0` in `0.20 s`)**.
+- **Lean 4.37.0 full audit (`scripts/audit_all_lean.ps1`):** `73 / 73` modules (`16` root + `57` Theory), `365 / 365` theorems (`118` root + `247` theory), `0` warnings, `0` forbidden keywords, standard axioms only (`30.7 s`); 61-module native `target/lean/limb_verify.exe` rebuilt.
+- **Full quality gate (`scripts/fast_check.ps1`):** `35/35` Python tests, `300/300` Rust tests (`295` workspace + `5` `limb-blind`), `fmt`/`clippy -D warnings`/`wasm32` clean, `0` floats in core crates, root `Cargo.lock` == `18` packages (`5` direct external core deps), `< 1,000` physical LOC on every file.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

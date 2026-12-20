@@ -4,17 +4,20 @@
 //! Pure Rust, zero floats, `wasm32-unknown-unknown` compatible.
 
 use crate::bohm_loop::BohmLoopCert;
+use crate::counter_loop::ind_peel::IndPeelCert;
 use crate::counter_loop::CounterLoopCert;
 use crate::counter_marks::CounterMarkCert;
 use crate::ctl::CtlCert;
 use crate::demand_norm::DemandNormCert;
 use crate::endo_classes_cert::EndoCert;
+use crate::eta_postpone::EtaCert;
 use crate::exponent_stack::ExpStackProof;
 use crate::extended_tables::extended_tables;
 use crate::hole_return::HoleReturnCert;
 use crate::ind_schemes::{IndMode, IndSchemeCert};
 use crate::indexed_marks::IndexedMarkCert;
 use crate::isolated_pump::IsoPumpCert;
+use crate::krivine_param::KrivineParamCert;
 use crate::lambda_i::LambdaICert;
 use crate::patterns::{PatternCert, PatternKind};
 use crate::pretrap::PreTrapCert;
@@ -84,6 +87,9 @@ pub enum TreeCert {
     DemandNorm(DemandNormCert),
     PreTrap(PreTrapCert),
     CounterLoop(CounterLoopCert),
+    CounterLoopIndPeel(IndPeelCert),
+    KrivineParam(KrivineParamCert),
+    EtaPostpone(EtaCert),
     SystemF(SystemFCert),
 }
 
@@ -181,6 +187,7 @@ impl TreeCert {
                     None
                 }
             }
+            Self::EtaPostpone(_) => None,
             other => Some(Self::ReqWrap {
                 pre_paths,
                 req_path,
@@ -238,6 +245,9 @@ impl TreeCert {
             Self::DemandNorm(_) => "demand_norm",
             Self::PreTrap(_) => "pretrap",
             Self::CounterLoop(_) => "counter_loop",
+            Self::CounterLoopIndPeel(_) => "counter_loop_ind_peel",
+            Self::KrivineParam(_) => "krivine_param",
+            Self::EtaPostpone(_) => "eta_postpone",
             Self::SystemF(_) => "system_f",
         }
     }
@@ -398,6 +408,9 @@ impl TreeCert {
             Self::DemandNorm(dn) => dn.format_blc(blc_bits),
             Self::PreTrap(pt) => pt.format_blc(blc_bits),
             Self::CounterLoop(cl) => cl.format_blc(blc_bits),
+            Self::CounterLoopIndPeel(ip) => ip.format_blc(blc_bits),
+            Self::KrivineParam(kp) => kp.format_blc(blc_bits),
+            Self::EtaPostpone(ec) => ec.format_wire(),
             Self::SystemF(sf) => sf.format_blc(blc_bits),
         }
     }

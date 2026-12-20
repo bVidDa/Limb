@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Full 100% Lean 4 audit across all 68 modules (16 root kernel + 52 Theory) and all theorems.
+Full 100% Lean 4 audit across all 73 modules (16 root kernel + 57 Theory) and all theorems.
 
 .DESCRIPTION
 1. Static scan rejecting sorry/axiom/unsafe/implemented_by/ofReduceBool/trustCompiler/native_decide/partial
-   outside `--` line comments and nested `/- ... -/` block comments across all 68 `.lean` files.
-2. Strict zero-warning parallel DAG compilation of all 68 `.lean` files in exact dependency order.
+   outside `--` line comments and nested `/- ... -/` block comments across all 73 `.lean` files.
+2. Strict zero-warning parallel DAG compilation of all 73 `.lean` files in exact dependency order.
 3. Single `lean --stdin -R lean` `#print axioms` session verifying all kernel and Theory theorems
    depend only on standard Lean axioms.
 #>
@@ -37,7 +37,8 @@ $TheoryModules = @(
     "WordMachinesDCBase", "WordMachinesDCProbe", "WordMachinesDC", "WordMachines",
     "ExponentStack", "EndoClassesCore", "EndoClasses",
     "BohmLoopWeak", "BohmLoopMulti", "BohmLoop", "DemandNormCore", "DemandNorm",
-    "PreTrap", "CounterLoopCore", "CounterLoop", "SystemF"
+    "PreTrap", "CounterLoopCore", "CounterLoop", "SystemF",
+    "BetaLength", "NormalOrder", "EtaPostpone", "KrivineParam", "CounterLoopIndPeel"
 )
 $RootTailModules = @("BlcVerifyExt", "BlcVerify", "BlcParallel", "Audit")
 
@@ -108,8 +109,9 @@ $RootTheorems = @(
     "Limb.BlcVerify.blcLambdaIVerified", "Limb.BlcVerify.blcCtlVerified",
     "Limb.BlcVerify.blcRelayVerified", "Limb.BlcVerify.blcWrapVerified",
     "Limb.BlcVerify.blcLambdaIWrapVerified", "Limb.BlcVerify.blcLineDivergentVerified",
-    # BlcVerifyExt (2)
-    "Limb.BlcVerifyExt.verifyAtomDivV12_sound", "Limb.BlcVerifyExt.verifyNormV12_sound"
+    # BlcVerifyExt (3)
+    "Limb.BlcVerifyExt.verifyAtomDivV12_sound", "Limb.BlcVerifyExt.verifyNormV12_sound",
+    "Limb.BlcVerifyExt.blcEtaVerified"
 )
 
 $TheoryTheorems = @(
@@ -231,7 +233,21 @@ $TheoryTheorems = @(
     "Limb.Theory.PreTrap.verifyBlcPreTrap_sound", "Limb.Theory.PreTrap.verifyBlcPreTrapLine_sound",
     "Limb.Theory.CounterLoop.verifyCounterLoopCert_sound", "Limb.Theory.CounterLoop.verifyCounterLoopTerm_sound",
     "Limb.Theory.CounterLoop.verifyBlcCounterLoop_sound", "Limb.Theory.CounterLoop.verifyBlcCounterLoopLine_sound",
-    "Limb.Theory.SystemF.verifyBlcSystemF_sound", "Limb.Theory.SystemF.verifyBlcSystemFLine_sound"
+    "Limb.Theory.SystemF.verifyBlcSystemF_sound", "Limb.Theory.SystemF.verifyBlcSystemFLine_sound",
+    "Limb.Theory.BetaLength.splitStrict", "Limb.Theory.BetaLength.spare",
+    "Limb.Theory.BetaLength.markedGain", "Limb.Theory.BetaLength.chainGain",
+    "Limb.Theory.NormalOrder.square", "Limb.Theory.NormalOrder.maximalStep",
+    "Limb.Theory.NormalOrder.maximal",
+    "Limb.Theory.EtaPostpone.parEta_hasNormalForm", "Limb.Theory.EtaPostpone.parEta_div",
+    "Limb.Theory.EtaPostpone.verifyEtaPrefix_sound", "Limb.Theory.EtaPostpone.verifyEtaPrefix_div",
+    "Limb.Theory.KrivineParam.checkParamCert_sound",
+    "Limb.Theory.KrivineParam.verifyKrivineParamTerm_sound",
+    "Limb.Theory.KrivineParam.verifyBlcKrivineParamLine_sound",
+    "Limb.Theory.CounterLoop.IndPeel.verifyAux_sound",
+    "Limb.Theory.CounterLoop.IndPeel.verifyKCancel_sound",
+    "Limb.Theory.CounterLoop.IndPeel.verifyOrdId_sound",
+    "Limb.Theory.CounterLoop.IndPeel.verifyIndPeelTerm_sound",
+    "Limb.Theory.CounterLoop.IndPeel.verifyBlcIndPeelLine_sound"
 )
 
 $AuditTheorems = @($RootTheorems) + @($TheoryTheorems)

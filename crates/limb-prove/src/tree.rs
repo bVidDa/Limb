@@ -615,6 +615,14 @@ fn prove_tree_inner(
         };
     }
     if let Some(cert) = (!fast_peel)
+        .then(|| crate::eta_postpone::find_eta_div_default_nodes(tree, 4))
+        .flatten()
+    {
+        return TreeProof::Divergent {
+            cert: TreeCert::EtaPostpone(cert),
+        };
+    }
+    if let Some(cert) = (!fast_peel)
         .then(|| patterns::find_pattern_nodes(tree, opts.deep))
         .flatten()
     {
@@ -728,6 +736,16 @@ fn prove_tree_inner(
         if let Some(cert) = crate::bohm_loop::find_bohm_loop_nodes(tree) {
             return TreeProof::Divergent {
                 cert: TreeCert::BohmLoop(cert),
+            };
+        }
+        if let Some(cert) = crate::counter_loop::ind_peel::find_ind_peel_nodes(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::CounterLoopIndPeel(cert),
+            };
+        }
+        if let Some(cert) = crate::krivine_param::find_krivine_param_nodes(tree) {
+            return TreeProof::Divergent {
+                cert: TreeCert::KrivineParam(cert),
             };
         }
         if depth == 0 {

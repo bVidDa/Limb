@@ -12,9 +12,12 @@ use limb_prove::counter_loop;
 use limb_prove::ctl;
 use limb_prove::demand_norm;
 use limb_prove::endo_classes::{self, FULL_CFGS};
+use limb_prove::eta_postpone;
 use limb_prove::exponent_stack;
 use limb_prove::hole_return;
+use limb_prove::indexed_marks;
 use limb_prove::isolated_pump;
+use limb_prove::krivine_param;
 use limb_prove::peel;
 use limb_prove::pretrap;
 use limb_prove::system_f;
@@ -227,13 +230,13 @@ pub(crate) fn run_v12_closure(
         }
     }
 
-    // 1d. PreTrap (`BPT`: flat m=3..4 on lambda-I terms in `--fast`, + m=5 preorder in default/deep).
-    let pt_hits: Vec<(u64, Option<String>)> = rem
+    // 1d. Fast PreTrap v2 (`BPT`: lambda-I m<=5 + lambda-K erasing m<=4).
+    let pt_fast_hits: Vec<(u64, Option<String>)> = rem
         .par_iter()
         .map(|&id| {
             let mut tree = Vec::new();
             let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
-                let c = pretrap::find_pretrap_nodes(&tree, deep)?;
+                let c = pretrap::find_pretrap_nodes(&tree, false)?;
                 let bits = blc::format_blc(&tree)?;
                 Some(c.format_blc(&bits))
             });
@@ -241,10 +244,32 @@ pub(crate) fn run_v12_closure(
         })
         .collect();
     rem.clear();
-    for (id, hit) in pt_hits {
+    for (id, hit) in pt_fast_hits {
         match hit {
             Some(line) => {
                 out.pretrap += 1;
+                v12_lines.push(line);
+            }
+            None => rem.push(id),
+        }
+    }
+
+    // 1e. Pure-beta Barendregt eta-postponement (`BEta`, fast < 1 ms check).
+    let eta_hits: Vec<(u64, Option<String>)> = rem
+        .par_iter()
+        .map(|&id| {
+            let mut tree = Vec::new();
+            let hit = lid::decode(id, 0, &mut tree)
+                .and_then(|()| eta_postpone::find_eta_div_default_nodes(&tree, 4))
+                .map(|c| c.format_wire());
+            (id, hit)
+        })
+        .collect();
+    rem.clear();
+    for (id, hit) in eta_hits {
+        match hit {
+            Some(line) => {
+                out.bw_v12 += 1;
                 v12_lines.push(line);
             }
             None => rem.push(id),
@@ -436,6 +461,100 @@ pub(crate) fn run_v12_closure(
             match hit {
                 Some(line) => {
                     out.system_f += 1;
+                    v12_lines.push(line);
+                }
+                None => rem.push(id),
+            }
+        }
+
+        // 6d. v1.2.1 CounterLoopIndPeel (`BCL S4C/D/E`), KrivineParam (`BKP`), PeelGfp-256 (`BIx I`),
+        // and deep PreTrap v2 (`BPT`: m<=9, erasing lambda-K, PO) on remaining hard survivors.
+        let ip_peel_hits: Vec<(u64, Option<String>)> = rem
+            .par_iter()
+            .map(|&id| {
+                let mut tree = Vec::new();
+                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                    let c = counter_loop::ind_peel::find_ind_peel_nodes(&tree)?;
+                    let bits = blc::format_blc(&tree)?;
+                    Some(c.format_blc(&bits))
+                });
+                (id, hit)
+            })
+            .collect();
+        rem.clear();
+        for (id, hit) in ip_peel_hits {
+            match hit {
+                Some(line) => {
+                    out.counter_loop += 1;
+                    v12_lines.push(line);
+                }
+                None => rem.push(id),
+            }
+        }
+
+        let kp_hits: Vec<(u64, Option<String>)> = rem
+            .par_iter()
+            .map(|&id| {
+                let mut tree = Vec::new();
+                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                    let c = krivine_param::find_krivine_param_nodes(&tree)?;
+                    let bits = blc::format_blc(&tree)?;
+                    Some(c.format_blc(&bits))
+                });
+                (id, hit)
+            })
+            .collect();
+        rem.clear();
+        for (id, hit) in kp_hits {
+            match hit {
+                Some(line) => {
+                    out.counter_loop += 1;
+                    v12_lines.push(line);
+                }
+                None => rem.push(id),
+            }
+        }
+
+        let gfp_hits: Vec<(u64, Option<String>)> = rem
+            .par_iter()
+            .map(|&id| {
+                let mut tree = Vec::new();
+                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                    let c = indexed_marks::find_indexed_mark_nodes(&tree)?;
+                    let bits = blc::format_blc(&tree)?;
+                    Some(c.format_blc(&bits))
+                });
+                (id, hit)
+            })
+            .collect();
+        rem.clear();
+        for (id, hit) in gfp_hits {
+            match hit {
+                Some(line) => {
+                    out.tau_marks += 1;
+                    v12_lines.push(line);
+                }
+                None => rem.push(id),
+            }
+        }
+
+        let pt_deep_hits: Vec<(u64, Option<String>)> = rem
+            .par_iter()
+            .map(|&id| {
+                let mut tree = Vec::new();
+                let hit = lid::decode(id, 0, &mut tree).and_then(|()| {
+                    let c = pretrap::find_pretrap_nodes(&tree, true)?;
+                    let bits = blc::format_blc(&tree)?;
+                    Some(c.format_blc(&bits))
+                });
+                (id, hit)
+            })
+            .collect();
+        rem.clear();
+        for (id, hit) in pt_deep_hits {
+            match hit {
+                Some(line) => {
+                    out.pretrap += 1;
                     v12_lines.push(line);
                 }
                 None => rem.push(id),

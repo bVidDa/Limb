@@ -681,6 +681,10 @@ inductive LineVerdict where
   | divergent (bits : String)
   deriving DecidableEq
 
+private def dropPipe : List String → List String
+  | "|" :: xs => xs
+  | xs => xs
+
 /-- Single-line BLC certificate verifier exported for both `auditBlc` and `BlcParallel`. -/
 def verifyBlcLine (tables : Array Batch.Table) (tokens : List String) : Option LineVerdict :=
   match tokens with
@@ -712,6 +716,10 @@ def verifyBlcLine (tables : Array Batch.Table) (tokens : List String) : Option L
     if (verifyBlcWrap tables bits pre req rest).isSome then some (.divergent bits) else none
   | "BLI" :: "L" :: bits :: pre :: site :: ks :: rest =>
     if (verifyBlcLambdaIWrap tables bits pre site ks rest).isSome then some (.divergent bits) else none
+  | "BEta" :: bits :: preK :: rest =>
+    if (Limb.BlcVerifyExt.verifyBlcEta bits preK (verifyAtomDiv tables (dropPipe rest))).isSome then
+      some (.divergent bits)
+    else none
   | _ =>
     match verifyAtomDiv tables tokens with
     | some ⟨bits, _⟩ => some (.divergent bits)
@@ -739,6 +747,9 @@ theorem blcLineDivergentVerified {tables tokens bits}
     · cases h
   · split at h
     · cases h; exact blcLambdaIWrapVerified ‹_›
+    · cases h
+  · split at h
+    · cases h; exact Limb.BlcVerifyExt.blcEtaVerified ‹_›
     · cases h
   · cases hv : verifyAtomDiv tables tokens with
     | none => simp [hv] at h
@@ -849,9 +860,23 @@ theorem blcLineDivergentVerified {tables tokens bits}
     some (.divergent "00010001101000010101100000101000000101101101110") &&
   verifyBlcLine tables ("BSF 010001101000010110000001110011101010 1 10 v0,0>0,L*:1,@2:0,3>3,!*:4,5>5 a,l6,a,I5,a,v,T*,l3,l0,a,v,a,v,v,v,l5,a,a,I5,v,l5,T*,l3,a,I0,v,a,I0,v,v,v".splitOn " ") ==
     some (.normal "010001101000010110000001110011101010") &&
-  verifyBlcLine tables ("BSF 010001101000011010 0 8 o,v0,1>1,!*:2 a,l0,a,v,v,l0,a,v,v".splitOn " ") == none
+  verifyBlcLine tables ("BSF 010001101000011010 0 8 o,v0,1>1,!*:2 a,l0,a,v,v,l0,a,v,v".splitOn " ") == none &&
+  -- v1.2.1 tags: BKP, BCL S4C/D/E, BEta, BEndo v4 ClsUnion
+  verifyBlcLine tables ("BKP 010001100011000010110100001011011000000111011110 1 0001011011000000111011110 1 w 0 1 0 c 0000010110100001011011000000111011110 1 s w 0 1 0 c 0000010110100001011011000000111011110 c 0000010110100001011011000000111011110 1 s c 0000010110100001011011000000111011110 0 0 12 UW B UW B IH 0 B B B B B B IH 0 W 1 B 0 0 c 00010110100001011011000000111011110 1 s w 0 1 0 c 0000010110100001011011000000111011110 3 B AL 0 1 0 0 B 1 1 0".splitOn " ") ==
+    some (.divergent "010001100011000010110100001011011000000111011110") &&
+  verifyBlcLine tables ("BCL S4C 0100011000110000101100110100001100101101100010 1 2 1 1 3 34 1 1 4 1 4 59 1 1 000101100110100001100101101100010 00000101100110100001100101101100010 0010 00011001011000100010 0001100101101100010".splitOn " ") ==
+    some (.divergent "0100011000110000101100110100001100101101100010") &&
+  verifyBlcLine tables ("BCL S4D 010001101000011000010101011000110001110001010 1 1 2 2 1 5 2 9 00011000010101011000110001110001010 0010 00010101011000110001110001010".splitOn " ") ==
+    some (.divergent "010001101000011000010101011000110001110001010") &&
+  verifyBlcLine tables ("BCL S4E 010001011000001010000101101000010110011011010 1 1 1 1 3 3 1 1 000101101000010110011011010 000010 0010 00010110011011010".splitOn " ") ==
+    some (.divergent "010001011000001010000101101000010110011011010") &&
+  verifyBlcLine tables ("BEta 0100011010000001011100001111001011110001101010 0 BA 0100011010000110000111001011100011010 r 0 0 0 2 1".splitOn " ") ==
+    some (.divergent "0100011010000001011100001111001011110001101010") &&
+  verifyBlcLine tables ("BEta 0010 0 BA 0100011010000110000111001011100011010 r 0 0 0 2 1".splitOn " ") == none &&
+  verifyBlcLine tables ("BEndo 0100010101101010100001100001100000011100111010 8 N S L 01010110101010 0 L 01100001100000011100111010 0 L 01100000011100111010 0 I 3 I 4 | 0 6 25 an 0 al 4 0 0 a 0 v 0 n 0 al 4 4 0 a 0 v 0 n 0 al 3 4 0 a 0 v 0 l 4 al 3 3 0 a 0 v 0 l 4 ul 7 0 6 ai 0 4 6 al 3 0 6 a 6 v 0 l 4 ur 7 0 6 sr 0 at 6 4 4 0 0 0 al 3 6 0 a 0 v 0 l 4 aur 3 7 7 0 6 6 0 sr 7 at 5 3 3 0 7 7 ai 0 3 5 al 2 3 7 a 7 a 5 a 0 v 0 v 0 v 0 v 0 nb 0 as 1 0 al 4 1 1 a 1 v 0 n 0 sr 1 at 6 4 1 1 1 1 nb 1 nl 6 1 1 nu 7 0 6 7 a 7 l 2 l 3".splitOn " ") ==
+    some (.normal "0100010101101010100001100001100000011100111010")
 
-/-- Streaming auditor for all 31 BLC certificate tags. Enforces distinct BLC bitstrings
+/-- Streaming auditor for all 33 BLC certificate tags. Enforces distinct BLC bitstrings
 (using O(1)-RAM strict `prev < bits` when `sorted = true`, or a HashMap otherwise). -/
 def auditBlc (stream : IO.FS.Stream) (expected := 0) (sorted := false) : IO Unit := do
   let mut tables : Array Batch.Table := #[]

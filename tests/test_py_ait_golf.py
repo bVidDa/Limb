@@ -57,8 +57,8 @@ def assert_no_floats(tc: unittest.TestCase, obj: object, path: str = "root") -> 
 @unittest.skipIf(native is None, "native extension not built (run scripts/build_py.py)")
 class NativeAitGolfTests(unittest.TestCase):
     def test_version_symbol_count_and_reexports(self) -> None:
-        self.assertEqual(limb.__version__, "1.2.0")
-        self.assertEqual(native.__version__, "1.2.0")
+        self.assertEqual(limb.__version__, "1.2.1-rc1")
+        self.assertEqual(native.__version__, "1.2.1-rc1")
         exported = {
             name
             for name in dir(native)

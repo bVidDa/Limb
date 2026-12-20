@@ -10,20 +10,25 @@ import Theory.DemandNorm
 import Theory.PreTrap
 import Theory.CounterLoop
 import Theory.SystemF
+import Theory.KrivineParam
+import Theory.CounterLoopIndPeel
+import Theory.EtaPostpone
 
 /-!
-Limb v1.2.0 BLC certificate extension (`BlcVerifyExt`).
+Limb v1.2.1 BLC certificate extension (`BlcVerifyExt`).
 
-Exports unified proof-carrying verifiers for the 11 v1.2.0 BLC tags:
+Exports unified proof-carrying verifiers for the v1.2.x BLC tags:
 - Divergence (`verifyAtomDivV12`): `BIP` (IsolatedPump), `BTM` (TauMarks),
   `BHR` (HoleReturn), `BWM` (WordMachines: `RB`/`FC`/`TL`/`RS`/`UP`/`DC`),
   `BBL` (BohmLoop: `IF`/`IF2`/`RB1A`/`RB1B`/`PL`/`MPL`),
-  `BPT` (PreTrap), `BCL` (CounterLoop: `S1`/`S2`).
-- Normalization (`verifyNormV12`): `BExp` (ExponentStack), `BEndo` (EndoClasses),
+  `BPT` (PreTrap), `BCL` (CounterLoop: `S1`/`S2` + IndPeel `S4C`/`S4D`/`S4E`),
+  `BKP` (KrivineParam).
+- Divergence wrapper (`verifyBlcEta`): `BEta` (pure-β Barendregt η-postponement).
+- Normalization (`verifyNormV12`): `BExp` (ExponentStack), `BEndo` (EndoClasses v4),
   `BDem` (DemandNorm), `BSF` (SystemF / F_omega).
 
-Wired into `BlcVerify.lean` so `verifyAtomDiv`, `BW`/`BLI L` wrappers,
-`verifyBlcLine`, `auditBlc`, and `BlcParallel.lean` support all 31 BLC tags seamlessly.
+Wired into `BlcVerify.lean` so `verifyAtomDiv`, `BW`/`BLI L`/`BEta` wrappers,
+`verifyBlcLine`, `auditBlc`, and `BlcParallel.lean` support all 33 BLC tags seamlessly.
 Zero `sorry`, zero `axiom`, zero `partial`, standard Lean axioms only.
 -/
 namespace Limb.BlcVerifyExt
@@ -86,8 +91,38 @@ def verifyAtomDivV12 (tokens : List String) :
     | some t =>
       if h : Limb.Theory.CounterLoop.verifyCounterLoopTerm mode t rest = true then
         some ⟨bits, ⟨t, e, Limb.Theory.CounterLoop.verifyCounterLoopTerm_sound h⟩⟩
+      else if h2 : Limb.Theory.CounterLoop.IndPeel.verifyIndPeelTerm mode t rest = true then
+        some ⟨bits, ⟨t, e, Limb.Theory.CounterLoop.IndPeel.verifyIndPeelTerm_sound h2⟩⟩
+      else none
+  | "BKP" :: bits :: rest =>
+    match e : parseBlc bits with
+    | none => none
+    | some t =>
+      if h : Limb.Theory.KrivineParam.verifyKrivineParamTerm t rest = true then
+        some ⟨bits, ⟨t, e, Limb.Theory.KrivineParam.verifyKrivineParamTerm_sound h⟩⟩
       else none
   | _ => none
+
+/-- Proof-carrying verifier for the pure-β `BEta <bits> <pre_k> <inner_div_cert>` wrapper. -/
+def verifyBlcEta (bits preKS : String)
+    (innerRes : Option (Σ b : String, { u : Term // parseBlc b = some u ∧ ¬ HasNormalForm u })) :
+    Option (PLift (∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t)) := do
+  let preK ← preKS.toNat?
+  guard (preK ≤ 64)
+  match e : parseBlc bits with
+  | none => none
+  | some t =>
+    let ⟨_, ⟨u, _, hdiv⟩⟩ ← innerRes
+    if h : Limb.Theory.EtaPostpone.verifyEtaPrefix preK t u = true then
+      return ⟨t, e, Limb.Theory.EtaPostpone.verifyEtaPrefix_div h hdiv⟩
+    else none
+
+theorem blcEtaVerified {bits preKS innerRes}
+    (h : (verifyBlcEta bits preKS innerRes).isSome = true) :
+    ∃ t, parseBlc bits = some t ∧ ¬ HasNormalForm t := by
+  cases e : verifyBlcEta bits preKS innerRes with
+  | none => rw [e] at h; contradiction
+  | some res => exact res.down
 
 theorem verifyAtomDivV12_sound {tokens : List String} {bits : String}
     (h : (verifyAtomDivV12 tokens).map Sigma.fst = some bits) :
@@ -249,5 +284,14 @@ theorem verifyNormV12_sound {tokens : List String} {bits : String}
     "T*,a,a,l12,l19,a,I24,v,l18,a,I24,a,I25,I15,v,I9,v,I24,I1,v,T*,a,I9,T*,l9,T*,l26,a,v,l0,a,I30,a,v,v,v,l9,T*,l26,a,v,l0,a,I30,a,v,v,v,a,I33,a,l12,T*,l36,a,v,T*,l14,a,I24,a,I25,I9,v,v,I24,I1,v,T*,a,I9,T*,l9,T*,l26,a,v,l0,a,I30,a,v,v,v,l9,T*,l26,a,v,l0,a,I30,a,v,v,v,l35,T*,l31,a,v,T*,l16,a,I24,a,I10,v,v,I1,v"]).isSome == true &&
   (verifyNormV12 ["BSF", "010001101000011010", "0", "8", "o,v0,1>1,!*:2", "a,l0,a,v,v,l0,a,v,v"]).isNone == true &&
   (verifyNormV12 ["BSF", "0100000111001110000111100001111001110100000011100111000011110000111100111010", "0", "8", "o", "a,l0,v,l0,v"]).isNone == true
+
+-- 12. v1.2.1 additions: BKP (KrivineParam), BCL S4C/S4D/S4E (IndPeel), BEndo v4 (ClsUnion)
+#guard
+  (verifyAtomDivV12 ("BKP 010001100011000010110100001011011000000111011110 1 0001011011000000111011110 1 w 0 1 0 c 0000010110100001011011000000111011110 1 s w 0 1 0 c 0000010110100001011011000000111011110 c 0000010110100001011011000000111011110 1 s c 0000010110100001011011000000111011110 0 0 12 UW B UW B IH 0 B B B B B B IH 0 W 1 B 0 0 c 00010110100001011011000000111011110 1 s w 0 1 0 c 0000010110100001011011000000111011110 3 B AL 0 1 0 0 B 1 1 0".splitOn " ")).isSome == true &&
+  (verifyAtomDivV12 ["BCL", "S4C", "0100011000110000101100110100001100101101100010", "1", "2", "1", "1", "3", "34", "1", "1", "4", "1", "4", "59", "1", "1", "000101100110100001100101101100010", "00000101100110100001100101101100010", "0010", "00011001011000100010", "0001100101101100010"]).isSome == true &&
+  (verifyAtomDivV12 ["BCL", "S4D", "010001101000011000010101011000110001110001010", "1", "1", "2", "2", "1", "5", "2", "9", "00011000010101011000110001110001010", "0010", "00010101011000110001110001010"]).isSome == true &&
+  (verifyAtomDivV12 ["BCL", "S4E", "010001011000001010000101101000010110011011010", "1", "1", "1", "1", "3", "3", "1", "1", "000101101000010110011011010", "000010", "0010", "00010110011011010"]).isSome == true &&
+  (verifyAtomDivV12 ["BKP", "0010", "0", "0", "K", "0", "0", "0", "c", "0010", "0", "0", "1", "0", "0"]).isNone == true &&
+  (verifyAtomDivV12 ["BCL", "S4D", "0010", "1", "1", "2", "2", "1", "5", "2", "9", "00011000010101011000110001110001010", "0010", "00010101011000110001110001010"]).isNone == true
 
 end Limb.BlcVerifyExt

@@ -242,3 +242,36 @@ where
     let nodes = blc::parse_blc(bits)?;
     find_eta_div_nodes(&nodes, max_pre_k, prover_fn)
 }
+
+/// Fast pure-β `BEta` wrapper delegating strictly-smaller η-reduced terms to fast atomic
+/// divergence provers (`BA`/`BU`/`BNR`/`BWM`/`BBL`/`BCL`/`BPT`/`BIx`).
+pub fn find_eta_div_default_nodes(nodes: &[Node], max_pre_k: usize) -> Option<EtaCert> {
+    let orig_len = nodes.len();
+    find_eta_div_nodes(nodes, max_pre_k, |sub, sub_blc| {
+        if sub.len() >= orig_len {
+            return None;
+        }
+        if let Some(c) = crate::rates::find_rate_nodes(sub, 6) {
+            return Some(crate::tree_cert::TreeCert::Rate(c).format_blc(sub_blc));
+        }
+        if let Some(c) = crate::unitaries::find_unitary_nodes(sub, 4) {
+            return Some(crate::tree_cert::TreeCert::Unitary(c).format_blc(sub_blc));
+        }
+        if let Some(c) = crate::word_machines::find_word_machine_nodes(sub) {
+            return Some(c.format_blc(sub_blc));
+        }
+        if let Some(c) = crate::bohm_loop::find_bohm_loop_fast_nodes(sub) {
+            return Some(c.format_blc(sub_blc));
+        }
+        if let Some(c) = crate::counter_loop::find_counter_loop_nodes(sub) {
+            return Some(c.format_blc(sub_blc));
+        }
+        if let Some(c) = crate::pretrap::find_pretrap_nodes(sub, false) {
+            return Some(c.format_blc(sub_blc));
+        }
+        if let Some(c) = crate::indexed_marks::find_indexed_mark_fast_nodes(sub) {
+            return Some(c.format_blc(sub_blc));
+        }
+        None
+    })
+}

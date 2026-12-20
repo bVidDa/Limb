@@ -13,6 +13,7 @@ use limb_prove::counter_loop;
 use limb_prove::ctl;
 use limb_prove::demand_norm;
 use limb_prove::endo_classes;
+use limb_prove::eta_postpone;
 use limb_prove::exponent_stack;
 use limb_prove::peel;
 use limb_prove::pretrap;
@@ -187,6 +188,9 @@ fn prove_one_blc(
             }
             if let Some(c) = counter_loop::find_counter_loop_nodes(tree) {
                 return BlcOutcome::Divergent(Box::new(TreeCert::CounterLoop(c)));
+            }
+            if let Some(c) = eta_postpone::find_eta_div_default_nodes(tree, 4) {
+                return BlcOutcome::Divergent(Box::new(TreeCert::EtaPostpone(c)));
             }
             if let Some(c) = pretrap::find_pretrap_nodes(tree, opts.deep) {
                 return BlcOutcome::Divergent(Box::new(TreeCert::PreTrap(c)));
