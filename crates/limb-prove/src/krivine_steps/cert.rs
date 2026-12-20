@@ -221,7 +221,13 @@ pub(crate) enum PTerm {
     Const(Term),
     Lam(Box<PTerm>),
     App(Box<PTerm>, Box<PTerm>),
-    Wrap { wid: usize, a: u32, a2: u32, b: u32, base: Box<PTerm> },
+    Wrap {
+        wid: usize,
+        a: u32,
+        a2: u32,
+        b: u32,
+        base: Box<PTerm>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -235,10 +241,25 @@ pub(crate) enum SOp {
     Beta,
     UnfoldWrap,
     UnfoldRep,
-    LoArg { idx: usize, k: usize },
-    LoHead { k: usize },
-    ApplyIH { env: Vec<PTerm> },
-    ApplyLemma { lid: usize, c: u32, d: u32, mc: u32, mc2: u32, md: u32, env: Vec<PTerm> },
+    LoArg {
+        idx: usize,
+        k: usize,
+    },
+    LoHead {
+        k: usize,
+    },
+    ApplyIH {
+        env: Vec<PTerm>,
+    },
+    ApplyLemma {
+        lid: usize,
+        c: u32,
+        d: u32,
+        mc: u32,
+        mc2: u32,
+        md: u32,
+        env: Vec<PTerm>,
+    },
     EnterLam,
     PickRig(usize),
 }
@@ -303,7 +324,13 @@ impl KrivineStepsCert {
             push_sops_vec(&lem.base_ops, &mut out);
             push_sops_vec(&lem.step_ops, &mut out);
         }
-        out.push(match self.mode { LoopMode::KMode => "K", LoopMode::WMode => "W" }.to_string());
+        out.push(
+            match self.mode {
+                LoopMode::KMode => "K",
+                LoopMode::WMode => "W",
+            }
+            .to_string(),
+        );
         push_sops_vec(&self.pre_ops, &mut out);
         out.push(self.n0.to_string());
         push_pterm_vec(&self.init_xs, &mut out);
@@ -322,7 +349,9 @@ impl PTerm {
         match t {
             Term::Var(i) => PTerm::BVar(*i as u32),
             Term::Lam(b) => PTerm::Lam(Box::new(PTerm::from_term(b))),
-            Term::App(f, a) => PTerm::App(Box::new(PTerm::from_term(f)), Box::new(PTerm::from_term(a))),
+            Term::App(f, a) => {
+                PTerm::App(Box::new(PTerm::from_term(f)), Box::new(PTerm::from_term(a)))
+            }
         }
     }
     pub fn ok(&self, nw: usize) -> bool {
@@ -341,8 +370,18 @@ impl PTerm {
             PTerm::Const(t) => PTerm::Const(t.clone()),
             PTerm::Lam(b) => PTerm::Lam(Box::new(b.plift(cut + 1))),
             PTerm::App(f, a) => PTerm::App(Box::new(f.plift(cut)), Box::new(a.plift(cut))),
-            PTerm::Wrap { wid, a, a2, b, base } => PTerm::Wrap {
-                wid: *wid, a: *a, a2: *a2, b: *b, base: Box::new(base.plift(cut)),
+            PTerm::Wrap {
+                wid,
+                a,
+                a2,
+                b,
+                base,
+            } => PTerm::Wrap {
+                wid: *wid,
+                a: *a,
+                a2: *a2,
+                b: *b,
+                base: Box::new(base.plift(cut)),
             },
         }
     }
@@ -362,23 +401,52 @@ impl PTerm {
             PTerm::Const(t) => PTerm::Const(t.clone()),
             PTerm::Lam(b) => PTerm::Lam(Box::new(b.psubst(k + 1, &u.plift(0)))),
             PTerm::App(f, a) => PTerm::App(Box::new(f.psubst(k, u)), Box::new(a.psubst(k, u))),
-            PTerm::Wrap { wid, a, a2, b, base } => PTerm::Wrap {
-                wid: *wid, a: *a, a2: *a2, b: *b, base: Box::new(base.psubst(k, u)),
+            PTerm::Wrap {
+                wid,
+                a,
+                a2,
+                b,
+                base,
+            } => PTerm::Wrap {
+                wid: *wid,
+                a: *a,
+                a2: *a2,
+                b: *b,
+                base: Box::new(base.psubst(k, u)),
             },
         }
     }
     #[allow(clippy::too_many_arguments)]
-    pub fn inst2(&self, c: u32, d: u32, mc: u32, mc2: u32, md: u32, env: &[PTerm], bd: u32) -> PTerm {
+    pub fn inst2(
+        &self,
+        c: u32,
+        d: u32,
+        mc: u32,
+        mc2: u32,
+        md: u32,
+        env: &[PTerm],
+        bd: u32,
+    ) -> PTerm {
         match self {
             PTerm::BVar(i) => PTerm::BVar(*i),
-            PTerm::TVar(i) => env.get(*i as usize).cloned().unwrap_or(PTerm::BVar(0)).plift0(bd),
+            PTerm::TVar(i) => env
+                .get(*i as usize)
+                .cloned()
+                .unwrap_or(PTerm::BVar(0))
+                .plift0(bd),
             PTerm::Const(t) => PTerm::Const(t.clone()),
             PTerm::Lam(b) => PTerm::Lam(Box::new(b.inst2(c, d, mc, mc2, md, env, bd + 1))),
             PTerm::App(f, a) => PTerm::App(
                 Box::new(f.inst2(c, d, mc, mc2, md, env, bd)),
                 Box::new(a.inst2(c, d, mc, mc2, md, env, bd)),
             ),
-            PTerm::Wrap { wid, a, a2, b, base } => PTerm::Wrap {
+            PTerm::Wrap {
+                wid,
+                a,
+                a2,
+                b,
+                base,
+            } => PTerm::Wrap {
                 wid: *wid,
                 a: *a * c + *a2 * mc,
                 a2: *a2 * mc2,
@@ -393,11 +461,16 @@ impl PTerm {
     pub fn eval(&self, ws: &[Term], d: u32, n: u32, xs: &[Term]) -> Term {
         match self {
             PTerm::BVar(i) => Term::Var(*i as usize),
-            PTerm::TVar(i) => term_lift0(&xs.get(*i as usize).cloned().unwrap_or(Term::Var(0)), d as usize),
+            PTerm::TVar(i) => term_lift0(
+                &xs.get(*i as usize).cloned().unwrap_or(Term::Var(0)),
+                d as usize,
+            ),
             PTerm::Const(t) => t.clone(),
             PTerm::Lam(b) => lam(b.eval(ws, d + 1, n, xs)),
             PTerm::App(f, a) => app(f.eval(ws, d, n, xs), a.eval(ws, d, n, xs)),
-            PTerm::Wrap { wid, a, b, base, .. } => term_wrap_n(&ws[*wid], *a * n + *b, &base.eval(ws, d, n, xs)),
+            PTerm::Wrap {
+                wid, a, b, base, ..
+            } => term_wrap_n(&ws[*wid], *a * n + *b, &base.eval(ws, d, n, xs)),
         }
     }
     pub fn max_tvar(&self) -> Option<u32> {
@@ -422,21 +495,46 @@ impl PTerm {
             PTerm::Const(t) => PTerm::from_term(t),
             PTerm::Lam(b) => PTerm::Lam(Box::new(b.expand_const())),
             PTerm::App(f, a) => PTerm::App(Box::new(f.expand_const()), Box::new(a.expand_const())),
-            PTerm::Wrap { wid, a, a2, b, base } => PTerm::Wrap {
-                wid: *wid, a: *a, a2: *a2, b: *b, base: Box::new(base.expand_const()),
+            PTerm::Wrap {
+                wid,
+                a,
+                a2,
+                b,
+                base,
+            } => PTerm::Wrap {
+                wid: *wid,
+                a: *a,
+                a2: *a2,
+                b: *b,
+                base: Box::new(base.expand_const()),
             },
             other => other.clone(),
         }
     }
 }
 
-pub(crate) fn inst_stk2(stk: &[PStkItem], c: u32, d: u32, mc: u32, mc2: u32, md: u32, env: &[PTerm]) -> Vec<PStkItem> {
-    stk.iter().map(|it| match it {
-        PStkItem::Single(t) => PStkItem::Single(t.inst2(c, d, mc, mc2, md, env, 0)),
-        PStkItem::Rep { a, b, blk } => PStkItem::Rep {
-            a: *a * c, b: *a * d + *b, blk: blk.iter().map(|t| t.inst2(c, d, mc, mc2, md, env, 0)).collect(),
-        },
-    }).collect()
+pub(crate) fn inst_stk2(
+    stk: &[PStkItem],
+    c: u32,
+    d: u32,
+    mc: u32,
+    mc2: u32,
+    md: u32,
+    env: &[PTerm],
+) -> Vec<PStkItem> {
+    stk.iter()
+        .map(|it| match it {
+            PStkItem::Single(t) => PStkItem::Single(t.inst2(c, d, mc, mc2, md, env, 0)),
+            PStkItem::Rep { a, b, blk } => PStkItem::Rep {
+                a: *a * c,
+                b: *a * d + *b,
+                blk: blk
+                    .iter()
+                    .map(|t| t.inst2(c, d, mc, mc2, md, env, 0))
+                    .collect(),
+            },
+        })
+        .collect()
 }
 
 pub(crate) fn inst_stk(stk: &[PStkItem], c: u32, d: u32, env: &[PTerm]) -> Vec<PStkItem> {
@@ -452,14 +550,48 @@ pub(crate) fn ok_stk(stk: &[PStkItem], nw: usize) -> bool {
 
 fn push_pterm(p: &PTerm, out: &mut Vec<String>) {
     match p {
-        PTerm::BVar(i) => { out.push("b".into()); out.push(i.to_string()); }
-        PTerm::TVar(i) => { out.push("t".into()); out.push(i.to_string()); }
-        PTerm::Const(t) => if term_closed(t, 0) { out.push("c".into()); out.push(encode_open_blc(t)); } else { push_pterm(&PTerm::from_term(t), out); },
-        PTerm::Lam(b) => { out.push("l".into()); push_pterm(b, out); }
-        PTerm::App(f, a) => { out.push("a".into()); push_pterm(f, out); push_pterm(a, out); }
-        PTerm::Wrap { wid, a, a2, b, base } => {
-            if *a2 > 0 { out.push("w2".into()); out.push(wid.to_string()); out.push(a.to_string()); out.push(a2.to_string()); }
-            else { out.push("w".into()); out.push(wid.to_string()); out.push(a.to_string()); }
+        PTerm::BVar(i) => {
+            out.push("b".into());
+            out.push(i.to_string());
+        }
+        PTerm::TVar(i) => {
+            out.push("t".into());
+            out.push(i.to_string());
+        }
+        PTerm::Const(t) => {
+            if term_closed(t, 0) {
+                out.push("c".into());
+                out.push(encode_open_blc(t));
+            } else {
+                push_pterm(&PTerm::from_term(t), out);
+            }
+        }
+        PTerm::Lam(b) => {
+            out.push("l".into());
+            push_pterm(b, out);
+        }
+        PTerm::App(f, a) => {
+            out.push("a".into());
+            push_pterm(f, out);
+            push_pterm(a, out);
+        }
+        PTerm::Wrap {
+            wid,
+            a,
+            a2,
+            b,
+            base,
+        } => {
+            if *a2 > 0 {
+                out.push("w2".into());
+                out.push(wid.to_string());
+                out.push(a.to_string());
+                out.push(a2.to_string());
+            } else {
+                out.push("w".into());
+                out.push(wid.to_string());
+                out.push(a.to_string());
+            }
             out.push(b.to_string());
             push_pterm(base, out);
         }
@@ -468,15 +600,25 @@ fn push_pterm(p: &PTerm, out: &mut Vec<String>) {
 
 fn push_pterm_vec(xs: &[PTerm], out: &mut Vec<String>) {
     out.push(xs.len().to_string());
-    for x in xs { push_pterm(x, out); }
+    for x in xs {
+        push_pterm(x, out);
+    }
 }
 
 fn push_stk_vec(stk: &[PStkItem], out: &mut Vec<String>) {
     out.push(stk.len().to_string());
     for it in stk {
         match it {
-            PStkItem::Single(t) => { out.push("s".into()); push_pterm(t, out); }
-            PStkItem::Rep { a, b, blk } => { out.push("r".into()); out.push(a.to_string()); out.push(b.to_string()); push_pterm_vec(blk, out); }
+            PStkItem::Single(t) => {
+                out.push("s".into());
+                push_pterm(t, out);
+            }
+            PStkItem::Rep { a, b, blk } => {
+                out.push("r".into());
+                out.push(a.to_string());
+                out.push(b.to_string());
+                push_pterm_vec(blk, out);
+            }
         }
     }
 }
@@ -488,20 +630,49 @@ fn push_sops_vec(ops: &[SOp], out: &mut Vec<String>) {
             SOp::Beta => out.push("B".into()),
             SOp::UnfoldWrap => out.push("UW".into()),
             SOp::UnfoldRep => out.push("UR".into()),
-            SOp::LoArg { idx, k } => { out.push("LA".into()); out.push(idx.to_string()); out.push(k.to_string()); }
-            SOp::LoHead { k } => { out.push("LH".into()); out.push(k.to_string()); }
-            SOp::ApplyIH { env } => { out.push("IH".into()); push_pterm_vec(env, out); }
-            SOp::ApplyLemma { lid, c, d, mc, mc2, md, env } => {
+            SOp::LoArg { idx, k } => {
+                out.push("LA".into());
+                out.push(idx.to_string());
+                out.push(k.to_string());
+            }
+            SOp::LoHead { k } => {
+                out.push("LH".into());
+                out.push(k.to_string());
+            }
+            SOp::ApplyIH { env } => {
+                out.push("IH".into());
+                push_pterm_vec(env, out);
+            }
+            SOp::ApplyLemma {
+                lid,
+                c,
+                d,
+                mc,
+                mc2,
+                md,
+                env,
+            } => {
                 if *mc > 0 || *mc2 > 0 || *md > 0 {
-                    out.push("AL2".into()); out.push(lid.to_string()); out.push(c.to_string()); out.push(d.to_string());
-                    out.push(mc.to_string()); out.push(mc2.to_string()); out.push(md.to_string());
+                    out.push("AL2".into());
+                    out.push(lid.to_string());
+                    out.push(c.to_string());
+                    out.push(d.to_string());
+                    out.push(mc.to_string());
+                    out.push(mc2.to_string());
+                    out.push(md.to_string());
                 } else {
-                    out.push("AL".into()); out.push(lid.to_string()); out.push(c.to_string()); out.push(d.to_string());
+                    out.push("AL".into());
+                    out.push(lid.to_string());
+                    out.push(c.to_string());
+                    out.push(d.to_string());
                 }
                 push_pterm_vec(env, out);
             }
             SOp::EnterLam => out.push("EL".into()),
-            SOp::PickRig(idx) => { out.push("PR".into()); out.push(idx.to_string()); }
+            SOp::PickRig(idx) => {
+                out.push("PR".into());
+                out.push(idx.to_string());
+            }
         }
     }
 }
