@@ -1,4 +1,4 @@
-# Benchmarks & Performance Targets (`v1.2.1-rc2`)
+# Benchmarks & Performance Targets (`v1.2.1`)
 
 All numbers in this document are measured locally on the project workstation (AMD Ryzen 7 9800X3D, 8C/16T, 61.6 GB RAM, Windows 11, Rust `--release` with `lto = "thin"`, `codegen-units = 1`, Lean 4.37.0).
 
@@ -11,7 +11,7 @@ All numbers in this document are measured locally on the project workstation (AM
 | `tromp/AIT` `nf.exe` (`tests` 1,197 cases) | 1,163 / 1,197 (34 η-diffs) | 74.08 ms | Reduces with η |
 | `NuevoLambda` rev6 1B census (`[0, 1B)` open count) | `37,722` open (`37,456` in `[500M, 1B)`) | `26.31 s` sweep + `368.50 s` planner (`[500M, 1B)`) | Before Lean verification & route search |
 
-## 2. Measured `limb v1.2.1-rc2` Results (`BLC 44` `1` Open [`273275001`], `BLC 45` `61 → 14` [`47/47` Lean], `BLC 46` `162 → 30` [`132/132` Lean], `[0, 1B)` `63` Open [`134/134` Lean, `78.53 s` default, `8.91 s` `--fast`], `81/81` Lean Modules)
+## 2. Measured `limb v1.2.1` Results (`BLC 44` `1` Open [`273275001`], `BLC 45` `61 → 14` [`47/47` Lean], `BLC 46` `162 → 30` [`132/132` Lean], `[0, 1B)` `63` Open [`134/134` Lean, `78.53 s` default, `8.91 s` `--fast`], `81/81` Lean Modules)
 
 | Workload / Mode | Exact Pass / Coverage | Measured Time | Notes / vs Previous |
 |---|---:|---:|---|

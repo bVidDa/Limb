@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "autocfg"
-version = "1.5.1"
+version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "crossbeam-deque"
@@ -41,7 +41,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "limb-ait"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "limb-codec",
  "limb-eval",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "limb-arith"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "limb-codec",
  "num-bigint",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "limb-cli"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "limb-ait",
  "limb-arith",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "limb-codec"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "num-bigint",
  "num-integer",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "limb-eval"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "limb-arith",
  "limb-codec",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "limb-index"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "limb-arith",
  "limb-codec",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "limb-prove"
-version = "1.2.1-rc2"
+version = "1.2.1"
 dependencies = [
  "limb-arith",
  "limb-codec",
@@ -175,6 +175,6 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"

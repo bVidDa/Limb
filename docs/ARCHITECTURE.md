@@ -1,4 +1,4 @@
-# Architecture Overview (`v1.2.1-rc2`)
+# Architecture Overview (`v1.2.1`)
 
 `Limb-TILC` is organized as an **acyclic** 6-crate pure-core Rust workspace plus `limb-cli` (`limb rpc` NDJSON server and `limb extract-ir`), two excluded standalone bridges (`crates/limb-py` PyO3 extension and `crates/limb-blind` pure-$\beta$ `Blind` accelerator), an independent Python reference oracle (`python/limb/oracle.py`), pure-Python algebraic DSL (`python/limb/expr.py`), stdlib `mmap` class reader (`python/limb/classes.py`), optional SAT table synthesizer (`tools/synth_tables.py`), and a self-contained Lean 4.37.0 formal verification kernel and theory suite (`lean/`).
 
@@ -54,7 +54,7 @@ All **81 / 81** Lean verification modules (`16` root + `65` `Theory/*`, `382 / 3
 - **Outside TCB (untrusted certificate producers):** All Rust provers (`limb-prove`, `limb-eval`, `limb-cli`) emit checkable witnesses; any bug in a Rust prover is caught by `limb_verify.exe`.
 - **Strictly Offline Discovery Oracle (NOT in TCB):** Exact Gonthier–Abadi–Lévy (1992) Lamping optimal sharing-graph reduction (`gal_exact` / `gal_demand` / `gal_root_demand`, used in [`docs/HOLDOUT_44.md`](HOLDOUT_44.md) and survivor sweeps) is **never** inside the Lean TCB; formalization of Asperti–Guerrini oracle soundness is intentionally excluded in favor of compact Lean-checked normalizers (`BSF`, `BEndo`, `BDem`, `BT`, `BE`, `BN`).
 
-## 3. Workspace Module Map (`v1.2.1-rc2`)
+## 3. Workspace Module Map (`v1.2.1`)
 
 | Path | Responsibility | Key Entry Points |
 |---|---|---|

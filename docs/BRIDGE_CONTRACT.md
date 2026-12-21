@@ -1,7 +1,7 @@
-# `Limb-TILC` Bridge & SDK Contract (`v1.2.0` / `limb-rpc-1`)
+# `Limb-TILC` Bridge & SDK Contract (`v1.2.1` / `limb-rpc-1`)
 
 Versioned interoperability contract governing all external machine-readable surfaces of `Limb-TILC` ([`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb)):
-- **Python native extension**: `limb._native` (`crates/limb-py` `v1.2.0`, PyPI `limb-tilc`, 68 exported symbols)
+- **Python native extension**: `limb._native` (`crates/limb-py` `v1.2.1`, PyPI `limb-tilc`, 68 exported symbols)
 - **Persistent NDJSON server**: `limb rpc` (protocol `limb-rpc-1` over `stdin`/`stdout`)
 - **One-shot CLI JSON & prelude flags**: `--json` and `--prelude` on `eval`, `codec`, `golf`, `prove`, `ait`
 - **Pure-β functional prelude**: `limb_codec::prelude` (`PRELUDE_LAM`, `MAX_PRELUDE_NODES = 1_000_000`)
@@ -63,9 +63,9 @@ All encoders in `limb_codec::prelude` enforce `MAX_PRELUDE_NODES = 1_000_000` an
 
 ---
 
-## 4. Python Native Extension (`limb-py v1.2.0`, 68 Symbols)
+## 4. Python Native Extension (`limb-py v1.2.1`, 68 Symbols)
 
-Build with `python scripts/build_py.py`. `limb.__version__ == limb.native.__version__ == "1.2.0"`. If `_native` is absent, `import limb` degrades gracefully with `limb.native is None`.
+Build with `python scripts/build_py.py`. `limb.__version__ == limb.native.__version__ == "1.2.1"`. If `_native` is absent, `import limb` degrades gracefully with `limb.native is None`.
 
 - **GIL release:** Every compute-heavy native call runs inside `py.allow_threads(...)`.
 - **Strict extractors:** `PyRank`, `StrictU64`, and `StrictBigUint` reject `bool` (`TypeError`), negative ints (`ValueError`), and out-of-range `u64` (`OverflowError`).
@@ -107,7 +107,7 @@ Dual budget parameter aliases: `steps`/`max_steps`, `nodes`/`max_nodes`, and `wo
    - Result: `{"pong": true}`
 2. **`version`**
    - Params: `{}`
-   - Result: `{"project": "Limb-TILC", "repository": "Limb", "sdk_version": "1.2.0", "crate_version": "1.2.0", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "formats": ["nuevo-lambda"], "max_blc_bits": 130}`
+   - Result: `{"project": "Limb-TILC", "repository": "Limb", "sdk_version": "1.2.1", "crate_version": "1.2.1", "protocol": "limb-rpc-1", "format": "nuevo-lambda", "formats": ["nuevo-lambda"], "max_blc_bits": 130}`
 3. **`eval`**
    - Params: exactly one of `lam` (str), `blc` (str), `lid` (int|str); optional `prelude` (bool, `false`), `mode` (`"auto"|"dag"|"compact"|"symbolic"`, `"auto"`), `steps` (`4096`), `nodes` (`100000`), `work` (`320000`), `context` (`0`), `decode` (`"church"|"bool"|"bin_nat"`).
    - Result (`auto`): `{"mode":"auto","status":"normal"|"steps"|"nodes"|"cycle","steps":u64,"blc"?:str,"lam"?:str,"lid"?:str,"decoded"?:str|bool|null}`.

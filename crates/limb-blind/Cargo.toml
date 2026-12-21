@@ -2,7 +2,7 @@
 
 [package]
 name = "limb-blind"
-version = "1.2.1-rc2"
+version = "1.2.1"
 edition = "2021"
 authors = ["David Beteta"]
 license = "MIT OR Apache-2.0"

@@ -2,6 +2,14 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.2.1] - 2026-12-21
+
+### Summary
+Finalizes **`Limb-TILC v1.2.1`** for joint release with **`Blind-TIPL v3.2.0`** (unchanged) and **`Pimp-PLIM v0.8.0`**, rolling up `v1.2.1-rc1` and `v1.2.1-rc2`:
+- **`81 / 81` Lean 4.37.0 modules (`16` root + `65` `Theory/*`), `382 / 382` audited theorems, `40` BLC certificate tags** (`+13` Lean modules / `+9` BLC tags over `v1.2.0`: `BKP`, `BEta`, `BCL S4C/D/E`, `BEndo` v4, `BDN`, `BKAlg`, `BKS`, `BAR`, `BPDS`, `BKC`, `BLIP`).
+- **Frontiers (100% live `limb_verify.exe` audited):** `[0, 100M)` = `0` open, `[0, 200M)` = `0` open, `[0, 500M)` = `22` open, `[0, 1B)` = `63` open (`134/197` in `78.53 s`, `--fast` `81/197` in `8.91 s`), `BLC 44` = `1` open (`273275001`), `BLC 45` = `14` open (`47/61`), `BLC 46` = `30` open (`132/162`) — **`105 → 95` unique open** vs `v1.2.1-rc1` (`128 → 95` vs `v1.2.0`).
+- **Packaging & Docs:** Bumped workspace crates, `crates/limb-py`, `crates/limb-blind`, `pyproject.toml`, `python/limb/__init__.py`, `tests/test_py_ait_golf.py`, and `docs/BRIDGE_CONTRACT.md` to `1.2.1`; aligned `README.md` ecosystem diagram with `Pimp-PLIM v0.8.0` (`27` Lean) and `Blind-TIPL v3.2.0`.
+
 ## [1.2.1-rc2] - 2026-12-20
 
 ### Added
