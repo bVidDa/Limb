@@ -1,7 +1,7 @@
-//! Stage 6d/6e v1.2.1-rc2 fused closure pass for `limb close`.
+//! Stage 6d/6e v1.2.1 fused closure pass for `limb close`.
 //!
 //! Runs a single per-term Rayon `par_iter()` over surviving hard terms, trying all fast
-//! `< 50 ms` v1.2.1-rc2 engines FIRST before heavy `pretrap::find_pretrap_deep_only_nodes`:
+//! `< 50 ms` v1.2.1 engines FIRST before heavy `pretrap::find_pretrap_deep_only_nodes`:
 //! 1. `KAlgebraNorm` (`BKAlg`, norm)
 //! 2. `AppRepPeel` (`BAR`, div)
 //! 3. `KrivinePds` (`BPDS`, div)

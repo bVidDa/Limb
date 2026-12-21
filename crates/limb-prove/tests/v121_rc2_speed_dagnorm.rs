@@ -1,4 +1,4 @@
-//! v1.2.1-rc2 speed + `BDN` (`DagNorm`) integration tests:
+//! v1.2.1 speed + `BDN` (`DagNorm`) integration tests:
 //! - live Lean 4.37.0 verification of `BDN` certificates on sharing-heavy normalizers
 //!   (normal forms up to `3·2^256` unshared nodes), plus tampered-wire rejection;
 //! - zero `BDN` false positives on divergers (every known `BPT`/`BKP`/`BIx`/`BHR` hit, `Ω`, `Ω₃`);

@@ -93,4 +93,24 @@ Offline `gal_exact`/`gal_demand` (`0/10` diverger FPs) and `word_ho_v5`/`word_no
 | **`SystemF` ($F_\omega$)** | `BSF` | Girard–Tait `CR` over arbitrary kinds | Certifies Rank-N System F & $F_\omega$ normalizers |
 | **`KAlgebraNorm`** | `BKAlg` | Generalized `(mode, g, p, q, r)` affine `K`-algebra DAG verifier | Closes `LID 558284841` (`K^98171 W`) in pure kernel |
 
-See [`docs/DEAD_ENDS.md`](DEAD_ENDS.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
+---
+
+## 6. Rounds 12–16 Implication Ladder, GAL Cliff (`125` vs `159`) & `Bridge16.innerNF`
+
+Final Codex 1 Rounds 12–16 (verified independently in Lean 4.37.0 with `0` warnings/`sorry` and standard axioms only) unified the `273275001` reduction around a single predicate `Check(b) = NF(b (cube b)) ⇔ NF(f₀ b) ⇔ NF(tail b)`:
+
+- **Formal implication ladder (`Mini15.ladder`, `Bridge15.uniform`, `Outer14`):**
+  $$\mathrm{NF}(M) \implies \mathrm{NF}(\texttt{121.blc}) \implies \mathrm{NF}(\texttt{159.blc}) \implies \mathrm{NF}(\texttt{125.blc})$$
+  where `121.blc` corresponds to `smallBase` (`b = q₀ = six X X`), `159.blc` to `q₀ (J₀ q₀ (A X))` (both children proven SN in Round 14; `b = pivot = Cut15.a Cut15.m`), and `125.blc` to `tiny` (`b = Cycle9.big = J Orbit9.r Orbit9.m0`).
+- **Live `gal_demand` (`VERIFY_NF = true`) phase-transition cliff trapped strictly between `159` and `125`:**
+  - **`125.blc` (`tiny`):** **`STATUS=NORM`** at `229,724,726` interactions, `β = 3,423`, **`VERIFY_NF = (true, apps = 240,130)`** (`23.89 s`).
+  - **`159.blc` (`q₀ (J₀ q₀ (A X))`):** **`STATUS=LIMIT`** at `500,000,000` interactions (`β = 21,569`, `alive = 45.25M`, `maxlvl = 274`, active bursts).
+  - **`121.blc` (`smallBase`):** **`STATUS=LIMIT`** at `150,000,000` interactions (`β = 12,215`, `maxlvl = 173`).
+- **Round 16 inversion & unconditional positive proof (`Desc16`, `Bridge16`, `Base16`):**
+  - `Desc16.all` resolves the `159`-bit inversion for every tree `v`: `Check(a t) ⇔ Check(a (G t))`, collapsing `NF(159) ⇔ NF(V) ⇔ NF(W) ⇔ NF(t) ⇔ NF(m) ⇔ NF(b) ⇔ NF(pivot) ⇔ Check(b) ⇔ Check(pivot)`.
+  - Stripped formulation (`θ = E f₀ k`, `c = θ (T θ X X)`): `NF(159) ⇔ NF(θ c) ⇔ Check(k c)` and `¬NF(159) ⇔ ¬NF(θ) ∨ First(c) ∨ First(θ c)`.
+  - **`Bridge16.innerNF`** (first unconditional pure-Lean proof via `Form`/`Accept`/`Pays`/`Base16.criterion`): proves `NF(Route9.inner) ⇔ NF(tail Axis11.small) ⇔ Check(Axis11.small)`.
+  - Remaining `125`-bit disjunction (`Bridge16.split`): `¬NF(125) ⇔ First(axis) ∨ First(f₀ axis) ∨ First(f₀ Cycle9.big)`, with `NF(axis) ⇔ NF(probe(key))`.
+  - Negative controls: `Bad16` separates `NF(f₀ (D X))` from `¬NF(f₀ (D (f₀ (D X))))` for `D = λz. z H (A H)`, blocking unconditional `λI` generalization; `Audit12` / `Audit16` confirm strict boundary hygiene.
+
+See [`docs/FRONTIER_44_46.md`](FRONTIER_44_46.md), [`docs/DEAD_ENDS.md`](DEAD_ENDS.md), and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).

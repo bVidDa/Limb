@@ -1,8 +1,8 @@
-# Limb-TILC (`v1.2.1`)
+# Limb-TILC (`v1.2.2`)
 
 `Limb-TILC` (repository: [`github.com/bVidDa/Limb`](https://github.com/bVidDa/Limb), Python package: `limb-tilc`) is a pure-$\beta$ untyped $\lambda$-calculus engine without $\eta$-conversion. It defines the exact bijection `nuevo-lambda` ($\mathbb{N} \leftrightarrow \Lambda_{\text{closed}}$) alongside Tromp's Binary Lambda Calculus (BLC), compiles normal-order reductions into exact affine progressions $a + b q \to_\beta c + e q$, and certifies termination, divergence, and Algorithmic Information Theory (AIT) bounds in Lean 4.37.0 with zero floating-point arithmetic in core crates.
 
-## Verified Results (`v1.2.1`)
+## Verified Results (`v1.2.2`)
 
 | Benchmark / Theorem | Result | Reproducible Command | Formal Verification |
 |---|---|---|---|
@@ -17,18 +17,19 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Pimp-PLIM  (v0.8.0) — Unified .xd language & multi-stage compiler      │
-│  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp mcp + rpc (13) │
-│  FastDag · MultiStagePlan · SSA CSE · 1-open 10M · blind_its · 27 Lean  │
+│  Pimp-PLIM  (v0.8.1) — Unified .xd language & dual-engine compiler      │
+│  github.com/bVidDa/Plim · EID / FID / PEID / PFID · pimp-rpc-1 (9 ops)  │
+│  FastDag · 10M EID (1 open) · 8-target prove · 27 Lean · 350 theorems   │
 └───────────────────┬─────────────────────────────────┬───────────────────┘
                     │ depends on                      │ depends on
                     ▼                                 ▼
 ┌────────────────────────────────────┐  ┌─────────────────────────────────┐
-│  Blind-TIPL  (v3.2.0)              │  │  Limb-TILC  (v1.2.1)            │
+│  Blind-TIPL  (v3.2.1)              │  │  Limb-TILC  (v1.2.2)            │
 │  github.com/bVidDa/Blind           │  │  github.com/bVidDa/Limb         │
 │  Bijective counter machines (PID)  │  │  Bijective pure-β λ-calc (LID)  │
 │  PhaseAtlas · 24 ProofAxioms       │  │  BLC 4..=46 · 40 BLC tags       │
-│  FRACTRAN/ITS · MCP · WASM · Lean 4│  │  limb-rpc-1 · 5 deps · 81 Lean  │
+│  FRACTRAN/ITS · 11 static+132 dyn  │  │  limb-rpc-1 · 5 deps · 81 Lean  │
+│  Lean · MCP · WASM                 │  │  382 theorems                   │
 └────────────────────────────────────┘  └────────────────┬────────────────┘
                                                          │ opt-in crate
                                                          │ (crates/limb-blind)
@@ -70,7 +71,8 @@ Start with [`AGENTS.md`](AGENTS.md) (invariants, verification runbook, and guard
 | File | Scope |
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | Sacred invariants, frozen wire contracts, verification runbook, and agent rules |
-| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.2.1` |
+| [`CHANGELOG.md`](CHANGELOG.md) | Concise version history through `v1.2.2` |
+| [`docs/FRONTIER_44_46.md`](docs/FRONTIER_44_46.md) | Capstone `BLC 44–46` & `[0, 1B)` handoff snapshot (`95` unique open terms in [`data/frontiers/open_95_catalogue.csv`](data/frontiers/open_95_catalogue.csv)) |
 | [`docs/BLC43.md`](docs/BLC43.md) | Exhaustive `BLC 4..=43` closure (`0` open), exact `BB_λ(43)`, and `BT`/`BE`/`BW`/`BLI`/`BCTL`/`BRy` certs |
 | [`docs/HOLDOUT_44.md`](docs/HOLDOUT_44.md) | Technical dossier on sole `BLC 44` open term `273275001`, Notes 68/72/73 closures, obstructions, and spun-out Lean engines |
 | [`docs/FORMAT.md`](docs/FORMAT.md) | Exact `nuevo-lambda` (`GAMMA = 8`) bijection, Elias-gamma, and BLC spec |

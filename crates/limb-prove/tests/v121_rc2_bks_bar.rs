@@ -1,4 +1,4 @@
-//! Integration test for `v1.2.1-rc2` `BKS` (`KrivineParamSteps`) and `BAR` (`AppRepPeel`).
+//! Integration test for `v1.2.1` `BKS` (`KrivineParamSteps`) and `BAR` (`AppRepPeel`).
 //!
 //! Live-verifies all 5 target closures (`546503145`, `2153055849`, `8839717953`, `8839718001`,
 //! `6181530345`) in Lean 4.37.0 against `target/lean` oleans, and checks `0/7` false positives

@@ -473,7 +473,7 @@ pub(crate) fn run_v12_closure(
             }
         }
 
-        // 6d/6e. Fused v1.2.1-rc2 single-pass closure (fast engines before heavy pretrap deep-only).
+        // 6d/6e. Fused v1.2.1 single-pass closure (fast engines before heavy pretrap deep-only).
         let hits = crate::cmd_close_v121::run_stage_6d_6e(&rem);
         out.k_algebra += hits.k_algebra;
         out.app_rep_peel += hits.app_rep_peel;

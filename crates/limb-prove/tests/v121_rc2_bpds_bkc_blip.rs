@@ -1,4 +1,4 @@
-//! Integration tests for `Limb-TILC v1.2.1-rc2`:
+//! Integration tests for `Limb-TILC v1.2.1`:
 //! - `BPDS` (`KrivinePds.lean` + `krivine_pds.rs`): `281875257`
 //! - `BKC`  (`KConveyor.lean` + `k_conveyor.rs`): `685355049`
 //! - `BLIP` (`NonErasingPeel.lean` + `non_erasing_peel.rs`): `676574565` (Mode P), `826817337` (Mode N)

@@ -2,6 +2,14 @@
 
 All notable changes to `Limb-TILC` (`github.com/bVidDa/Limb`) are documented in this file.
 
+## [1.2.2] - 2026-12-21
+
+### Summary
+Capstone **`BBL(44–46)` & `[0, 1B)` handoff release**, paired with **`Blind-TIPL v3.2.1`** and **`Pimp-PLIM v0.8.1`**:
+- **Self-Contained Frontier Handoff Package (`data/frontiers/`):** Frozen and cross-verified the exact **`95` unique open terms** remaining from `v1.2.1` — [`blc44_open.txt`](data/frontiers/blc44_open.txt) (`1`), [`blc45_open.txt`](data/frontiers/blc45_open.txt) (`14`), [`blc46_open.txt`](data/frontiers/blc46_open.txt) (`30`), [`lid_1b_open.txt`](data/frontiers/lid_1b_open.txt) (`63`), and deduplicated [`open_95_catalogue.csv`](data/frontiers/open_95_catalogue.csv) (`lid,blc_bits,blc,in_blc44,in_blc45,in_blc46,in_1b,de_bruijn`).
+- **Capstone Scientific Docs (`docs/FRONTIER_44_46.md`, `docs/HOLDOUT_44.md`, `docs/DEAD_ENDS.md`):** Added the unified handoff dossier for `BLC 44–46` and `[0, 1B)`; documented Codex 1 Rounds 12–16 (Lean implication ladder `NF(M) ⇒ NF(121) ⇒ NF(159) ⇒ NF(125)`, live `gal_demand` `VERIFY_NF=true` cliff with `125.blc` `NORM` at `229.7M` vs `159.blc` `LIMIT 500M`, unconditional `Bridge16.innerNF`, and `Bad16`/`Audit12` obstructions).
+- **Hygiene & Ecosystem Alignment:** Replaced 6 stale `v1.2.1-rc2` source comments with `v1.2.1`; updated `scripts/switch_blind_deps.ps1` default to `v3.2.1`; aligned `README.md` ecosystem diagram with `Blind-TIPL v3.2.1` and `Pimp-PLIM v0.8.1`; bumped workspace crates, `crates/limb-py`, `crates/limb-blind`, `pyproject.toml`, `python/limb/__init__.py`, `tests/test_py_ait_golf.py`, and `docs/BRIDGE_CONTRACT.md` to `1.2.2`.
+
 ## [1.2.1] - 2026-12-21
 
 ### Summary
