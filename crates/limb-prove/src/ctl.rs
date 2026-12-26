@@ -451,6 +451,8 @@ const EXT_ROOT_TIERS: &[(bool, bool, usize, usize)] = &[
     (true, false, 8, MAX_LIMIT),
     (false, true, 7, MAX_LIMIT),
     (false, true, 8, MAX_LIMIT),
+    // Intermediate precision can exclude spurious returns and still fit the cap.
+    (true, true, 5, MAX_LIMIT),
 ];
 
 const EXT_PRE_TIERS: &[(bool, bool, usize, usize)] = &[
@@ -460,6 +462,8 @@ const EXT_PRE_TIERS: &[(bool, bool, usize, usize)] = &[
     (true, true, 7, MAX_LIMIT),
     (true, true, 8, MAX_LIMIT),
     (false, true, 4, 120_000),
+    // A reduct can benefit from keeping variable suspensions distinct.
+    (true, false, 3, 50_000),
 ];
 
 fn try_ctl_tiers(
