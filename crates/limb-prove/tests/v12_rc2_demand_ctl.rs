@@ -243,3 +243,19 @@ fn negative_controls_for_bctl_and_bdem() {
     let c2_cert = prove_demand_norm_nodes(&c2_c2, false).expect("c2 c2 must normalize");
     verify_bdem_with_lean(&[id_cert.format_blc(ID_BLC), c2_cert.format_blc(C2_C2_BLC)]);
 }
+
+#[test]
+fn extended_ctl_closes_two_more_frontier_terms() {
+    // Both are in the v1.2.2 open catalogue. Exercise both entry points.
+    let bits45 = "010001011010100000010111010000111001100011110";
+    let bits46 = "0100011010000100010110100011000000111100111010";
+    let mut tree = Vec::new();
+    lid::decode(385_353_321, 0, &mut tree).unwrap();
+    assert_eq!(blc::format_blc(&tree).unwrap(), bits45);
+    let a = find_ctl_extended(385_353_321).expect("BLC45 root, intermediate depth");
+    let b = find_ctl_extended_nodes(&blc::parse_blc(bits46).unwrap())
+        .expect("BLC46 pre-reduction without forwarding");
+    assert!(a.pre.is_empty() && a.forward && a.depth == 5);
+    assert!(b.pre == ["r10"] && !b.forward && b.depth == 3);
+    assert!(a.full && b.full);
+}
